@@ -9,14 +9,31 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum ParseMode {
     Document,
     Inspection,
+    LinkReport,
 }
 
-/// Keep every parse used for planning, extraction and verification on the same dialect.
+/// Keep every parse used for planning, extraction and verification on the same
+/// dialect. `LinkReport` alone turns `autolink` on, so bare URLs count as links;
+/// only [`link_targets`] reads it, and no guard, plan or verification does.
 pub(crate) fn options(mode: ParseMode) -> Options<'static> {
     let mut options = Options::default();
     options.extension.tasklist = true;
     options.extension.table = matches!(mode, ParseMode::Inspection);
+    options.extension.autolink = matches!(mode, ParseMode::LinkReport);
     options
+}
+
+/// Link and image destinations of `body` (no BOM or frontmatter) as the parser
+/// reports them, in document order, repeats kept.
+pub(crate) fn link_targets(body: &str) -> Vec<String> {
+    let arena = Arena::new();
+    let root = parse_document(&arena, body, &options(ParseMode::LinkReport));
+    root.descendants()
+        .filter_map(|n| match &n.data.borrow().value {
+            NodeValue::Link(link) | NodeValue::Image(link) => Some(link.url.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Ask the pinned parser whether any candidate definition label resolves. This
@@ -539,5 +556,50 @@ mod tests {
         assert_eq!(&source[extent[0].start..extent[0].end], "`two`");
         let item = "- item\n\n  | Key | Value |\n  | --- | --- |\n  | one | two |";
         assert_eq!(standalone_item(item), (1, Some(item.len())));
+    }
+
+    #[test]
+    fn link_targets_reports_every_link_form_and_keeps_repeats() {
+        let body = "[a](notes/a.md) ![i](i.png) <https://example.com/angle> [r][ref]\n\
+                    https://example.com/bare, then https://example.com/bare.\n\
+                    mail who@example.com or see www.example.com/w!\n\
+                    `https://example.com/span` <!-- https://example.com/comment -->\n\
+                    [[wiki]]\n\n    https://example.com/block\n\n\
+                    [ref]: https://example.com/a&amp;b\n";
+        assert_eq!(
+            link_targets(body),
+            [
+                "notes/a.md",
+                "i.png",
+                "https://example.com/angle",
+                "https://example.com/a&b",
+                "https://example.com/bare",
+                "https://example.com/bare",
+                "mailto:who@example.com",
+                "http://www.example.com/w",
+            ]
+        );
+    }
+
+    #[test]
+    fn link_targets_read_a_body_without_its_frontmatter() {
+        let source =
+            "\u{feff}---\nhome: https://example.com/front\n---\nhttps://example.com/body\n";
+        let body = &source[crate::document::body_start(source)..];
+        assert_eq!(link_targets(body), ["https://example.com/body"]);
+    }
+
+    #[test]
+    fn link_targets_read_tables_as_paragraphs() {
+        assert_eq!(
+            link_targets("| Key | Link |\n| --- | --- |\n| one | https://example.com/row |\n"),
+            ["https://example.com/row"]
+        );
+        // With `table` off, a bare URL written against a `|` is read with the
+        // pipe, so respacing such a row lists the old reading.
+        assert_eq!(
+            link_targets("| one | https://example.com/tight|\n"),
+            ["https://example.com/tight|"]
+        );
     }
 }

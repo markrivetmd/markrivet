@@ -2,7 +2,7 @@
 //! preimage, becomes byte splices, and the complete candidate is re-parsed and
 //! verified before anything touches the filesystem: untouched blocks and items
 //! must reappear byte-for-byte at their mapped positions with the same stays.
-use crate::document::{Attach, Document, Marker, Target};
+use crate::document::{Attach, Document, Marker, Target, body_start};
 use crate::markdown;
 use crate::markers;
 use crate::{
@@ -834,6 +834,11 @@ pub struct OpOutcome {
     pub minted: Vec<Minted>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dropped: Vec<String>,
+    /// Link destinations the body held before this write and holds nowhere
+    /// after, that this op alone takes an occurrence of. A report: nothing is
+    /// refused for one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped_links: Vec<String>,
     /// Stamp targets refused by markstay §3.4 or lacking a carrier.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Diagnostic>,
@@ -3976,6 +3981,63 @@ fn provenance(
     Ok(())
 }
 
+/// Each change's [`OpOutcome::dropped_links`], in the preimage's first-occurrence
+/// order. `deletes` marks the delete changes, which never carry the list.
+///
+/// A batch op is judged by its own splices applied to the preimage alone, so two
+/// ops that only together stop something being a link (each adding one of two
+/// backticks, say) both list nothing.
+fn dropped_links(
+    doc: &Document,
+    c: &Document,
+    changes: &[Change],
+    deletes: &[bool],
+) -> Vec<Vec<String>> {
+    let mut lists = vec![vec![]; changes.len()];
+    let body = &doc.source[doc.body_start..];
+    let candidate = &c.source[c.body_start..];
+    if deletes.iter().all(|delete| *delete) || body == candidate {
+        return lists;
+    }
+    let tally = |targets: &[String]| {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for target in targets {
+            *counts.entry(target.clone()).or_default() += 1;
+        }
+        counts
+    };
+    let before = markdown::link_targets(body);
+    let after = tally(&markdown::link_targets(candidate));
+    let mut seen = BTreeSet::new();
+    let gone: Vec<&String> = before
+        .iter()
+        .filter(|t| !after.contains_key(*t) && seen.insert(*t))
+        .collect();
+    if gone.is_empty() {
+        return lists;
+    }
+    if let [list] = lists.as_mut_slice() {
+        list.extend(gone.into_iter().cloned());
+        return lists;
+    }
+    let held = tally(&before);
+    for ((list, change), delete) in lists.iter_mut().zip(changes).zip(deletes) {
+        if *delete || change.splices.is_empty() {
+            continue;
+        }
+        let mut splices = change.splices.clone();
+        splices.sort_by_key(|s| (s.span.start, s.span.end));
+        let alone = apply(&doc.source, &splices);
+        let left = tally(&markdown::link_targets(&alone[body_start(&alone)..]));
+        list.extend(
+            gone.iter()
+                .filter(|t| left.get(**t) < held.get(**t))
+                .map(|t| (*t).clone()),
+        );
+    }
+    lists
+}
+
 pub fn plan(doc: &Document, mut changes: Vec<Change>) -> Result<Outcome, Diagnostic> {
     check_write_blocker(doc)?;
     for change in &mut changes {
@@ -4024,10 +4086,17 @@ pub fn plan(doc: &Document, mut changes: Vec<Change>) -> Result<Outcome, Diagnos
         )
     })?;
     dropped_markers(doc, &c, &changes)?;
+    // Read before `verify` takes each expectation. The report's parses run after
+    // it, so a write it refuses does not pay for them.
+    let deletes: Vec<bool> = changes
+        .iter()
+        .map(|c| matches!(c.expectation, Some(Expectation::Delete { .. })))
+        .collect();
     verify(doc, &c, &mut changes, &map)?;
     let ops = changes
         .iter()
-        .map(|change| {
+        .zip(dropped_links(doc, &c, &changes, &deletes))
+        .map(|(change, dropped_links)| {
             let revision = match &change.follow {
                 Some(Follow::Id(id)) => c
                     .resolve(&Selector::Id { id: id.clone() })
@@ -4086,6 +4155,7 @@ pub fn plan(doc: &Document, mut changes: Vec<Change>) -> Result<Outcome, Diagnos
                     })
                     .collect(),
                 dropped: change.dropped.clone(),
+                dropped_links,
                 refused: change.refused.clone(),
                 refreshed: change.refreshed.clone(),
             }

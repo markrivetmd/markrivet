@@ -334,6 +334,19 @@ struct Node {
     marker_only: bool,
 }
 
+/// The BOM length, the frontmatter, and the offset where the body starts.
+fn cut_frontmatter(source: &str) -> (usize, Frontmatter, usize) {
+    let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
+    let frontmatter = yaml::recognize(source, bom);
+    let body_start = frontmatter.span.map_or(bom, |s| s.end);
+    (bom, frontmatter, body_start)
+}
+
+/// Where the body of `source` starts, cut as [`Document::parse`] cuts it.
+pub(crate) fn body_start(source: &str) -> usize {
+    cut_frontmatter(source).2
+}
+
 impl Document {
     pub fn parse(source: &str) -> Result<Document, Diagnostic> {
         if source.replace("\r\n", "").contains('\r') {
@@ -342,13 +355,11 @@ impl Document {
                 "lone CR line endings are unsupported",
             ));
         }
-        let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
+        let (bom, frontmatter, body_start) = cut_frontmatter(source);
         let newline = match source.find('\n') {
             Some(i) if i > 0 && source.as_bytes()[i - 1] == b'\r' => "\r\n",
             _ => "\n",
         };
-        let frontmatter = yaml::recognize(source, bom);
-        let body_start = frontmatter.span.map_or(bom, |s| s.end);
         let body = &source[body_start..];
         let mut lines = vec![body_start];
         lines.extend(body.match_indices('\n').map(|(i, _)| body_start + i + 1));

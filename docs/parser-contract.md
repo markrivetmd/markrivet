@@ -225,7 +225,10 @@ publication and pending-delete recovery, refusing `list_citation_refused` on
 any list-id mention or incomplete walk. Replay and archive-copy stay structural.
 Across the whole batch, an id no live marker carries after the write must be
 one the batch declared, so removing a live marker that v1.9 would report as
-`DROPPED_CHILD_ID` is never left undeclared. markstay's linter can also count
+`DROPPED_CHILD_ID` is never left undeclared. The write's link report
+(`dropped_links`) is a separate parse of the old and new bodies with comrak's
+`autolink` extension on; no guard, plan or verification reads it.
+markstay's linter can also count
 marker text Rivet reads as content, such as a marker quoted in a code span;
 removing that is an ordinary content edit here.
 

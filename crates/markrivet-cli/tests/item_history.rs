@@ -892,12 +892,16 @@ impl Store {
 
 #[test]
 fn revert_documented_example_preserves_bytes_and_attachment() {
-    let changed = A.replace("first", "second");
+    let changed = A.replace("first", "second https://example.com/later");
     let (s, old, request) = Store::restoration("revert-example", A, &changed);
     let (code, out) = s.restore(&request);
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["resolved_rev"], old);
     assert_eq!(out["commit"]["status"], "committed");
+    assert_eq!(
+        out["ops"][0]["dropped_links"],
+        json!(["https://example.com/later"])
+    );
     let doc = markrivet_core::Document::parse(&read(&s.root, PATH)).unwrap();
     let markrivet_core::document::Target::Item { list, item } = doc
         .resolve(&markrivet_core::Selector::Id { id: ID.into() })

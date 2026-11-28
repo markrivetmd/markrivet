@@ -769,8 +769,34 @@ edits are refused. Adding or deleting an item also excludes every other op
 on that list. Edits to different items of one list and edits in different
 sections combine freely.
 `preview: true` plans and verifies without taking the lock or writing, and
-reports what would be minted, dropped and refreshed. A batch whose result
-equals the file returns `unchanged` and writes nothing.
+reports what would be minted, dropped and refreshed, and which link
+destinations would be dropped. A batch whose result equals the file returns
+`unchanged` and writes nothing.
+
+A write other than `delete` lists under `ops[n].dropped_links` each link
+destination the document held before and holds nowhere after: inline,
+reference, angle and image links, and bare URLs and e-mail addresses. It
+reports and never refuses, so read it and restore what you did not mean to
+remove. A reformatted link whose destination stays is not listed. Wiki links,
+paths in code spans and URLs inside code, HTML or frontmatter are not links
+here. In a batch, an op lists a destination when that op alone would have
+removed one of its occurrences.
+
+Destinations are given as the parser reads them (escapes and entities decoded,
+a reference link as its definition's URL, an e-mail address with `mailto:`, a
+`www.` address with `http://`), in the order the old document first held them.
+For example, where the `State` section reads
+`Fix waits on https://example.com/pr/30.`, this op:
+
+```json
+{"op": "replace_in_section", "select": {"kind": "heading_path", "path": ["State"]}, "guard": "<section revision>", "old": "waits on https://example.com/pr/30", "new": "landed"}
+```
+
+answers with, among its other fields:
+
+```json
+{"ops": [{"dropped_links": ["https://example.com/pr/30"]}]}
+```
 
 ### `set`
 
@@ -814,6 +840,9 @@ whatever `allow_drop` says. A batch whose ops between them remove every live
 marker carrying an id that none of them declared is refused. A dropped id can
 never name new content in the same write. A body may not introduce a heading at
 or above its section's level.
+
+Links have no such flag: a `set` that removes one is only reported, under
+`dropped_links` (§ Writing).
 
 A body writer can require typed membership and schema validity as well as the
 native body guard:
@@ -1439,7 +1468,9 @@ Marker overlap, a new live marker, a changed block kind, a split or merged
 paragraph, a change of nesting, or a changed stay attachment is refused with `invalid_content`.
 Marker-shaped text inside a code span remains ordinary content, including
 when the replacement uses the span's existing delimiters.
-There is no `allow_drop`. Empty `new` is allowed if one paragraph survives.
+There is no `allow_drop`. A link destination the replacement takes out of the
+document is listed in `dropped_links`. Empty `new` is allowed if one paragraph
+survives.
 Set `"top_level": true` to keep the edit out of list items and block quotes: a
 match inside one is refused with `unsupported_syntax`, so a caller can leave a
 list's items to their typed writes. Top-level paragraphs and GFM table source are

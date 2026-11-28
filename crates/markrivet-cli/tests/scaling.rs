@@ -4,8 +4,13 @@
 //! The statistic is the minimum of interleaved repetitions, which estimates the
 //! uncontended cost on a shared host, and the assertion is a ratio, not a time:
 //! it guards how cost grows with the document, in whatever build runs it. The
-//! release latencies live in `benchmark/latency/`. This is its own test binary so
-//! no other test in the same process competes for the CPU.
+//! release latencies live in `benchmark/latency/`. This is its own test binary,
+//! and its tests take one lock, so no other test in the same process competes
+//! for the CPU.
+//!
+//! It also bounds the link report: 20 ops that each remove a link's last copy
+//! from the longer document must cost at most five times the same 20 rewrites
+//! with the links kept.
 //!
 //! `RIVET_SCALING_REPS` (default 7) sets the repetitions; it is read here only
 //! and changes nothing in the binary under test.
@@ -13,11 +18,15 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const PATH: &str = "tracking/TRACKING_SYNTH.md";
 const SIZES: [usize; 2] = [3_000, 30_000];
 const BOUND: f64 = 15.0;
+const LINK_OPS: usize = 20;
+const LINK_BOUND: f64 = 5.0;
+static CPU: Mutex<()> = Mutex::new(());
 
 /// A synthetic tracker of about `lines` lines: half Action items, half Log
 /// sections, the shape of the audit's `bench.py tracker()`.
@@ -142,13 +151,18 @@ fn loadavg() -> String {
         .to_string()
 }
 
-#[test]
-fn map_and_update_item_grow_at_most_fifteenfold_over_tenfold_lines() {
-    let reps: usize = std::env::var("RIVET_SCALING_REPS")
+fn repetitions() -> usize {
+    std::env::var("RIVET_SCALING_REPS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(7)
-        .max(1);
+        .max(1)
+}
+
+#[test]
+fn map_and_update_item_grow_at_most_fifteenfold_over_tenfold_lines() {
+    let _cpu = CPU.lock().unwrap_or_else(PoisonError::into_inner);
+    let reps = repetitions();
     let started = Instant::now();
     let load_before = loadavg();
     let mut subjects: Vec<Subject> = SIZES.iter().map(|&l| subject(l)).collect();
@@ -192,4 +206,72 @@ fn map_and_update_item_grow_at_most_fifteenfold_over_tenfold_lines() {
         "ratio above {BOUND}: {}\n{report}",
         failed.join(", ")
     );
+}
+
+#[test]
+fn reporting_twenty_dropped_links_costs_at_most_fivefold() {
+    let _cpu = CPU.lock().unwrap_or_else(PoisonError::into_inner);
+    let lines = SIZES[1];
+    let root = project("scaling-links");
+    let mut source = tracker(lines);
+    let url = |j: usize| format!("https://example.com/entry/{j}");
+    for j in 0..LINK_OPS {
+        let text = format!("Entry {j} paragraph one with some words about the change.");
+        assert!(source.contains(&text));
+        source = source.replace(&text, &format!("{text} {}", url(j)));
+    }
+    std::fs::write(root.join(PATH), source).unwrap();
+    let (map, _) = timed(&root, "map", json!({"path": PATH}));
+    timed(
+        &root,
+        "stamp",
+        json!({"path": PATH, "guard": map["revision"]}),
+    );
+    let source = read(&root, PATH);
+    // The same lines rewritten twice over: without their links, and with them.
+    let mut batches = [vec![], vec![]];
+    for j in 0..LINK_OPS {
+        let heading = format!("2026-08-{:02}: event {j}", 1 + j % 28);
+        let select = json!({"kind": "heading_path", "path": [heading]});
+        let (got, _) = timed(&root, "get", json!({"path": PATH, "select": select}));
+        let old = format!("about the change. {}", url(j));
+        let news = [
+            "about this change.".to_string(),
+            format!("about this change. {}", url(j)),
+        ];
+        for (batch, new) in batches.iter_mut().zip(news) {
+            batch.push(json!({"op": "replace_in_section", "select": select,
+                "guard": got["revision"], "old": old, "new": new}));
+        }
+    }
+    let load_before = loadavg();
+    let mut samples = [vec![], vec![]];
+    for _ in 0..repetitions() {
+        for (n, (batch, sample)) in batches.iter().zip(&mut samples).enumerate() {
+            std::fs::write(root.join(PATH), &source).unwrap();
+            let (out, took) = timed(&root, "write", json!({"path": PATH, "ops": batch}));
+            let reported: Vec<&Value> = out["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|op| op.get("dropped_links"))
+                .collect();
+            let expected = if n == 0 { LINK_OPS } else { 0 };
+            assert_eq!(reported.len(), expected, "{out}");
+            sample.push(took.as_secs_f64() * 1000.0);
+        }
+    }
+    let min = |v: &Vec<f64>| v.iter().copied().fold(f64::INFINITY, f64::min);
+    let [dropping, keeping] = [min(&samples[0]), min(&samples[1])];
+    let ratio = dropping / keeping;
+    let report = format!(
+        "{LINK_OPS} ops on {lines} lines: dropping min {dropping:.1} ms, keeping min {keeping:.1} ms, \
+         ratio {ratio:.2} (bound {LINK_BOUND}), loadavg before [{load_before}] after [{}]\n\
+         dropping samples {:.1?}\nkeeping samples {:.1?}",
+        loadavg(),
+        samples[0],
+        samples[1]
+    );
+    println!("{report}");
+    assert!(ratio <= LINK_BOUND, "ratio above {LINK_BOUND}\n{report}");
 }
