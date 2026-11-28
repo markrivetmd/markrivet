@@ -811,9 +811,9 @@ pub(crate) fn staging_present(project: &Project, op: &str) -> std::io::Result<Op
     let dir = open_dir_at(project.root_fd(), c".git")?;
     match stat_at(dir.as_raw_fd(), &staging) {
         Ok(_) => {
-            let held = stat_at(dir.as_raw_fd(), c"index.lock").is_ok();
-            let why = if held {
-                "left by an earlier attempt; .git/index.lock is held too and is not this record's fence"
+            let locked = stat_at(dir.as_raw_fd(), c"index.lock").is_ok();
+            let why = if locked {
+                "left by an earlier attempt; .git/index.lock is also present"
             } else {
                 "left by an earlier attempt"
             };

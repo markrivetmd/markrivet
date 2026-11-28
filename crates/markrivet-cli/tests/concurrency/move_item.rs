@@ -77,6 +77,7 @@ pub(super) fn recovered(s: &MoveStore, committed: bool) -> Value {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["peer_path"], B);
     assert_eq!(events[0]["peer_applied"], committed);
+    assert_eq!(events[0]["recovered"], true, "a resumed settlement");
     out
 }
 

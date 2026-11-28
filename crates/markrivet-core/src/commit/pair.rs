@@ -266,7 +266,7 @@ pub(crate) fn land_pair(
     }
     let _ = hook("move_applied");
     drop(fence); // Name remains owned by the durable record.
-    let value = recover_pair(project, lock, &mut rec);
+    let value = recover_pair(project, lock, &mut rec, false);
     let committed = value["result"] == "committed" || value["result"] == "recovered";
     let commit = if value["commit"].is_object() {
         value["commit"].clone()
@@ -534,15 +534,28 @@ fn repair(
     repair_report(rec)
 }
 
-pub(super) fn recover_pair(project: &Project, lock: &WriterLock, rec: &mut Record) -> Value {
-    let value = recover_pair_once(project, lock, rec);
+/// Settle a pair record. `recovered` goes on the events written: false only
+/// for the move's own first attempt. A second attempt after HEAD moved under
+/// the first is a recovery of it.
+pub(super) fn recover_pair(
+    project: &Project,
+    lock: &WriterLock,
+    rec: &mut Record,
+    recovered: bool,
+) -> Value {
+    let value = recover_pair_once(project, lock, rec, recovered);
     if value["result"] == "failed" && value["commit"]["reason"] == "head_moved" {
-        return recover_pair_once(project, lock, rec);
+        return recover_pair_once(project, lock, rec, true);
     }
     value
 }
 
-fn recover_pair_once(project: &Project, lock: &WriterLock, rec: &mut Record) -> Value {
+fn recover_pair_once(
+    project: &Project,
+    lock: &WriterLock,
+    rec: &mut Record,
+    recovered: bool,
+) -> Value {
     if rec.fence_waived {
         let mut value = report(rec, "repair_required");
         value["reason"] = json!("fence_waived");
@@ -648,7 +661,7 @@ fn recover_pair_once(project: &Project, lock: &WriterLock, rec: &mut Record) -> 
                     .and_then(|index| install_record_index(project, &git, rec, index))
                     .map_err(|why| (why, "pair index repair failed".into()))?;
             }
-            let (v, failed) = committed(project, lock, rec, sha, true);
+            let (v, failed) = committed(project, lock, rec, sha, recovered);
             return Ok(recovered_report(rec, v, failed));
         }
         // Validate every precondition before any roll-forward worktree write.
@@ -697,6 +710,7 @@ fn recover_pair_once(project: &Project, lock: &WriterLock, rec: &mut Record) -> 
                 rec,
                 Outcome::NotApplied,
                 Applied::No,
+                recovered,
             ));
         }
         let p = rec.peer.as_ref().expect("pair").clone();
@@ -763,7 +777,7 @@ fn recover_pair_once(project: &Project, lock: &WriterLock, rec: &mut Record) -> 
         rec.ever_applied = true;
         publish(project, lock, rec).map_err(|e| err(e.detail()))?;
         drop(held);
-        let (v, failed) = commit_record(project, lock, &git, rec, true);
+        let (v, failed) = commit_record(project, lock, &git, rec, recovered);
         Ok(recovered_report(rec, v, failed))
     })();
     match result {

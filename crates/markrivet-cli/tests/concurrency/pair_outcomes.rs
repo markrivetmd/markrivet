@@ -713,13 +713,15 @@ fn pair_staging_entry_is_reported_before_a_foreign_lock_on_recovery_and_abandon(
             (READ_A.into(), READ_B.into())
         );
     };
-    // Recovery names the entry and says index.lock is not this record's.
+    // Recovery names the entry and says index.lock exists, without saying
+    // whose it is.
     let out = s.recover(json!({}), &[]);
     assert_eq!(out["unresolved"], 1, "{out}");
     assert_eq!(out["records"][0]["reason"], "stale_git_lock", "{out}");
     let detail = out["records"][0]["detail"].as_str().unwrap();
     assert!(detail.contains(&format!("rivet-fence-{op}")), "{detail}");
-    assert!(detail.contains("index.lock is held too"), "{detail}");
+    assert!(detail.contains("index.lock is also present"), "{detail}");
+    assert!(!detail.contains("record's fence"), "{detail}");
     kept(&s);
     // Abandonment gives the same operator step and changes nothing.
     let records = s.records();
@@ -916,6 +918,11 @@ fn pair_waived_abandon_reports_a_staging_entry_another_process_made() {
     no_staging(&s);
     std::fs::write(staging(&s, &op), "another process\n").unwrap();
     let before = abandon_state(&s);
+    // Recovery of a waived record reports the waiver, not the entry.
+    let out = s.recover(json!({}), &[]);
+    assert_eq!(out["records"][0]["reason"], "fence_waived", "{out}");
+    assert!(!out.to_string().contains("rivet-fence-"), "{out}");
+    assert_eq!(abandon_state(&s), before);
     let request = json!({"abandon": op, "reason": "undone by hand"});
     let (code, out) = s.run("commit-pending", request.clone(), &[]);
     assert_eq!(code, 2, "{out}");
@@ -944,6 +951,7 @@ fn pair_waived_abandon_reports_a_staging_entry_another_process_made() {
         "{:?}",
         s.receipts()
     );
+    assert_eq!(s.events(&op)[0]["recovered"], true);
 }
 
 // Plan section 10: no-replace rename is proved before a pair record exists.

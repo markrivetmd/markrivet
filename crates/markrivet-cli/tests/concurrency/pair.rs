@@ -68,6 +68,7 @@ fn settled(s: &Store, committed: bool) {
     assert_eq!(terminal.len(), 1);
     assert_eq!(terminal[0]["peer_path"], B);
     assert_eq!(terminal[0]["peer_applied"], committed);
+    assert_eq!(terminal[0]["recovered"], true, "a resumed settlement");
 }
 
 #[test]
@@ -79,6 +80,52 @@ fn pair_committed_is_one_transaction_of_two_paths() {
     assert_eq!(s.changed(&s.head()), [A, B]);
     assert!(!s.root.join(".git/index.lock").exists());
     assert!(s.records().is_empty());
+    let events = s.receipts();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["outcome"], "committed");
+    assert_eq!(events[0]["recovered"], false, "a first-try settlement");
+}
+
+#[test]
+fn pair_second_attempt_after_head_moved_is_logged_as_recovered() {
+    let s = fixture("pair-head-retry");
+    let pause = Pause::new(&s.root, "before_ref_update");
+    let child = pause.wait_for(s.spawn("__test-pair", &json!({}), &[pause.env()]));
+    // The fence holds index.lock: HEAD moves under it without the index.
+    let old = s.head();
+    let tree = s.git(&["rev-parse", "HEAD^{tree}"]);
+    let other = s.git(&["commit-tree", tree.trim(), "-p", &old, "-m", "elsewhere"]);
+    s.git(&["update-ref", "HEAD", other.trim(), &old]);
+    pause.release();
+    let (code, out) = finish(child);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["commit"]["status"], "committed", "{out}");
+    let events = s.receipts();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0]["outcome"], "failed");
+    assert_eq!(events[0]["reason"], "head_moved");
+    assert_eq!(events[0]["recovered"], false);
+    assert_eq!(events[1]["outcome"], "committed");
+    assert_eq!(events[1]["recovered"], true);
+}
+
+#[test]
+fn pair_first_try_that_finds_both_read_bytes_is_not_logged_as_recovered() {
+    let s = fixture("pair-first-try-undone");
+    let pause = Pause::new(&s.root, "move_applied");
+    let child = pause.wait_for(s.spawn("__test-pair", &json!({}), &[pause.env()]));
+    std::fs::write(s.root.join(A), READ_A).unwrap();
+    std::fs::write(s.root.join(B), READ_B).unwrap();
+    pause.release();
+    finish(child);
+    let events = s.receipts();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["outcome"], "not_applied");
+    assert_eq!(events[0]["recovered"], false);
+    assert_eq!(
+        (read(&s.root, A), read(&s.root, B)),
+        (READ_A.into(), READ_B.into())
+    );
 }
 
 fn two_pending_records(name: &str) -> (Store, String, Value) {

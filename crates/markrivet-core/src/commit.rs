@@ -2806,10 +2806,11 @@ fn concluded(
     rec: &Record,
     outcome: Outcome,
     applied: Applied,
+    recovered: bool,
 ) -> Value {
     let mut v = report(rec, outcome.name());
     v["applied"] = json!(applied);
-    match conclude(project, lock, rec, &event(rec, outcome, applied, true)) {
+    match conclude(project, lock, rec, &event(rec, outcome, applied, recovered)) {
         Concluded::Retired => {}
         Concluded::RecordLeft(error) => {
             v["record_left"] = json!(true);
@@ -2834,13 +2835,20 @@ fn settle_without_git(project: &Project, lock: &WriterLock, rec: &Record) -> Opt
     match (rec.state(), rec.commits()) {
         // The outcome was decided before the crash; the file may have
         // changed since, and is not looked at.
-        (State::Landed, _) => Some(concluded(project, lock, rec, rec.outcome, Applied::Yes)),
+        (State::Landed, _) => Some(concluded(
+            project,
+            lock,
+            rec,
+            rec.outcome,
+            Applied::Yes,
+            true,
+        )),
         (State::Prepared, false) => Some(match file_is(project, rec) {
-            Bytes::Candidate => concluded(project, lock, rec, rec.outcome, Applied::Yes),
+            Bytes::Candidate => concluded(project, lock, rec, rec.outcome, Applied::Yes, true),
             Bytes::Read if differs => {
-                concluded(project, lock, rec, Outcome::NotApplied, Applied::No)
+                concluded(project, lock, rec, Outcome::NotApplied, Applied::No, true)
             }
-            _ => concluded(project, lock, rec, rec.outcome, Applied::Unknown),
+            _ => concluded(project, lock, rec, rec.outcome, Applied::Unknown, true),
         }),
         (State::Prepared, true) if differs && matches!(file_is(project, rec), Bytes::Read) => {
             // Git runs only after `applied`, so the rename never happened.
@@ -2850,9 +2858,17 @@ fn settle_without_git(project: &Project, lock: &WriterLock, rec: &Record) -> Opt
                 rec,
                 Outcome::NotApplied,
                 Applied::No,
+                true,
             ))
         }
-        (_, false) => Some(concluded(project, lock, rec, rec.outcome, Applied::Unknown)),
+        (_, false) => Some(concluded(
+            project,
+            lock,
+            rec,
+            rec.outcome,
+            Applied::Unknown,
+            true,
+        )),
         _ => None,
     }
 }
@@ -2923,7 +2939,7 @@ fn recover_commit(project: &Project, lock: &WriterLock, rec: &mut Record) -> Val
         return v;
     }
     if rec.peer.is_some() {
-        return pair::recover_pair(project, lock, rec);
+        return pair::recover_pair(project, lock, rec, true);
     }
     let branch = rec.branch.clone();
     let (removed, kept) = git::clear_next_index(project, branch.as_deref(), &rec.child());
@@ -3102,6 +3118,7 @@ fn recover_with_git(
                 rec,
                 Outcome::NotApplied,
                 Applied::No,
+                true,
             ));
         }
     }
