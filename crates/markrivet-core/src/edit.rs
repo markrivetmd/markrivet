@@ -3986,7 +3986,9 @@ fn provenance(
 ///
 /// A batch op is judged by its own splices applied to the preimage alone, so two
 /// ops that only together stop something being a link (each adding one of two
-/// backticks, say) both list nothing.
+/// backticks, say) both list nothing. When something is gone, each of those ops
+/// costs another parse of the body under the writer lock, so the report grows
+/// with ops times body size, as the rest of a write's planning does.
 fn dropped_links(
     doc: &Document,
     c: &Document,
