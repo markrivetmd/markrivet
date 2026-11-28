@@ -2668,8 +2668,8 @@ first. It is `false` when the writing call reached the outcome itself on its
 first attempt, so a clean move logs `false` like any other clean write.
 `failed` is not terminal; `committed`, `unchanged_in_git`, `skipped`,
 `ineligible`, `abandoned` and `not_applied` are, and each op gets exactly one.
-An op's outcome is its latest event. `applied` is `true` when the write is in the
-tree, `false` for `not_applied` (and an abandoned write that never landed),
+An op's outcome is its latest event. `applied` is `true` when the write is in
+the tree, `false` for `not_applied` (and an abandoned write that never landed),
 and `"unknown"` when the file held neither the bytes read nor the candidate.
 Only `applied: true` outcomes count as writes or name a path's last writer.
 Order ops by `seq`, never by line position: recovery appends late. A
@@ -2768,17 +2768,18 @@ move ends one of three ways:
 
 While an entry is present, recovery and abandonment take no fence, whatever
 holds `index.lock`: recovery reports `repair_required` with `stale_git_lock`
-and abandonment refuses with `pending_unresolved`, both naming the entry. A
-record marked `fence_waived` (below) differs on recovery, which reports
-`fence_waived` without naming the entry; its abandonment refuses and names it,
-and is run again once the entry is gone. Stop Git and Rivet
+and abandonment refuses with `pending_unresolved`, both naming the entry
+(recovery of a waived record is the exception, below). Stop Git and Rivet
 writers (the quiescence the unowned-lock clear asks you to assert), check
 the entry, remove it, then run `commit-pending`. With both files at their
 read bytes, recovery then concludes `not_applied` once its usual checks
 pass, and otherwise reports `repair_required` with the check's reason (such
-as `commit_policy_changed`), to be fixed or abandoned. A move that finds
-another inode at `index.lock` after its rename keeps its record, and
-recovery treats that lock as foreign.
+as `commit_policy_changed`), to be fixed or abandoned. A record marked
+`fence_waived` ([two-path recovery](#two-path-recovery)) is the exception on
+recovery, which reports `fence_waived` without naming the entry; its
+abandonment does refuse and name it, and is run again once the entry is gone.
+A move that finds another inode at `index.lock` after its rename keeps its
+record, and recovery treats that lock as foreign.
 
 No-replace rename is proved before a pair record is published, and again
 before recovery or abandonment acquires a fresh fence (taking over an
@@ -2807,8 +2808,8 @@ stays pending, as above, and on that filesystem the pending move can keep
 blocking locked writes. A record that needs a fresh fence on a filesystem
 without no-replace rename or birth time (a store moved there while a move was
 pending) cannot be settled there: recovery refuses `fence_unsupported`,
-creates no entry, and the record waits for a filesystem that has both. A record
-whose existing fence recovery takes over settles as before.
+creates no entry, and the record waits for a filesystem that has both. A
+record whose existing fence recovery takes over settles as before.
 
 Rivet retains the fence across exits and crashes while either file
 differs from its HEAD or index entry, unless explicitly waived. Recovery
