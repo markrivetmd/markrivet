@@ -26,6 +26,9 @@ mod guarded_adopt;
 #[path = "concurrency/refresh.rs"]
 mod refresh;
 
+#[path = "concurrency/lock_veto.rs"]
+mod lock_veto;
+
 fn set_item(id: &str, guard: &str, content: &str) -> Value {
     json!({"path": WIDGETS, "select": {"kind": "id", "id": id}, "guard": guard, "content": content})
 }
@@ -2243,6 +2246,15 @@ fn commit_clear_lock_vetoes_proc_enumeration_errors_without_changing_bytes() {
         "lock_proc_fd_entry=EINVAL",
         "lock_proc_fd_entry=EACCES",
         "lock_proc_entry=ENOENT",
+        "lock_proc_entry=EPERM",
+        "lock_proc_entry=ESRCH",
+        "lock_proc_fd_entry=EPERM",
+        "lock_proc_fd_entry=ESRCH",
+        // Nothing shows an `EPERM` to be hidepid's: no `noaccess` mount and
+        // no refused `stat`, then each without the other.
+        "lock_proc_fds=EPERM",
+        "lock_proc_fds=EPERM,lock_proc_hidepid",
+        "lock_proc_fds=EPERM,lock_proc_pid_stat=EPERM",
     ] {
         let (code, out) = s.run(
             "commit-pending",
@@ -2252,9 +2264,11 @@ fn commit_clear_lock_vetoes_proc_enumeration_errors_without_changing_bytes() {
         assert_eq!(code, 2, "{fault}: {out}");
         assert_eq!(out["error"]["code"], "clear_lock_refused", "{fault}: {out}");
         let expected = if let Some((_, errno)) = fault.split_once('=') {
-            let code = match errno {
+            let code = match errno.split(',').next().unwrap() {
                 "EACCES" => libc::EACCES,
                 "ENOENT" => libc::ENOENT,
+                "EPERM" => libc::EPERM,
+                "ESRCH" => libc::ESRCH,
                 _ => libc::EINVAL,
             };
             std::io::Error::from_raw_os_error(code).to_string()
@@ -2289,16 +2303,22 @@ fn commit_clear_lock_vetoes_proc_enumeration_errors_without_changing_bytes() {
 
 #[test]
 fn commit_clear_lock_skips_unreadable_or_departed_processes() {
-    for (point, errno) in [
-        ("lock_proc_fds", "EACCES"),
-        ("lock_proc_fds", "ENOENT"),
-        ("lock_proc_fd_entry", "ENOENT"),
+    for (point, errno, hidden) in [
+        ("lock_proc_fds", "EACCES", ""),
+        ("lock_proc_fds", "ENOENT", ""),
+        ("lock_proc_fds", "ESRCH", ""),
+        (
+            "lock_proc_fds",
+            "EPERM",
+            ",lock_proc_hidepid,lock_proc_pid_stat=EPERM",
+        ),
+        ("lock_proc_fd_entry", "ENOENT", ""),
     ] {
         let (s, op, identity) = proc_lock_fixture(&format!("commit-proc-skip-{point}-{errno}"));
         let document = read(&s.root, WIDGETS);
         let out = s.recover(
             json!({"clear_lock": ".git/index.lock", "identity": identity, "op": op}),
-            &[("RIVET_TEST_FAULT", format!("{point}@1={errno}"))],
+            &[("RIVET_TEST_FAULT", format!("{point}@1={errno}{hidden}"))],
         );
         assert_eq!(one_result(&out)["result"], "committed", "{errno}: {out}");
         assert!(!s.root.join(".git/index.lock").exists());

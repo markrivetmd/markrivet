@@ -2848,16 +2848,18 @@ fn mtime(st: &libc::stat) -> SystemTime {
     UNIX_EPOCH + Duration::new(st.st_mtime as u64, st.st_mtime_nsec as u32)
 }
 
-/// Why a lock might still belong to a live process: some process holds it
-/// open, or a git process runs with its working directory in the
-/// repository. A lock git prepared and closed (`update-ref --stdin` before
-/// `commit`) is caught by the second rule. An inaccessible descriptor directory
-/// (EACCES on open) or a departed process (ENOENT on open or iteration) is
-/// skipped as a best-effort visibility boundary. Root lookup, global enumeration
-/// and other descriptor enumeration errors veto removal.
-fn in_use(project: &Project, wanted: &[(u64, u64)]) -> Option<(usize, String)> {
+/// Why a lock might still belong to a live process, with the reason a refusal
+/// reports: some process holds it open, or a git process runs with its working
+/// directory in the repository. A lock git prepared and closed (`update-ref
+/// --stdin` before `commit`) is caught by the second rule, which passes over a
+/// [`batch_reader`]. Skipped as a best-effort visibility boundary: a departed
+/// process (ENOENT or ESRCH on open, ENOENT on iteration), an inaccessible
+/// descriptor directory (EACCES on open) and a process `hidepid` closes
+/// ([`closed_by_hidepid`]). Root lookup, global enumeration and other
+/// descriptor enumeration errors veto removal.
+fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
     use std::os::unix::fs::MetadataExt;
-    let inspect = || -> std::io::Result<Option<(usize, String)>> {
+    let inspect = || -> std::io::Result<Option<(LockClearReason, String)>> {
         crate::fs::fault("lock_proc_self_fd")?;
         let root = std::fs::read_link(format!("/proc/self/fd/{}", project.root_fd()))?;
         crate::fs::fault("lock_proc_list")?;
@@ -2879,10 +2881,11 @@ fn in_use(project: &Project, wanted: &[(u64, u64)]) -> Option<(usize, String)> {
                 .and_then(|()| std::fs::read_dir(dir.join("fd")))
             {
                 Ok(fds) => fds,
-                Err(error) if departed(&error) || error.raw_os_error() == Some(libc::EACCES) => {
-                    continue;
-                }
-                Err(error) => return Err(error),
+                Err(error) => match error.raw_os_error() {
+                    Some(libc::EACCES | libc::ENOENT | libc::ESRCH) => continue,
+                    Some(libc::EPERM) if closed_by_hidepid(&dir) => continue,
+                    _ => return Err(error),
+                },
             };
             for fd in fds {
                 crate::fs::fault("lock_proc_fd_entry")?;
@@ -2891,28 +2894,199 @@ fn in_use(project: &Project, wanted: &[(u64, u64)]) -> Option<(usize, String)> {
                     Err(error) if departed(&error) => continue 'processes,
                     Err(error) => return Err(error),
                 };
-                if let Ok(meta) = std::fs::metadata(fd.path())
-                    && let Some(i) = wanted.iter().position(|k| *k == (meta.dev(), meta.ino()))
-                {
-                    return Ok(Some((i, format!("held open by process {pid}"))));
+                if std::fs::metadata(fd.path()).is_ok_and(|m| (m.dev(), m.ino()) == key) {
+                    return Ok(Some((
+                        LockClearReason::LockInUse,
+                        format!("held open by process {pid}"),
+                    )));
                 }
             }
-            let is_git = std::fs::read_link(dir.join("exe")).is_ok_and(|exe| {
-                exe.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n == "git" || n.starts_with("git-"))
-            });
-            if is_git && targets(&dir, &root) {
+            let Ok(exe) = std::fs::read_link(dir.join("exe")) else {
+                continue;
+            };
+            let is_git = exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "git" || n.starts_with("git-"));
+            if is_git && targets(&dir, &root) && !batch_reader(&dir, &exe) {
                 return Ok(Some((
-                    0,
+                    LockClearReason::LiveGitProcess,
                     format!("git process {pid} is running in this repository"),
                 )));
             }
         }
         Ok(None)
     };
-    inspect()
-        .unwrap_or_else(|error| Some((0, format!("cannot inspect /proc for lock use: {error}"))))
+    inspect().unwrap_or_else(|error| {
+        Some((
+            LockClearReason::ProcessUnknown,
+            format!("cannot inspect /proc for lock use: {error}"),
+        ))
+    })
+}
+
+/// Whether an `EPERM` below `/proc/<pid>` is `hidepid` refusing that whole
+/// directory: the procfs is mounted `noaccess`, and `stat`, which an ordinary
+/// procfs lets anyone open, is refused the same way. The errno alone does not
+/// say where it came from.
+fn closed_by_hidepid(dir: &std::path::Path) -> bool {
+    proc_is_noaccess()
+        && crate::fs::fault_errno("lock_proc_pid_stat")
+            .and_then(|()| File::open(dir.join("stat")))
+            .is_err_and(|e| e.raw_os_error() == Some(libc::EPERM))
+}
+
+fn proc_is_noaccess() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // The test hook stands in for a `noaccess` mount.
+    if crate::fs::fault("lock_proc_hidepid").is_err() {
+        return true;
+    }
+    let Ok(dev) = std::fs::metadata("/proc").map(|m| m.dev()) else {
+        return false;
+    };
+    let device = format!("{}:{}", libc::major(dev), libc::minor(dev));
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .is_ok_and(|table| noaccess_mount(&table, &device))
+}
+
+/// Whether `table`, in mountinfo form, mounts a procfs on `device` at `/proc`
+/// with `hidepid=noaccess` (`1` by number).
+fn noaccess_mount(table: &str, device: &str) -> bool {
+    table.lines().any(|line| {
+        let Some((mount, filesystem)) = line.split_once(" - ") else {
+            return false;
+        };
+        // id, parent, major:minor, root, mount point, ...
+        let mut mount = mount.split(' ').skip(2);
+        // filesystem type, source, superblock options
+        let mut filesystem = filesystem.split(' ');
+        mount.next() == Some(device)
+            && mount.nth(1) == Some("/proc")
+            && filesystem.next() == Some("proc")
+            && filesystem.nth(1).is_some_and(|options| {
+                options
+                    .split(',')
+                    .any(|o| o == "hidepid=noaccess" || o == "hidepid=1")
+            })
+    })
+}
+
+/// A git process that only serves objects, so cannot hold one of the guarded
+/// locks: `git cat-file` in a batch mode with nothing unlisted on its command
+/// line, no `GIT_CONFIG*` variable, and no child process now or before. A
+/// fact that cannot be read means it is not one.
+fn batch_reader(dir: &std::path::Path, exe: &std::path::Path) -> bool {
+    let read = |file: &str, point: &str| {
+        crate::fs::fault(point).and_then(|()| std::fs::read(dir.join(file)))
+    };
+    if exe.file_name() != Some(OsStr::new("git")) {
+        return false;
+    }
+    let (Ok(cmdline), Ok(environ)) = (
+        read("cmdline", "lock_proc_cmdline"),
+        read("environ", "lock_proc_environ"),
+    ) else {
+        return false;
+    };
+    let Some(cmdline) = cmdline.strip_suffix(b"\0") else {
+        return false;
+    };
+    reads_batches_only(&cmdline.split(|b| *b == 0).collect::<Vec<_>>())
+        && !injects_config(&environ)
+        && never_had_a_child(dir).unwrap_or(false)
+}
+
+/// Whether a command line is `git cat-file` serving batches, by an allow-list:
+/// an alias, `-c`, a filter or any option not named here is not.
+fn reads_batches_only(argv: &[&[u8]]) -> bool {
+    let mut args = argv.iter().copied();
+    // Git runs `git-<name>` as that command, whatever follows.
+    let program = args
+        .next()
+        .and_then(|a| std::path::Path::new(OsStr::from_bytes(a)).file_name());
+    if program != Some(OsStr::new("git")) {
+        return false;
+    }
+    loop {
+        let Some(arg) = args.next() else {
+            return false;
+        };
+        match arg {
+            b"cat-file" => break,
+            b"--no-pager"
+            | b"--no-optional-locks"
+            | b"--no-replace-objects"
+            | b"--literal-pathspecs" => {}
+            b"-C" | b"--git-dir" | b"--work-tree" => {
+                if args.next().is_none() {
+                    return false;
+                }
+            }
+            _ if arg.starts_with(b"--git-dir=") || arg.starts_with(b"--work-tree=") => {}
+            _ => return false,
+        }
+    }
+    let mut batch = false;
+    for arg in args {
+        let (name, valued) = match arg.iter().position(|b| *b == b'=') {
+            Some(i) => (&arg[..i], true),
+            None => (arg, false),
+        };
+        match name {
+            b"--batch" | b"--batch-check" | b"--batch-command" => batch = true,
+            b"--buffer"
+            | b"--follow-symlinks"
+            | b"--batch-all-objects"
+            | b"--unordered"
+            | b"-z"
+            | b"-Z"
+                if !valued => {}
+            _ => return false,
+        }
+    }
+    batch
+}
+
+/// Whether a `/proc/<pid>/environ` image hands git configuration.
+fn injects_config(environ: &[u8]) -> bool {
+    environ
+        .split(|b| *b == 0)
+        .any(|e| e.starts_with(b"GIT_CONFIG"))
+}
+
+/// Whether a process has never had a child, so no hook, pager or helper has
+/// run under it: none is listed, no reaped child's page faults are counted
+/// against it, and `SIGCHLD` is not ignored (which reaps without counting).
+fn never_had_a_child(dir: &std::path::Path) -> std::io::Result<bool> {
+    crate::fs::fault("lock_proc_status")?;
+    let status = std::fs::read_to_string(dir.join("status"))?;
+    let ignored = status
+        .lines()
+        .find_map(|l| l.strip_prefix("SigIgn:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
+    if ignored.is_none_or(|mask| mask & (1 << (libc::SIGCHLD - 1)) != 0) {
+        return Ok(false);
+    }
+    crate::fs::fault("lock_proc_children")?;
+    for task in std::fs::read_dir(dir.join("task"))? {
+        if !std::fs::read_to_string(task?.path().join("children"))?
+            .trim()
+            .is_empty()
+        {
+            return Ok(false);
+        }
+    }
+    // Read after the lists: a child reaped since then is counted here.
+    crate::fs::fault("lock_proc_stat")?;
+    let stat = std::fs::read(dir.join("stat"))?;
+    let stat = String::from_utf8_lossy(&stat);
+    // comm (field 2) can contain spaces and closing parentheses; the fields
+    // after it start at 3. cminflt is 11 and cmajflt 13.
+    Ok(stat.rsplit_once(") ").is_some_and(|(_, rest)| {
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        fields.get(8) == Some(&"0") && fields.get(10) == Some(&"0")
+    }))
 }
 
 /// Whether the process at `/proc/<pid>` works in `root`: its working
@@ -3106,19 +3280,19 @@ fn remove_lock_checked(
 }
 
 /// What the veto finds for one lock, if anything: a process holding it
-/// open, or a git process working in this repository.
+/// open, a git process working in this repository, or a failed inspection.
 pub fn lock_veto(project: &Project, lock: &LockFile) -> Option<String> {
-    veto(project, lock)
+    veto(project, lock).map(|(_, why)| why)
 }
 
-fn veto(project: &Project, lock: &LockFile) -> Option<String> {
+fn veto(project: &Project, lock: &LockFile) -> Option<(LockClearReason, String)> {
     let key = lock
         .identity
         .split(':')
         .take(2)
         .map(|n| n.parse::<u64>().unwrap_or(u64::MAX))
         .collect::<Vec<_>>();
-    in_use(project, &[(key[0], key[1])]).map(|(_, why)| why)
+    in_use(project, (key[0], key[1]))
 }
 
 /// The automatic half of the lock rule: remove `next-index-<pid>.lock`
@@ -3150,7 +3324,7 @@ pub fn clear_next_index(
             kept.push(StaleLock::of(lock, "not a regular file"));
             continue;
         }
-        if let Some(why) = veto(project, lock) {
+        if let Some(why) = lock_veto(project, lock) {
             kept.push(StaleLock {
                 veto: Some(why.clone()),
                 ..StaleLock::of(lock, why)
@@ -3208,7 +3382,7 @@ pub fn clear_lock(
             "the lock is not the file that was reported; read the new report",
         ));
     }
-    if let Some(why) = veto(project, lock) {
+    if let Some(why) = lock_veto(project, lock) {
         return Err(StaleLock {
             veto: Some(why.clone()),
             ..StaleLock::of(lock, why)
@@ -3273,12 +3447,7 @@ pub fn clear_unowned_lock(
             "requires the host PID namespace for the process veto".into(),
         ));
     }
-    if let Some(why) = veto(project, lock) {
-        let reason = if why.starts_with("git process ") {
-            LockClearReason::LiveGitProcess
-        } else {
-            LockClearReason::LockInUse
-        };
+    if let Some((reason, why)) = veto(project, lock) {
         return Err(refused(reason, why));
     }
     remove_lock_checked(project, lock, true)
@@ -3300,6 +3469,108 @@ pub fn lingering_lock(project: &Project, branch: Option<&str>) -> Option<String>
         });
     }
     last
+}
+
+#[cfg(test)]
+mod veto_tests {
+    use super::*;
+
+    fn reads(line: &str) -> bool {
+        reads_batches_only(&line.split(' ').map(str::as_bytes).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn only_listed_batch_command_lines_are_readers() {
+        for line in [
+            "git cat-file --batch",
+            "git cat-file --batch-check",
+            "git cat-file --batch-command",
+            "/usr/lib/git-core/git cat-file --batch=%(objectname)",
+            "git cat-file --batch-check=%(objecttype) --buffer",
+            "git cat-file --batch-command=%(objectsize) -z",
+            "git cat-file --follow-symlinks --batch -Z",
+            "git cat-file --batch-all-objects --unordered --batch-check",
+            "git --no-pager --no-optional-locks cat-file --batch",
+            "git --no-replace-objects --literal-pathspecs cat-file --batch",
+            "git -C /work cat-file --batch",
+            "git --git-dir=/work/.git --work-tree=/work cat-file --batch",
+            "git --git-dir /work/.git --work-tree /work cat-file --batch",
+        ] {
+            assert!(reads(line), "{line}");
+        }
+        for line in [
+            "git",
+            "git cat-file",
+            "git cat-file --buffer",
+            "git cat-file blob HEAD",
+            "git cat-file --batch HEAD",
+            "git cat-file --batch --textconv",
+            "git cat-file --batch --filters",
+            "git cat-file --batch --path=a",
+            "git cat-file --batch --use-mailmap",
+            "git cat-file --batch-ch",
+            "git cat-file --buffer=1 --batch",
+            "git -c core.fsmonitor=false cat-file --batch",
+            "git --config-env=a.b=C cat-file --batch",
+            "git -p cat-file --batch",
+            "git --paginate cat-file --batch",
+            "git --exec-path=/x cat-file --batch",
+            "git --namespace=n cat-file --batch",
+            "git --bare cat-file --batch",
+            "git reader",
+            "git update-ref --stdin",
+            "git -C cat-file --batch",
+            "git-commit cat-file --batch",
+            "git-cat-file --batch",
+            "sh cat-file --batch",
+        ] {
+            assert!(!reads(line), "{line}");
+        }
+        // An empty argument is an argument.
+        assert!(!reads("git cat-file --batch "));
+    }
+
+    #[test]
+    fn any_config_variable_is_injected_config() {
+        for name in [
+            "GIT_CONFIG",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_NOSYSTEM",
+        ] {
+            let environ = format!("HOME=/h\0{name}=x\0PATH=/bin\0");
+            assert!(injects_config(environ.as_bytes()), "{name}");
+        }
+        assert!(!injects_config(
+            b"HOME=/h\0GIT_DIR=.git\0GIT_PAGER=cat\0NOT_GIT_CONFIG=1\0"
+        ));
+    }
+
+    #[test]
+    fn only_the_mounted_procfs_counts_as_noaccess() {
+        let line = |device: &str, at: &str, kind: &str, options: &str| {
+            format!("31 25 {device} / {at} rw,relatime shared:5 - {kind} proc {options}\n")
+        };
+        for options in ["rw,hidepid=noaccess", "rw,hidepid=1,gid=7"] {
+            let table = line("0:9", "/", "ext4", "rw") + &line("0:5", "/proc", "proc", options);
+            assert!(noaccess_mount(&table, "0:5"), "{options}");
+        }
+        for table in [
+            line("0:5", "/proc", "proc", "rw"),
+            line("0:5", "/proc", "proc", "rw,hidepid=invisible"),
+            line("0:5", "/proc", "proc", "rw,hidepid=ptraceable"),
+            line("0:6", "/proc", "proc", "rw,hidepid=noaccess"),
+            line("0:5", "/srv/proc", "proc", "rw,hidepid=noaccess"),
+            line("0:5", "/proc", "tmpfs", "rw,hidepid=noaccess"),
+            "31 25 0:5 / /proc rw,hidepid=noaccess\n".to_string(),
+            String::new(),
+        ] {
+            assert!(!noaccess_mount(&table, "0:5"), "{table}");
+        }
+    }
 }
 
 #[cfg(test)]

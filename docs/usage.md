@@ -2981,6 +2981,25 @@ ownership claim and the floor only stops an obviously wrong one: confirm
 nothing else is using the repository first. Any other lock file is reported
 and left for you to remove.
 
+The veto, which every lock removal applies, keeps a lock when a process holds
+the file open, when a `git` or `git-*` process works in the repository, or when
+`/proc` cannot be inspected. One git is passed over because it only serves
+objects: `git cat-file` with `--batch`, `--batch-check` or `--batch-command`
+that has never had a child process. Besides those it may carry only
+`--buffer`, `--follow-symlinks`, `--batch-all-objects`, `--unordered`, `-z` and
+`-Z`, and before `cat-file` only `--no-pager`, `--no-optional-locks`,
+`--no-replace-objects`, `--literal-pathspecs`, `-C`, `--git-dir` and
+`--work-tree`. It still keeps the lock if it runs under an alias, `-c`,
+`--filters`, `--textconv` or any other option, has a `GIT_CONFIG*` environment
+variable, ignores `SIGCHLD`, has or has had a child (an fsmonitor hook, a
+pager or a lazy fetch, say), holds the lock open, or cannot be read.
+
+The veto does not see a process whose open descriptors cannot be listed in
+these cases: it has exited; the kernel denies the list with `EACCES`, as for
+another user's process; or `/proc` is mounted `hidepid=noaccess` and refuses
+the whole process directory with `EPERM`. Any other inspection error keeps the
+lock.
+
 Without `op`, `clear_lock` requires `identity` and `size` from the same
 `status.git.locks` entry, and **`quiescent: true`**, the operator's explicit
 assertion that nobody is using Git in this repository or any of its
@@ -3007,7 +3026,9 @@ pending records. Refusals use exit 2 `clear_lock_refused` with `error.reason`:
 `pending_records`, `repository_unknown`, `lock_unknown`, `lock_missing`,
 `unsupported_lock`, `identity_mismatch`, `lock_recent`, `process_unknown`,
 `live_git_process`, `lock_in_use` or `identity_or_remove_failed`.
-`live_git_process` means wait for that process to finish. Omitting `size` or
+`live_git_process` means wait for that process to finish, `lock_in_use` that a
+process holds the lock file open, and `process_unknown` that the processes could
+not be inspected, so nothing is known about who uses it. Omitting `size` or
 `quiescent: true`, combining either with `op`, or supplying an incomplete
 form is `invalid_request`. Use the op-owned form for an attributed lock.
 

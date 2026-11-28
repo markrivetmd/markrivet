@@ -1893,8 +1893,8 @@ pub(crate) fn fault(point: &str) -> std::io::Result<()> {
 
 /// Debug-build test hook for a syscall whose errno is classified:
 /// `RIVET_TEST_FAULT=<point>[@<n>]=<ERRNO>` fails that call with a raw OS
-/// error (`EINVAL`, `ENOSYS`, `EXDEV`, `EEXIST`, `EBUSY`, `EACCES` or `ENOENT`), counted as
-/// [`fault`] counts. An entry without `=<ERRNO>` is invisible here, and one
+/// error (`EINVAL`, `ENOSYS`, `EXDEV`, `EEXIST`, `EBUSY`, `EACCES`, `ENOENT`,
+/// `EPERM` or `ESRCH`), counted as [`fault`] counts. An entry without `=<ERRNO>` is invisible here, and one
 /// with it is invisible to [`fault`].
 pub(crate) fn fault_errno(point: &str) -> std::io::Result<()> {
     if !cfg!(debug_assertions) {
@@ -1921,6 +1921,8 @@ pub(crate) fn fault_errno(point: &str) -> std::io::Result<()> {
         "EBUSY" => libc::EBUSY,
         "EACCES" => libc::EACCES,
         "ENOENT" => libc::ENOENT,
+        "EPERM" => libc::EPERM,
+        "ESRCH" => libc::ESRCH,
         _ => {
             return Err(std::io::Error::other(format!(
                 "unknown injected errno {errno}"
