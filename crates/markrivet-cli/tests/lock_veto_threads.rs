@@ -237,16 +237,18 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
 
     // Exiting for longer than a hundred looks a millisecond apart, the
     // earlier bound, and less than the time limit: the clear waits it out.
+    // The pause is at the second look, so the first has found the process
+    // exiting before its 0.6 s start, and the clock starts before them.
     let case = "process ends while it is looked at again";
     let request = s.locked();
     let holder = Holder::start(&s, "lingering");
     holder.main_thread_exited();
     let point: &'static str =
-        Box::leak(format!("lock_proc_look.{}", holder.0.id()).into_boxed_str());
+        Box::leak(format!("lock_proc_look.{}@2", holder.0.id()).into_boxed_str());
     let pause = Pause::new(Path::new(&s.root), point);
     let clear = pause.wait_for(s.spawn("commit-pending", &request, &[pause.env()]));
-    std::fs::write(s.home.join("go"), "").unwrap();
     let started = Instant::now();
+    std::fs::write(s.home.join("go"), "").unwrap();
     pause.release();
     let (code, out) = finish(clear);
     let waited = started.elapsed();
