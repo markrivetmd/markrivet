@@ -3539,6 +3539,18 @@ mod veto_tests {
     }
 
     #[test]
+    fn a_removed_or_replaced_git_program_is_still_git() {
+        let git = |path: &str| runs_git(std::path::Path::new(path));
+        for name in ["git", "git-remote-http"] {
+            assert!(git(&format!("/usr/lib/git-core/{name}")), "{name}");
+            assert!(git(&format!("/usr/lib/git-core/{name} (deleted)")));
+        }
+        for other in ["sh", "sh (deleted)", "gitk", "git (deleted) (old)"] {
+            assert!(!git(&format!("/usr/bin/{other}")), "{other}");
+        }
+    }
+
+    #[test]
     fn any_config_variable_is_injected_config() {
         for name in [
             "GIT_CONFIG",
