@@ -828,7 +828,9 @@ def grow():
 if os.path.exists(home + "/two"):
     grow()
 print("ready", flush=True)
-while True:
+# Ends by itself after a minute, should the test be killed and leave it.
+until = time.monotonic() + 60
+while time.monotonic() < until:
     if extra is None and os.path.exists(home + "/grow"):
         grow()
     if extra is not None and os.path.exists(home + "/shrink"):

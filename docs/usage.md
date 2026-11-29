@@ -3110,7 +3110,9 @@ The scan passes over these:
 Any other inspection error keeps the lock, as `process_unknown`, and the
 message names the process and what could not be read. That includes a
 repository named by `-C`, `--git-dir`, `--work-tree` or one of the three
-variables above that cannot be resolved, unless it names nothing.
+variables above that cannot be resolved, unless it names nothing. One error
+reads differently: when a fact needed to pass over an object reader cannot be
+read, the git counts as any other and the lock is kept as `live_git_process`.
 
 The last skip happens on an ordinary desktop: a process holding a capability
 yours lack, such as `systemd --user` on some systems, has its descriptors

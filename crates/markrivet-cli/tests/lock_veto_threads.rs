@@ -14,18 +14,23 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 const LOCK: &str = ".git/index.lock";
+const DOCS: &str = "tracking/TRACKING_DOCS.md";
 
 /// `holding`: a worker holds the lock and the main thread exits at once.
 /// `on-signal`: the same, once `go` exists. `handoff`: each worker starts a
 /// successor and returns, so no thread found in one walk is sure to be there
-/// in the next. The main thread exits alone, by the system call.
+/// in the next. The main thread exits alone, by the system call. Each ends by
+/// itself after a minute, should the test be killed and leave it.
 const HOLDER: &str = r#"
 import ctypes, os, sys, threading, time
 lock, mode, sys_exit, go = sys.argv[1:]
 held = open(lock)
+until = time.monotonic() + 60
 def stay():
     time.sleep(60)
 def hand_over():
+    if time.monotonic() > until:
+        os._exit(0)
     time.sleep(0.001)
     threading.Thread(target=hand_over).start()
 threading.Thread(target=hand_over if mode == "handoff" else stay).start()
@@ -86,10 +91,34 @@ impl Store {
         spawn(&self.root, cmd, request, &vars)
     }
 
+    /// Everything a refused clear must leave as it was: the lock, the index,
+    /// both trackers and HEAD.
+    fn bytes(&self) -> Vec<Vec<u8>> {
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&self.root)
+            .output()
+            .unwrap();
+        assert!(head.status.success(), "{head:?}");
+        [LOCK, ".git/index", WIDGETS, DOCS]
+            .iter()
+            .map(|path| std::fs::read(self.root.join(path)).unwrap())
+            .chain([head.stdout])
+            .collect()
+    }
+
+    /// The clear is refused, naming the holder, and changes nothing.
+    fn kept(&self, request: &Value, holder: &Holder, case: &str) {
+        let before = self.bytes();
+        let outcome = finish(self.spawn("commit-pending", request, &[]));
+        refused(holder, case, outcome);
+        assert_eq!(self.bytes(), before, "{case}");
+    }
+
     /// An unowned, stale `index.lock` and the request that clears it.
     fn locked(&self) -> Value {
         let path = self.root.join(LOCK);
-        std::fs::write(&path, "").unwrap();
+        std::fs::write(&path, "held\n").unwrap();
         std::fs::File::open(&path)
             .unwrap()
             .set_times(
@@ -155,7 +184,7 @@ impl Drop for Holder {
     }
 }
 
-fn kept(s: &Store, holder: &Holder, case: &str, (code, out): (i32, Value)) {
+fn refused(holder: &Holder, case: &str, (code, out): (i32, Value)) {
     assert_eq!(code, 2, "{case}: {out}");
     assert_eq!(out["error"]["reason"], "process_unknown", "{case}: {out}");
     let expected = format!(
@@ -164,7 +193,6 @@ fn kept(s: &Store, holder: &Holder, case: &str, (code, out): (i32, Value)) {
     );
     let message = out["error"]["message"].as_str().unwrap();
     assert!(message.contains(&expected), "{case}: {out}");
-    assert!(s.root.join(LOCK).exists(), "{case}");
 }
 
 /// Once the holder is gone the same request clears the lock.
@@ -182,15 +210,12 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
         return;
     }
     let s = Store::new("veto-threads");
-    let index = std::fs::read(s.root.join(".git/index")).unwrap();
-    let document = read(&s.root, "tracking/TRACKING_WIDGETS.md");
 
     let case = "main thread exited";
     let request = s.locked();
     let holder = Holder::start(&s, "holding");
     holder.main_thread_exited();
-    let outcome = finish(s.spawn("commit-pending", &request, &[]));
-    kept(&s, &holder, case, outcome);
+    s.kept(&request, &holder, case);
     clears(&s, holder, &request, case);
 
     let case = "main thread exits during the look";
@@ -199,11 +224,13 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
     let point: &'static str =
         Box::leak(format!("lock_proc_look.{}", holder.0.id()).into_boxed_str());
     let pause = Pause::new(Path::new(&s.root), point);
+    let before = s.bytes();
     let clear = pause.wait_for(s.spawn("commit-pending", &request, &[pause.env()]));
     std::fs::write(s.home.join("go"), "").unwrap();
     holder.main_thread_exited();
     pause.release();
-    kept(&s, &holder, case, finish(clear));
+    refused(&holder, case, finish(clear));
+    assert_eq!(s.bytes(), before, "{case}");
     clears(&s, holder, &request, case);
 
     let case = "threads hand over";
@@ -211,11 +238,7 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
     let holder = Holder::start(&s, "handoff");
     holder.main_thread_exited();
     for _ in 0..5 {
-        let outcome = finish(s.spawn("commit-pending", &request, &[]));
-        kept(&s, &holder, case, outcome);
+        s.kept(&request, &holder, case);
     }
     clears(&s, holder, &request, case);
-
-    assert_eq!(std::fs::read(s.root.join(".git/index")).unwrap(), index);
-    assert_eq!(read(&s.root, "tracking/TRACKING_WIDGETS.md"), document);
 }
