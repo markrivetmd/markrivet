@@ -77,15 +77,7 @@ impl Store {
     }
 
     fn git(&self, args: &[&str]) {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(&self.root)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("HOME", &self.home)
-            .env("XDG_CONFIG_HOME", &self.home)
-            .status()
-            .unwrap();
+        let status = git_command(&self.root, &self.home, args).status().unwrap();
         assert!(status.success(), "git {args:?}");
     }
 
@@ -105,9 +97,7 @@ impl Store {
     /// Everything a refused clear must leave as it was: the lock, the index,
     /// both trackers and HEAD.
     fn bytes(&self) -> Vec<Vec<u8>> {
-        let head = Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(&self.root)
+        let head = git_command(&self.root, &self.home, &["rev-parse", "HEAD"])
             .output()
             .unwrap();
         assert!(head.status.success(), "{head:?}");

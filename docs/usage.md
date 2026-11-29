@@ -3107,8 +3107,9 @@ The scan passes over these:
   whose `exe` it refuses the same way. A refused `exe` leaves `argv[0]` to say
   whether the process is a git.
 
-Any other inspection error keeps the lock, as `process_unknown`, and the
-message names the process and what could not be read. That includes a
+Any other inspection error keeps the lock, as `process_unknown`; when the
+failed read is of one process, the message names the process and what could
+not be read. That includes a
 repository named by `-C`, `--git-dir`, `--work-tree` or one of the three
 variables above that cannot be resolved, unless it names nothing. One error
 reads differently: when a fact needed to pass over an object reader cannot be
