@@ -839,6 +839,8 @@ while time.monotonic() < until:
         extra = None
         os.remove(home + "/shrink")
     time.sleep(0.005)
+# The second thread waits for ever: end the process, not just this thread.
+os._exit(0)
 "#;
 
 /// A copy of the running `python3`, named `git`, or `None` where there is no

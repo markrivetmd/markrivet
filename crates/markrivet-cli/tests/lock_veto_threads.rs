@@ -36,6 +36,8 @@ def hand_over():
 threading.Thread(target=hand_over if mode == "handoff" else stay).start()
 print("ready", flush=True)
 while mode == "on-signal" and not os.path.exists(go):
+    if time.monotonic() > until:
+        os._exit(0)
     time.sleep(0.005)
 ctypes.CDLL(None).syscall(int(sys_exit), 0)
 "#;
