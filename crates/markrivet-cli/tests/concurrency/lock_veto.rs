@@ -477,3 +477,400 @@ fn commit_clear_unowned_lock_vetoes_a_reader_whose_binary_was_replaced() {
         cleared(&s, &request, how);
     }
 }
+
+/// A process the test kills and reaps.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A `sleep` that holds the lock open on its stderr, descriptor 2.
+fn holder(s: &Store) -> Running {
+    let lock = std::fs::File::open(s.root.join(LOCK)).unwrap();
+    Running(
+        Command::new("sleep")
+            .arg("60")
+            .stderr(lock)
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// A writer working outside the repository, which it names by `GIT_DIR`, so
+/// every fact about a git is read before it is seen to be inside.
+fn outside(s: &Store, program: &Path, branch: &str) -> Writer {
+    let mut command = plain(s, program, &["update-ref", "--stdin"]);
+    command
+        .current_dir(&s.home)
+        .env("GIT_DIR", s.root.join(".git"));
+    Writer::prepare(command, branch, &s.head())
+}
+
+/// [`outside`], with its binary renamed aside while it runs.
+fn renamed(s: &Store, branch: &str) -> Writer {
+    let binary = copied_git(s, branch);
+    let writer = outside(s, &binary, branch);
+    std::fs::rename(&binary, binary.with_extension("old")).unwrap();
+    let exe = std::fs::read_link(format!("/proc/{}/exe", writer.0.id())).unwrap();
+    assert_eq!(exe.file_name().unwrap(), "git.old");
+    writer
+}
+
+fn faults(spec: String) -> [Var; 1] {
+    [("RIVET_TEST_FAULT", spec)]
+}
+
+/// The clear is refused as `process_unknown`, naming what could not be read.
+fn unknown(s: &Store, request: &Value, spec: String, names: &str) {
+    let out = refused(s, request, &faults(spec.clone()), "process_unknown", &spec);
+    let message = out["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("cannot inspect /proc for lock use: ") && message.contains(names),
+        "{spec}: {out}"
+    );
+}
+
+/// A fresh lock is cleared under `spec`.
+fn cleared_with(s: &Store, request: &Value, spec: String) {
+    let (code, out) = s.run("commit-pending", request.clone(), &faults(spec.clone()));
+    assert_eq!(code, 0, "{spec}: {out}");
+    assert_eq!(out["cleared"], LOCK, "{spec}: {out}");
+    assert!(!s.root.join(LOCK).exists(), "{spec}");
+}
+
+/// A pause point of one process of the scan.
+fn scan_pause(s: &Store, point: &str, pid: u32) -> Pause {
+    Pause::new(
+        &s.root,
+        Box::leak(format!("{point}.{pid}").into_boxed_str()),
+    )
+}
+
+/// Field `n` of `/proc/<pid>/stat`, counted from the state (3).
+fn stat_field(pid: u32, n: usize) -> String {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let (_, rest) = stat.rsplit_once(") ").unwrap();
+    rest.split_whitespace().nth(n - 3).unwrap().to_string()
+}
+
+fn until_true(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn commit_clear_unowned_lock_vetoes_a_writer_renamed_aside() {
+    let s = Store::new("veto-renamed-writer", "refuse");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let binary = copied_git(&s, "renamed");
+    let command = plain(&s, &binary, &["update-ref", "--stdin"]);
+    let mut writer = Writer::prepare(command, "renamed", &s.head());
+    let pid = writer.0.id();
+    std::fs::rename(&binary, binary.with_extension("old")).unwrap();
+    let out = refused(&s, &request, &[], "live_git_process", "renamed");
+    let message = out["error"]["message"].as_str().unwrap();
+    assert!(message.contains(&format!("git process {pid} ")), "{out}");
+    assert!(writer.0.try_wait().unwrap().is_none());
+    writer.finish();
+    cleared(&s, &request, "writer gone");
+}
+
+#[test]
+fn commit_clear_unowned_lock_vetoes_a_reader_renamed_aside() {
+    let s = Store::new("veto-renamed-reader", "refuse");
+    let binary = copied_git(&s, "renamed");
+    let command = plain(&s, &binary, &["cat-file", "--batch"]);
+    let mut reader = Reader::start(command, "--batch");
+    cleared(&s, &unowned_lock_request(&s, LOCK, 31), "in place");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    std::fs::rename(&binary, binary.with_extension("old")).unwrap();
+    refused(&s, &request, &[], "live_git_process", "renamed");
+    reader.answers("HEAD");
+    drop(reader);
+    cleared(&s, &request, "reader gone");
+}
+
+#[test]
+fn commit_clear_unowned_lock_reports_each_unreadable_fact_as_process_unknown() {
+    let s = Store::new("veto-facts-unknown", "refuse");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let writer = outside(&s, Path::new("git"), "facts");
+    let pid = writer.0.id();
+    refused(&s, &request, &[], "live_git_process", "readable");
+    for (fact, errnos) in [
+        ("exe", ["EINVAL", "EPERM"]),
+        ("cwd", ["EINVAL", "EACCES"]),
+        ("cmdline", ["EINVAL", "EACCES"]),
+        ("environ", ["EINVAL", "EACCES"]),
+    ] {
+        for errno in errnos {
+            let spec = format!("lock_proc_{fact}.{pid}={errno}");
+            unknown(&s, &request, spec, &format!("process {pid} {fact}: "));
+        }
+    }
+    writer.finish();
+
+    // `argv[0]` is read only where `exe` does not already name git.
+    let writer = renamed(&s, "argv0");
+    let pid = writer.0.id();
+    for errno in ["EINVAL", "EACCES"] {
+        let spec = format!("lock_proc_argv0.{pid}={errno}");
+        unknown(&s, &request, spec, &format!("process {pid} cmdline: "));
+    }
+    writer.finish();
+
+    let held = holder(&s);
+    let pid = held.0.id();
+    // `EACCES` too: this process's `exe` can be read.
+    for errno in ["EINVAL", "EPERM", "EACCES"] {
+        let spec = format!("lock_proc_fd_stat.{pid}.2={errno}");
+        unknown(&s, &request, spec, &format!("process {pid} fd 2: "));
+    }
+    drop(held);
+    cleared(&s, &request, "all gone");
+}
+
+#[test]
+fn commit_clear_unowned_lock_passes_over_what_has_exited() {
+    let s = Store::new("veto-facts-departed", "refuse");
+    // The injected errnos stand for a process or descriptor gone meanwhile.
+    let writer = outside(&s, Path::new("git"), "facts");
+    let pid = writer.0.id();
+    for fact in ["exe", "cwd", "cmdline", "environ"] {
+        for errno in ["ENOENT", "ESRCH"] {
+            let request = unowned_lock_request(&s, LOCK, 31);
+            cleared_with(&s, &request, format!("lock_proc_{fact}.{pid}={errno}"));
+        }
+    }
+    writer.finish();
+
+    let writer = renamed(&s, "argv0");
+    let pid = writer.0.id();
+    for errno in ["ENOENT", "ESRCH"] {
+        let request = unowned_lock_request(&s, LOCK, 31);
+        cleared_with(&s, &request, format!("lock_proc_argv0.{pid}={errno}"));
+    }
+    writer.finish();
+
+    for errno in ["ENOENT", "ESRCH"] {
+        let request = unowned_lock_request(&s, LOCK, 31);
+        let held = holder(&s);
+        let pid = held.0.id();
+        cleared_with(&s, &request, format!("lock_proc_fd_stat.{pid}.2={errno}"));
+    }
+
+    // One descriptor gone is not the process gone.
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let held = holder(&s);
+    let spec = format!("lock_proc_fd_stat.{}.0=ENOENT", held.0.id());
+    refused(
+        &s,
+        &request,
+        &faults(spec),
+        "lock_in_use",
+        "another descriptor",
+    );
+}
+
+#[test]
+fn commit_clear_unowned_lock_passes_a_git_that_exits_under_the_scan() {
+    let s = Store::new("veto-exits", "refuse");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let mut writer = outside(&s, Path::new("git"), "exits");
+    let pid = writer.0.id();
+    let pause = scan_pause(&s, "lock_proc_environ_read", pid);
+    let clear = pause.wait_for(s.spawn("commit-pending", &request, &[pause.env()]));
+    // Killed and not reaped: its `environ` now answers `EACCES`.
+    writer.0.kill().unwrap();
+    until_true("zombie", || stat_field(pid, 3) == "Z");
+    pause.release();
+    let (code, out) = finish(clear);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["cleared"], LOCK, "{out}");
+}
+
+#[test]
+fn commit_clear_unowned_lock_names_a_git_by_argv0_when_exe_is_refused() {
+    let s = Store::new("veto-exe-refused", "refuse");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let writer = outside(&s, Path::new("git"), "refused");
+    let spec = format!("lock_proc_exe.{}=EACCES", writer.0.id());
+    refused(&s, &request, &faults(spec), "live_git_process", "writer");
+    writer.finish();
+
+    // With no link to check, a batch reader is not passed over.
+    let reader = Reader::batch(&s);
+    let spec = format!("lock_proc_exe.{}=EACCES", reader.child.id());
+    refused(&s, &request, &faults(spec), "live_git_process", "reader");
+    drop(reader);
+
+    // The kernel refuses the whole process: its descriptors too.
+    let held = holder(&s);
+    let pid = held.0.id();
+    let spec = format!("lock_proc_exe.{pid}=EACCES,lock_proc_fd_stat.{pid}.2=EACCES");
+    cleared_with(&s, &request, spec);
+}
+
+#[test]
+fn commit_clear_unowned_lock_keeps_a_lock_over_an_unresolved_repository_name() {
+    let s = Store::new("veto-selectors", "refuse");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let writer = outside(&s, Path::new("git"), "environment");
+    let pid = writer.0.id();
+    for errno in ["EINVAL", "EACCES"] {
+        let spec = format!("lock_proc_resolve.{pid}={errno}");
+        unknown(&s, &request, spec, &format!("process {pid} path: "));
+    }
+    // Naming nothing is not naming this repository.
+    cleared_with(&s, &request, format!("lock_proc_resolve.{pid}=ENOENT"));
+    writer.finish();
+
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let git_dir = s.root.join(".git").display().to_string();
+    let mut command = plain(
+        &s,
+        Path::new("git"),
+        &["--git-dir", &git_dir, "update-ref", "--stdin"],
+    );
+    command.current_dir(&s.home);
+    let writer = Writer::prepare(command, "argument", &s.head());
+    let pid = writer.0.id();
+    refused(&s, &request, &[], "live_git_process", "resolved");
+    let spec = format!("lock_proc_resolve.{pid}=EINVAL");
+    unknown(&s, &request, spec, &format!("process {pid} path: "));
+    writer.finish();
+}
+
+#[test]
+fn commit_clear_unowned_lock_reports_an_unreadable_final_stat() {
+    let s = Store::new("veto-final-stat", "refuse");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    // Holds nothing: only the read that would let the look count fails.
+    let idle = Running(Command::new("sleep").arg("60").spawn().unwrap());
+    let pid = idle.0.id();
+    let spec = format!("lock_proc_after.{pid}=EPERM");
+    unknown(&s, &request, spec.clone(), &format!("process {pid} stat: "));
+    // A process `hidepid` closes has no `stat` to read, and is not asked.
+    let hidden = "lock_proc_fds=EPERM,lock_proc_hidepid,lock_proc_pid_stat=EPERM";
+    cleared_with(&s, &request, format!("{hidden},{spec}"));
+}
+
+/// The script a private copy of `python3` named `git` runs when started as
+/// `git cat-file --batch`: idle, with a second thread while asked for one.
+const THREADED_READER: &str = r#"
+import os, threading, time
+home = os.environ["HOME"]
+extra, stop = None, threading.Event()
+def grow():
+    global extra
+    stop.clear()
+    extra = threading.Thread(target=stop.wait)
+    extra.start()
+if os.path.exists(home + "/two"):
+    grow()
+print("ready", flush=True)
+while True:
+    if extra is None and os.path.exists(home + "/grow"):
+        grow()
+    if extra is not None and os.path.exists(home + "/shrink"):
+        stop.set()
+        extra.join()
+        extra = None
+        os.remove(home + "/shrink")
+    time.sleep(0.005)
+"#;
+
+/// A copy of the running `python3`, named `git`, or `None` where there is no
+/// `python3` or a copy of it does not start.
+fn python_named_git(s: &Store) -> Option<PathBuf> {
+    let real = Command::new("python3")
+        .args([
+            "-c",
+            "import os, sys; print(os.path.realpath(sys.executable))",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let bin = s.home.join("python");
+    std::fs::create_dir_all(&bin).unwrap();
+    let copy = bin.join("git");
+    let real = String::from_utf8(real.stdout).unwrap();
+    assert!(
+        Command::new("cp")
+            .arg(real.trim())
+            .arg(&copy)
+            .status()
+            .unwrap()
+            .success()
+    );
+    Command::new(&copy)
+        .args(["-c", "import threading"])
+        .status()
+        .is_ok_and(|status| status.success())
+        .then_some(copy)
+}
+
+#[test]
+fn commit_clear_unowned_lock_passes_over_a_batch_reader_of_one_thread_only() {
+    let s = Store::new("veto-reader-threads", "refuse");
+    let Some(program) = python_named_git(&s) else {
+        eprintln!("skipping: needs a python3 that runs from a copy");
+        return;
+    };
+    // `cat-file` is the script python takes from the command line.
+    std::fs::write(s.root.join("cat-file"), THREADED_READER).unwrap();
+    let start = |two: bool| {
+        for flag in ["two", "grow", "shrink"] {
+            let _ = std::fs::remove_file(s.home.join(flag));
+        }
+        if two {
+            std::fs::write(s.home.join("two"), "").unwrap();
+        }
+        let mut reader = Running(
+            plain(&s, &program, &["cat-file", "--batch"])
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        BufReader::new(reader.0.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        assert_eq!(stat_field(reader.0.id(), 20), if two { "2" } else { "1" });
+        reader
+    };
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let reader = start(true);
+    refused(&s, &request, &[], "live_git_process", "two threads");
+    drop(reader);
+    let reader = start(false);
+    cleared(&s, &request, "one thread");
+    drop(reader);
+
+    // Each count alone: the thread arrives, or leaves, between the two.
+    for (two, change, after) in [(false, "grow", "2"), (true, "shrink", "1")] {
+        let request = unowned_lock_request(&s, LOCK, 31);
+        let reader = start(two);
+        let pid = reader.0.id();
+        let kept = Kept::of(&s);
+        let pause = scan_pause(&s, "lock_proc_children_read", pid);
+        let clear = pause.wait_for(s.spawn("commit-pending", &request, &[pause.env()]));
+        std::fs::write(s.home.join(change), "").unwrap();
+        until_true(change, || stat_field(pid, 20) == after);
+        pause.release();
+        let (code, out) = finish(clear);
+        assert_eq!(code, 2, "{change}: {out}");
+        assert_eq!(
+            out["error"]["reason"], "live_git_process",
+            "{change}: {out}"
+        );
+        kept.check(&s, change);
+    }
+}

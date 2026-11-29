@@ -3074,35 +3074,63 @@ nothing else is using the repository first. Any other lock file is reported
 and left for you to remove.
 
 The veto, which every lock removal applies, keeps a lock when a process holds
-the file open, when a `git` or `git-*` process works in the repository, or when
-`/proc` cannot be inspected. A git whose binary was removed or replaced while
-it runs, as by an upgrade, still counts, although `/proc/<pid>/exe` then ends
-in ` (deleted)`. One git is passed over because it only serves objects:
-`git cat-file` with `--batch`, `--batch-check` or `--batch-command` that has
+the file open, when a git process works in the repository, or when `/proc`
+cannot be inspected. A process is a git when `/proc/<pid>/exe` or its
+`argv[0]` names `git` or `git-*`. So a git whose binary was removed, replaced
+or renamed while it runs, as by an upgrade, still counts, although `exe` then
+ends in ` (deleted)` or carries the new name. It works in the repository when
+its working directory, a path argument, `GIT_DIR`, `GIT_WORK_TREE` or
+`GIT_COMMON_DIR` resolves inside it.
+
+One git is passed over because it only serves objects: `git cat-file` with
+`--batch`, `--batch-check` or `--batch-command` that runs one thread and has
 never had a child process. Besides those it may carry only
 `--buffer`, `--follow-symlinks`, `--batch-all-objects`, `--unordered`, `-z` and
 `-Z`, and before `cat-file` only `--no-pager`, `--no-optional-locks`,
 `--no-replace-objects`, `--literal-pathspecs`, `-C`, `--git-dir` and
 `--work-tree`. It still keeps the lock if it runs under an alias, `-c`,
 `--filters`, `--textconv` or any other option, has a `GIT_CONFIG*` environment
-variable, ignores `SIGCHLD`, has or has had a child (an fsmonitor hook, a
-pager or a lazy fetch, say), holds the lock open, runs a binary since removed
-or replaced, or cannot be read. After upgrading git, restart whatever holds
-such a reader open.
+variable, ignores `SIGCHLD`, has more than one thread, has or has had a child
+(an fsmonitor hook, a pager or a lazy fetch, say), holds the lock open, runs a
+binary since removed, replaced or renamed, or cannot be read. After upgrading
+git, restart whatever holds such a reader open.
 
-The veto does not see a process whose open descriptors cannot be listed in
-these cases: it has exited; the kernel denies the list with `EACCES`, as for
-another user's process; or `/proc` is mounted `hidepid=noaccess` and refuses
-the whole process directory with `EPERM`. Any other inspection error keeps the
-lock.
+The scan passes over these:
+
+- a process that has exited;
+- a process whose open descriptors cannot be listed because the kernel denies
+  the list with `EACCES`, as for another user's process, or because `/proc` is
+  mounted `hidepid=noaccess` and refuses the whole process directory with
+  `EPERM`;
+- a descriptor closed since it was listed;
+- a descriptor the kernel lists but will not follow (`EACCES`), in a process
+  whose `exe` it refuses the same way. A refused `exe` leaves `argv[0]` to say
+  whether the process is a git.
+
+Any other inspection error keeps the lock, as `process_unknown`, and the
+message names the process and what could not be read. That includes a
+repository named by `-C`, `--git-dir`, `--work-tree` or one of the three
+variables above that cannot be resolved, unless it names nothing.
+
+The last skip happens on an ordinary desktop: a process holding a capability
+yours lack, such as `systemd --user` on some systems, has its descriptors
+listed and refused. The veto does not see what such a process holds open.
+
+The scan reads `/proc/<pid>` only. What it finds missing or cannot read counts
+only if the process is not exiting when it is asked again, so an exiting one is
+looked at until it has gone. **A process whose main thread has exited while
+other threads run therefore keeps every lock, whoever owns it and whatever it
+holds, for as long as it lives:** `/proc/<pid>` no longer shows what those
+threads have open. The refusal is `process_unknown` and names it.
 
 Without `op`, `clear_lock` requires `identity` and `size` from the same
 `status.git.locks` entry, and **`quiescent: true`**, the operator's explicit
 assertion that nobody is using Git in this repository or any of its
 worktrees. Stop editors' Git integrations and other Git writers before
 making that assertion, and keep them stopped until the command returns.
-The process veto is best effort: unreadable processes, closed lock
-descriptors and repository targeting through worktrees can escape it.
+The process veto is best effort: processes it cannot see into, closed lock
+descriptors, repository targeting through worktrees, and a process that execs or
+hands its descriptor to another while it is being scanned can escape it.
 The assertion supplies the quiescence that an unprivileged scan cannot
 prove. Age alone does not establish ownership.
 
@@ -3123,7 +3151,7 @@ pending records. Refusals use exit 2 `clear_lock_refused` with `error.reason`:
 `unsupported_lock`, `identity_mismatch`, `lock_recent`, `process_unknown`,
 `live_git_process`, `lock_in_use` or `identity_or_remove_failed`.
 `live_git_process` means wait for that process to finish, `lock_in_use` that a
-process holds the lock file open, and `process_unknown` that the processes could
+process holds the lock file open, and `process_unknown` that a process could
 not be inspected, so nothing is known about who uses it. Omitting `size` or
 `quiescent: true`, combining either with `op`, or supplying an incomplete
 form is `invalid_request`. Use the op-owned form for an attributed lock.

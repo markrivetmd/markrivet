@@ -2848,24 +2848,38 @@ fn mtime(st: &libc::stat) -> SystemTime {
     UNIX_EPOCH + Duration::new(st.st_mtime as u64, st.st_mtime_nsec as u32)
 }
 
+/// How often one process is looked at before the scan gives up on it, a
+/// millisecond apart.
+const LOOKS: usize = 100;
+
+/// The flag in field 9 of `/proc/<pid>/stat` the kernel sets as a thread
+/// starts to exit, before it releases its memory and descriptors.
+const PF_EXITING: u64 = 0x4;
+
 /// Why a lock might still belong to a live process, with the reason a refusal
 /// reports: some process holds it open, or a git process runs with its working
 /// directory in the repository. A lock git prepared and closed (`update-ref
 /// --stdin` before `commit`) is caught by the second rule, which passes over a
-/// [`batch_reader`]. Skipped as a best-effort visibility boundary: a departed
-/// process (ENOENT or ESRCH on open, ENOENT on iteration), an inaccessible
-/// descriptor directory (EACCES on open) and a process `hidepid` closes
-/// ([`closed_by_hidepid`]). Root lookup, global enumeration and other
-/// descriptor enumeration errors veto removal.
+/// [`batch_reader`].
+///
+/// A process is a git when `exe` or `argv[0]` names `git` or `git-*`, so one
+/// renamed while it runs still counts. Passed over: a process that has exited;
+/// a descriptor directory the kernel denies with `EACCES`, or that `hidepid`
+/// closes ([`closed_by_hidepid`]); a descriptor closed since it was listed; a
+/// descriptor the kernel will not follow (`EACCES`) in a process whose `exe`
+/// it refuses the same way; and a refused `exe`, which leaves `argv[0]` to
+/// say whether the process is a git. Every other inspection error vetoes
+/// removal, and so does a process still [exiting](After::Again) after
+/// [`LOOKS`] looks.
+///
+/// Only `/proc/<pid>` is inspected, never another thread's directory.
 fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
-    use std::os::unix::fs::MetadataExt;
     let inspect = || -> std::io::Result<Option<(LockClearReason, String)>> {
         crate::fs::fault("lock_proc_self_fd")?;
         let root = std::fs::read_link(format!("/proc/self/fd/{}", project.root_fd()))?;
         crate::fs::fault("lock_proc_list")?;
         let procs = std::fs::read_dir("/proc")?;
-        let departed = |error: &std::io::Error| error.raw_os_error() == Some(libc::ENOENT);
-        'processes: for proc_entry in procs {
+        for proc_entry in procs {
             crate::fs::fault("lock_proc_entry")?;
             let proc_entry = crate::fs::fault_errno("lock_proc_entry").and(proc_entry)?;
             let Some(pid) = proc_entry
@@ -2875,40 +2889,8 @@ fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String
             else {
                 continue;
             };
-            let dir = proc_entry.path();
-            crate::fs::fault("lock_proc_fds")?;
-            let fds = match crate::fs::fault_errno("lock_proc_fds")
-                .and_then(|()| std::fs::read_dir(dir.join("fd")))
-            {
-                Ok(fds) => fds,
-                Err(error) => match error.raw_os_error() {
-                    Some(libc::EACCES | libc::ENOENT | libc::ESRCH) => continue,
-                    Some(libc::EPERM) if closed_by_hidepid(&dir) => continue,
-                    _ => return Err(error),
-                },
-            };
-            for fd in fds {
-                crate::fs::fault("lock_proc_fd_entry")?;
-                let fd = match crate::fs::fault_errno("lock_proc_fd_entry").and(fd) {
-                    Ok(fd) => fd,
-                    Err(error) if departed(&error) => continue 'processes,
-                    Err(error) => return Err(error),
-                };
-                if std::fs::metadata(fd.path()).is_ok_and(|m| (m.dev(), m.ino()) == key) {
-                    return Ok(Some((
-                        LockClearReason::LockInUse,
-                        format!("held open by process {pid}"),
-                    )));
-                }
-            }
-            let Ok(exe) = std::fs::read_link(dir.join("exe")) else {
-                continue;
-            };
-            if runs_git(&exe) && targets(&dir, &root) && !batch_reader(&dir, &exe) {
-                return Ok(Some((
-                    LockClearReason::LiveGitProcess,
-                    format!("git process {pid} is running in this repository"),
-                )));
+            if let Some(found) = inspect_process(&proc_entry.path(), pid, &root, key)? {
+                return Ok(Some(found));
             }
         }
         Ok(None)
@@ -2921,15 +2903,249 @@ fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String
     })
 }
 
-/// Whether a `/proc/<pid>/exe` link names `git` or a `git-*` program. The
-/// kernel appends ` (deleted)` to the link once the binary is removed or
-/// replaced, as an upgrade does under a running git.
+/// What one look at a process saw.
+enum Look {
+    /// A reason to keep the lock.
+    Found(LockClearReason, String),
+    /// Nothing, which counts only if [`after_look`] says so.
+    Nothing,
+    /// `hidepid` closes the whole process, `stat` included.
+    Closed,
+}
+
+/// Look at one process until a look counts. A veto found is always reported.
+/// Finding nothing, or failing, counts only when the leader's `stat`, read
+/// afterwards, shows it is not exiting: an exiting process answers some reads
+/// with `EACCES`, and its threads can still hold what the leader no longer
+/// shows.
+fn inspect_process(
+    dir: &std::path::Path,
+    pid: u32,
+    root: &std::path::Path,
+    key: (u64, u64),
+) -> std::io::Result<Option<(LockClearReason, String)>> {
+    let mut ended = false;
+    for attempt in 0..LOOKS {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        scan_pause("lock_proc_look", pid)?;
+        let looked = match look(dir, pid, root, key) {
+            Ok(Look::Found(reason, why)) => return Ok(Some((reason, why))),
+            Ok(Look::Closed) => return Ok(None),
+            Ok(Look::Nothing) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let stat =
+            scan_fault("lock_proc_after", pid).and_then(|()| std::fs::read(dir.join("stat")));
+        match after_look(stat).map_err(|e| unread(e, pid, "stat"))? {
+            After::Counts => return looked,
+            After::Gone => return Ok(None),
+            After::Again { ended: now } => ended = now,
+        }
+    }
+    Err(std::io::Error::other(if ended {
+        format!("process {pid}: its main thread has exited while other threads run")
+    } else {
+        format!("process {pid} is still exiting")
+    }))
+}
+
+/// One look at `/proc/<pid>`: its descriptors, then whether it is a git
+/// working in `root`.
+fn look(
+    dir: &std::path::Path,
+    pid: u32,
+    root: &std::path::Path,
+    key: (u64, u64),
+) -> std::io::Result<Look> {
+    use std::os::unix::fs::MetadataExt;
+    crate::fs::fault("lock_proc_fds")?;
+    let fds = match crate::fs::fault_errno("lock_proc_fds")
+        .and_then(|()| std::fs::read_dir(dir.join("fd")))
+    {
+        Ok(fds) => fds,
+        Err(error) => match error.raw_os_error() {
+            Some(libc::EACCES | libc::ENOENT | libc::ESRCH) => return Ok(Look::Nothing),
+            Some(libc::EPERM) if closed_by_hidepid(dir) => return Ok(Look::Closed),
+            _ => return Err(unread(error, pid, "fd")),
+        },
+    };
+    // Whether the kernel refuses `exe` too, asked once.
+    let mut refused = None;
+    for fd in fds {
+        crate::fs::fault("lock_proc_fd_entry")?;
+        let fd = match crate::fs::fault_errno("lock_proc_fd_entry").and(fd) {
+            Ok(fd) => fd,
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(Look::Nothing),
+            Err(error) => return Err(unread(error, pid, "fd")),
+        };
+        let name = fd.file_name();
+        let name = name.to_string_lossy();
+        match scan_fd_fault(pid, &name).and_then(|()| std::fs::metadata(fd.path())) {
+            Ok(m) if (m.dev(), m.ino()) == key => {
+                return Ok(Look::Found(
+                    LockClearReason::LockInUse,
+                    format!("held open by process {pid}"),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if departed(&error) => {}
+            Err(error)
+                if error.raw_os_error() == Some(libc::EACCES)
+                    && *refused.get_or_insert_with(|| {
+                        read_exe(dir, pid).is_err_and(|e| e.raw_os_error() == Some(libc::EACCES))
+                    }) => {}
+            Err(error) => return Err(unread(error, pid, &format!("fd {name}"))),
+        }
+    }
+    let exe = match read_exe(dir, pid) {
+        Ok(exe) => Some(exe),
+        Err(error) if error.raw_os_error() == Some(libc::EACCES) => None,
+        Err(error) if departed(&error) => return Ok(Look::Nothing),
+        Err(error) => return Err(unread(error, pid, "exe")),
+    };
+    if !exe.as_deref().is_some_and(runs_git) && !argv0_is_git(dir, pid)? {
+        return Ok(Look::Nothing);
+    }
+    if targets(dir, pid, root)? && !batch_reader(dir, pid, exe.as_deref()) {
+        return Ok(Look::Found(
+            LockClearReason::LiveGitProcess,
+            format!("git process {pid} is running in this repository"),
+        ));
+    }
+    Ok(Look::Nothing)
+}
+
+fn read_exe(dir: &std::path::Path, pid: u32) -> std::io::Result<std::path::PathBuf> {
+    scan_fault("lock_proc_exe", pid).and_then(|()| std::fs::read_link(dir.join("exe")))
+}
+
+/// Whether a read failed only because what it read has exited.
+fn departed(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH))
+}
+
+/// An inspection error, naming the process and what could not be read.
+fn unread(error: std::io::Error, pid: u32, what: &str) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("process {pid} {what}: {error}"))
+}
+
+/// Debug-build test hook for one process of the scan:
+/// `RIVET_TEST_FAULT=<point>.<pid>=<ERRNO>`.
+fn scan_fault(point: &str, pid: u32) -> std::io::Result<()> {
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
+    crate::fs::fault_errno(&format!("{point}.{pid}"))
+}
+
+/// [`scan_fault`] for one descriptor:
+/// `RIVET_TEST_FAULT=lock_proc_fd_stat.<pid>.<fd>=<ERRNO>`.
+fn scan_fd_fault(pid: u32, fd: &str) -> std::io::Result<()> {
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
+    crate::fs::fault_errno(&format!("lock_proc_fd_stat.{pid}.{fd}"))
+}
+
+/// Debug-build pause for one process of the scan:
+/// `RIVET_TEST_PAUSE=<point>.<pid>:<dir>`.
+fn scan_pause(point: &str, pid: u32) -> std::io::Result<()> {
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
+    crate::fs::hook(&format!("{point}.{pid}")).map_err(|e| std::io::Error::other(e.message))
+}
+
+/// The state, flags and thread count of a `/proc/<pid>/stat` line, when all
+/// three can be read and the state is one the kernel documents.
+fn parse_stat(line: &[u8]) -> Option<(char, u64, u64)> {
+    let line = String::from_utf8_lossy(line);
+    // comm (field 2) can contain spaces and closing parentheses; the fields
+    // after it start at 3. flags is 9 and num_threads 20.
+    let (_, rest) = line.rsplit_once(") ")?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let mut state = fields.first()?.chars();
+    let state = match (state.next(), state.next()) {
+        (Some(state), None) if "RSDTtIPZX".contains(state) => state,
+        _ => return None,
+    };
+    let flags = fields.get(6)?.parse().ok()?;
+    let threads = fields.get(17)?.parse().ok()?;
+    Some((state, flags, threads))
+}
+
+/// What a look that found nothing is worth, by the leader's `stat` after it.
+#[derive(Debug, PartialEq, Eq)]
+enum After {
+    /// The leader is not exiting: the look counts.
+    Counts,
+    /// The process has gone, or its main thread ended with no other thread.
+    Gone,
+    /// Exiting, or ended while other threads run: look again.
+    Again { ended: bool },
+}
+
+/// Judge a look by the leader's `stat`. The thread count tells a process that
+/// has ended from one whose main thread alone has: it is one read of the
+/// kernel's count, which includes a new thread before its creator goes on,
+/// where a walk of `task/` can miss a thread that hands over to another. An
+/// unreadable or unparsable `stat` is an error.
+fn after_look(stat: std::io::Result<Vec<u8>>) -> std::io::Result<After> {
+    let line = match stat {
+        Ok(line) => line,
+        Err(error) if departed(&error) => return Ok(After::Gone),
+        Err(error) => return Err(error),
+    };
+    let Some((state, flags, threads)) = parse_stat(&line) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unparsable stat",
+        ));
+    };
+    let ended = matches!(state, 'Z' | 'X');
+    Ok(if ended && threads == 1 {
+        After::Gone
+    } else if !ended && flags & PF_EXITING == 0 {
+        After::Counts
+    } else {
+        After::Again { ended }
+    })
+}
+
+/// Whether a program's file name is `git` or `git-*`.
+fn git_name(name: &[u8]) -> bool {
+    name == b"git" || name.starts_with(b"git-")
+}
+
+/// Whether a `/proc/<pid>/exe` link names git. The kernel appends
+/// ` (deleted)` to the link once the binary is removed or replaced, as an
+/// upgrade does under a running git.
 fn runs_git(exe: &std::path::Path) -> bool {
     exe.file_name().is_some_and(|name| {
         let name = name.as_bytes();
-        let name = name.strip_suffix(b" (deleted)").unwrap_or(name);
-        name == b"git" || name.starts_with(b"git-")
+        git_name(name.strip_suffix(b" (deleted)").unwrap_or(name))
     })
+}
+
+/// Whether an `argv[0]` names git.
+fn names_git(argv0: &[u8]) -> bool {
+    std::path::Path::new(OsStr::from_bytes(argv0))
+        .file_name()
+        .is_some_and(|name| git_name(name.as_bytes()))
+}
+
+/// Whether the command line of the process at `/proc/<pid>` names git, which
+/// it still does after the binary is renamed under it.
+fn argv0_is_git(dir: &std::path::Path, pid: u32) -> std::io::Result<bool> {
+    let cmdline =
+        scan_fault("lock_proc_argv0", pid).and_then(|()| std::fs::read(dir.join("cmdline")));
+    match cmdline {
+        Ok(line) => Ok(line.split(|b| *b == 0).next().is_some_and(names_git)),
+        Err(error) if departed(&error) => Ok(false),
+        Err(error) => Err(unread(error, pid, "cmdline")),
+    }
 }
 
 /// Whether an `EPERM` below `/proc/<pid>` is `hidepid` refusing that whole
@@ -2981,14 +3197,15 @@ fn noaccess_mount(table: &str, device: &str) -> bool {
 
 /// A git process that only serves objects, so cannot hold one of the guarded
 /// locks: `git cat-file` in a batch mode with nothing unlisted on its command
-/// line, no `GIT_CONFIG*` variable, and no child process now or before. A
-/// fact that cannot be read means it is not one. Nor is a removed or replaced
-/// binary: `exe` is the link as read, suffix and all.
-fn batch_reader(dir: &std::path::Path, exe: &std::path::Path) -> bool {
+/// line, no `GIT_CONFIG*` variable, one thread, and no child process now or
+/// before. A fact that cannot be read means it is not one. Nor is a removed,
+/// replaced or renamed binary: `exe` is the link as read, suffix and all, and
+/// is `None` when the kernel refuses it.
+fn batch_reader(dir: &std::path::Path, pid: u32, exe: Option<&std::path::Path>) -> bool {
     let read = |file: &str, point: &str| {
         crate::fs::fault(point).and_then(|()| std::fs::read(dir.join(file)))
     };
-    if exe.file_name() != Some(OsStr::new("git")) {
+    if exe.and_then(std::path::Path::file_name) != Some(OsStr::new("git")) {
         return false;
     }
     let (Ok(cmdline), Ok(environ)) = (
@@ -3002,7 +3219,7 @@ fn batch_reader(dir: &std::path::Path, exe: &std::path::Path) -> bool {
     };
     reads_batches_only(&cmdline.split(|b| *b == 0).collect::<Vec<_>>())
         && !injects_config(&environ)
-        && never_had_a_child(dir).unwrap_or(false)
+        && never_had_a_child(dir, pid).unwrap_or(false)
 }
 
 /// Whether a command line is `git cat-file` serving batches, by an allow-list:
@@ -3063,10 +3280,18 @@ fn injects_config(environ: &[u8]) -> bool {
         .any(|e| e.starts_with(b"GIT_CONFIG"))
 }
 
-/// Whether a process has never had a child, so no hook, pager or helper has
-/// run under it: none is listed, no reaped child's page faults are counted
-/// against it, and `SIGCHLD` is not ignored (which reaps without counting).
-fn never_had_a_child(dir: &std::path::Path) -> std::io::Result<bool> {
+/// Whether a batch reader's thread count, read before and after its children,
+/// was one both times.
+fn one_thread(before: Option<u64>, after: Option<u64>) -> bool {
+    before == Some(1) && after == Some(1)
+}
+
+/// Whether a single-threaded process has never had a child, so no hook, pager
+/// or helper has run under it: none is listed, no reaped child's page faults
+/// are counted against it, and `SIGCHLD` is not ignored (which reaps without
+/// counting). With one thread, the leader's `children` file is the whole
+/// list, so `task/` is not walked; a process with more threads answers false.
+fn never_had_a_child(dir: &std::path::Path, pid: u32) -> std::io::Result<bool> {
     crate::fs::fault("lock_proc_status")?;
     let status = std::fs::read_to_string(dir.join("status"))?;
     let ignored = status
@@ -3076,56 +3301,124 @@ fn never_had_a_child(dir: &std::path::Path) -> std::io::Result<bool> {
     if ignored.is_none_or(|mask| mask & (1 << (libc::SIGCHLD - 1)) != 0) {
         return Ok(false);
     }
+    let stat = || {
+        crate::fs::fault("lock_proc_stat")?;
+        std::fs::read(dir.join("stat"))
+    };
+    let threads = |stat: &[u8]| parse_stat(stat).map(|(_, _, threads)| threads);
+    let before = threads(&stat()?);
+    scan_pause("lock_proc_children_read", pid)?;
     crate::fs::fault("lock_proc_children")?;
-    for task in std::fs::read_dir(dir.join("task"))? {
-        if !std::fs::read_to_string(task?.path().join("children"))?
-            .trim()
-            .is_empty()
-        {
-            return Ok(false);
-        }
+    let children = dir.join("task").join(pid.to_string()).join("children");
+    if !std::fs::read_to_string(children)?.trim().is_empty() {
+        return Ok(false);
     }
-    // Read after the lists: a child reaped since then is counted here.
-    crate::fs::fault("lock_proc_stat")?;
-    let stat = std::fs::read(dir.join("stat"))?;
+    // Read after the list: a child reaped since then is counted here.
+    let stat = stat()?;
+    let after = threads(&stat);
     let stat = String::from_utf8_lossy(&stat);
     // comm (field 2) can contain spaces and closing parentheses; the fields
     // after it start at 3. cminflt is 11 and cmajflt 13.
-    Ok(stat.rsplit_once(") ").is_some_and(|(_, rest)| {
-        let fields: Vec<&str> = rest.split_whitespace().collect();
-        fields.get(8) == Some(&"0") && fields.get(10) == Some(&"0")
-    }))
+    Ok(one_thread(before, after)
+        && stat.rsplit_once(") ").is_some_and(|(_, rest)| {
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            fields.get(8) == Some(&"0") && fields.get(10) == Some(&"0")
+        }))
 }
 
-/// Whether the process at `/proc/<pid>` works in `root`: its working
-/// directory, a path argument (`--git-dir=`, `-C`, ...), or `GIT_DIR`,
-/// `GIT_WORK_TREE` or `GIT_COMMON_DIR` resolves inside it.
-fn targets(dir: &std::path::Path, root: &std::path::Path) -> bool {
-    let Ok(cwd) = std::fs::read_link(dir.join("cwd")) else {
-        return false;
+/// The values by which a command line and an environment name a repository:
+/// `-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE` and
+/// `GIT_COMMON_DIR`.
+fn selectors<'a>(args: &[&'a [u8]], env: &[&'a [u8]]) -> Vec<&'a [u8]> {
+    let mut found = vec![];
+    for (i, arg) in args.iter().enumerate() {
+        if matches!(*arg, b"-C" | b"--git-dir" | b"--work-tree") {
+            found.extend(args.get(i + 1).copied());
+        }
+        for key in [&b"--git-dir="[..], b"--work-tree="] {
+            found.extend(arg.strip_prefix(key));
+        }
+    }
+    for entry in env {
+        for key in [&b"GIT_DIR="[..], b"GIT_WORK_TREE=", b"GIT_COMMON_DIR="] {
+            found.extend(entry.strip_prefix(key));
+        }
+    }
+    found
+}
+
+/// Whether the git at `/proc/<pid>` works in `root`: its working directory, a
+/// path argument (`--git-dir=`, `-C`, ...), or `GIT_DIR`, `GIT_WORK_TREE` or
+/// `GIT_COMMON_DIR` resolves inside it. A fact that cannot be read is an
+/// error unless the process has exited, and so is a repository it names
+/// ([`selectors`]) that cannot be resolved for a reason other than naming
+/// nothing. Any other argument that does not resolve is not a path.
+fn targets(dir: &std::path::Path, pid: u32, root: &std::path::Path) -> std::io::Result<bool> {
+    let cwd = scan_fault("lock_proc_cwd", pid).and_then(|()| std::fs::read_link(dir.join("cwd")));
+    let cwd = match cwd {
+        Ok(cwd) => cwd,
+        Err(error) if departed(&error) => return Ok(false),
+        Err(error) => return Err(unread(error, pid, "cwd")),
     };
     if cwd.starts_with(root) {
-        return true;
+        return Ok(true);
     }
-    let inside = |value: &[u8]| {
-        let value = std::path::Path::new(OsStr::from_bytes(value));
-        std::fs::canonicalize(cwd.join(value)).is_ok_and(|p| p.starts_with(root))
+    let inside = |value: &[u8]| -> std::io::Result<bool> {
+        let path = cwd.join(OsStr::from_bytes(value));
+        scan_fault("lock_proc_resolve", pid)
+            .and_then(|()| std::fs::canonicalize(path))
+            .map(|p| p.starts_with(root))
     };
-    let args = std::fs::read(dir.join("cmdline")).unwrap_or_default();
-    let env = std::fs::read(dir.join("environ")).unwrap_or_default();
+    // The first named repository that could not be resolved, reported only
+    // when nothing else shows the process inside.
+    let mut unresolved = None;
+    let mut named = |values: Vec<&[u8]>| {
+        values.into_iter().any(|value| {
+            inside(value).unwrap_or_else(|error| {
+                if !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
+                    unresolved.get_or_insert(error);
+                }
+                false
+            })
+        })
+    };
+    // `None` once the process has exited.
+    let read = |file: &str, point: &str| match scan_fault(point, pid)
+        .and_then(|()| std::fs::read(dir.join(file)))
+    {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if departed(&error) => Ok(None),
+        Err(error) => Err(unread(error, pid, file)),
+    };
+    let Some(args) = read("cmdline", "lock_proc_cmdline")? else {
+        return Ok(false);
+    };
+    let args: Vec<&[u8]> = args.split(|b| *b == 0).collect();
     // Each argument whole, and an option's value after its first `=`, so a
     // path that itself contains `=` is still read in full.
-    args.split(|b| *b == 0).filter(|a| !a.is_empty()).any(|a| {
-        inside(a)
+    let probe = |value: &[u8]| inside(value).unwrap_or(false);
+    let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
+        probe(a)
             || (a.starts_with(b"--")
                 && a.iter()
                     .position(|b| *b == b'=')
-                    .is_some_and(|i| inside(&a[i + 1..])))
-    }) || env.split(|b| *b == 0).any(|e| {
-        [&b"GIT_DIR="[..], b"GIT_WORK_TREE=", b"GIT_COMMON_DIR="]
-            .iter()
-            .any(|k| e.strip_prefix(*k).is_some_and(inside))
-    })
+                    .is_some_and(|i| probe(&a[i + 1..])))
+    });
+    if probed || named(selectors(&args, &[])) {
+        return Ok(true);
+    }
+    scan_pause("lock_proc_environ_read", pid)?;
+    let Some(env) = read("environ", "lock_proc_environ")? else {
+        return Ok(false);
+    };
+    let env: Vec<&[u8]> = env.split(|b| *b == 0).collect();
+    if named(selectors(&[], &env)) {
+        return Ok(true);
+    }
+    match unresolved {
+        Some(error) => Err(unread(error, pid, "path")),
+        None => Ok(false),
+    }
 }
 
 /// The shown path of the recorded branch's lock, when the branch name is a
@@ -3567,6 +3860,147 @@ mod veto_tests {
         assert!(!injects_config(
             b"HOME=/h\0GIT_DIR=.git\0GIT_PAGER=cat\0NOT_GIT_CONFIG=1\0"
         ));
+    }
+
+    /// A `stat` line with these state, flags and thread count fields.
+    fn stat(state: &str, flags: &str, threads: &str) -> Vec<u8> {
+        format!("7 (a) b) c) {state} 1 7 7 0 -1 {flags} 9 0 0 0 1 2 0 0 20 0 {threads} 0 33 4096\n")
+            .into_bytes()
+    }
+
+    #[test]
+    fn a_stat_line_is_read_whole_or_not_at_all() {
+        assert_eq!(
+            parse_stat(&stat("S", "4194560", "3")),
+            Some(('S', 4194560, 3))
+        );
+        for state in ["R", "S", "D", "T", "t", "I", "P", "Z", "X"] {
+            assert!(parse_stat(&stat(state, "0", "1")).is_some(), "{state}");
+        }
+        for line in [
+            stat("Q", "0", "1"),
+            stat("SS", "0", "1"),
+            stat("S", "x", "1"),
+            stat("S", "0", "x"),
+            stat("S", "0", "-1"),
+            b"7 (cat) S 1 7 7 0 -1 0 0".to_vec(),
+            b"7 cat S".to_vec(),
+            vec![],
+        ] {
+            let shown = String::from_utf8_lossy(&line).into_owned();
+            assert_eq!(parse_stat(&line), None, "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_look_counts_only_by_a_stat_that_shows_the_leader_staying() {
+        let judged = |state, flags, threads| after_look(Ok(stat(state, flags, threads))).ok();
+        assert_eq!(judged("R", "0", "1"), Some(After::Counts));
+        assert_eq!(judged("S", "4194560", "40"), Some(After::Counts));
+        // PF_EXITING with the state not yet ended.
+        assert_eq!(judged("R", "4", "1"), Some(After::Again { ended: false }));
+        assert_eq!(
+            judged("D", "4194564", "2"),
+            Some(After::Again { ended: false })
+        );
+        for state in ["Z", "X"] {
+            assert_eq!(judged(state, "4", "1"), Some(After::Gone), "{state}");
+            for threads in ["0", "2", "40"] {
+                assert_eq!(
+                    judged(state, "4", threads),
+                    Some(After::Again { ended: true }),
+                    "{state} {threads}"
+                );
+            }
+        }
+        for (state, flags, threads) in [
+            ("R", "0", "x"),
+            ("Z", "4", "x"),
+            ("Q", "0", "1"),
+            ("R", "x", "1"),
+        ] {
+            let error = after_look(Ok(stat(state, flags, threads))).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidData,
+                "{state} {flags}"
+            );
+        }
+        let failed = |errno| after_look(Err(std::io::Error::from_raw_os_error(errno)));
+        for gone in [libc::ENOENT, libc::ESRCH] {
+            assert_eq!(failed(gone).unwrap(), After::Gone);
+        }
+        for unreadable in [libc::EPERM, libc::EACCES, libc::EINVAL] {
+            assert_eq!(
+                failed(unreadable).unwrap_err().raw_os_error(),
+                Some(unreadable)
+            );
+        }
+    }
+
+    #[test]
+    fn a_running_a_zombie_and_a_reaped_process_are_told_apart() {
+        let read = |pid: u32| after_look(std::fs::read(format!("/proc/{pid}/stat"))).unwrap();
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        assert_eq!(read(pid), After::Counts);
+        child.kill().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // Killed and not reaped: a zombie once it has finished exiting.
+        while read(pid) != After::Gone {
+            assert!(Instant::now() < deadline, "{:?}", read(pid));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(std::path::Path::new(&format!("/proc/{pid}/stat")).exists());
+        child.wait().unwrap();
+        assert_eq!(read(pid), After::Gone);
+    }
+
+    #[test]
+    fn a_batch_reader_has_one_thread_before_and_after() {
+        assert!(one_thread(Some(1), Some(1)));
+        for other in [Some(0), Some(2), None] {
+            assert!(!one_thread(other, Some(1)), "{other:?}");
+            assert!(!one_thread(Some(1), other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn an_argv0_names_git_by_its_file_name() {
+        for name in [
+            "git",
+            "/usr/bin/git",
+            "git-remote-http",
+            "/x/git-upload-pack",
+        ] {
+            assert!(names_git(name.as_bytes()), "{name}");
+        }
+        for name in [
+            "",
+            "gitk",
+            "sh",
+            "/git/sh",
+            "git.old",
+            "mygit",
+            "/usr/lib/systemd/systemd",
+        ] {
+            assert!(!names_git(name.as_bytes()), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_way_of_naming_a_repository_is_a_selector() {
+        let split = |text: &'static str| text.split(' ').map(str::as_bytes).collect::<Vec<_>>();
+        let args = split(
+            "git -C a --git-dir b --work-tree c --git-dir=d --work-tree=e -c k=v --namespace=n log f",
+        );
+        let env =
+            split("GIT_DIR=g GIT_WORK_TREE=h GIT_COMMON_DIR=i GIT_PAGER=j HOME=k MY_GIT_DIR=l");
+        let expected = split("a b c d e");
+        assert_eq!(selectors(&args, &[]), expected);
+        assert_eq!(selectors(&[], &env), split("g h i"));
+        // An option with no value names nothing.
+        assert!(selectors(&split("git -C"), &[]).is_empty());
     }
 
     #[test]
