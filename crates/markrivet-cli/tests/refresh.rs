@@ -628,3 +628,37 @@ fn a_write_blocker_makes_drift_unrefreshable_in_doctor_and_refresh() {
         "unsupported_syntax",
     );
 }
+
+/// Unsupported frontmatter refuses key writes only. Its diagnostic is located
+/// on the file as read and not on the candidate, which a refresh compares it
+/// with.
+#[test]
+fn unsupported_frontmatter_refuses_the_key_write_and_leaves_refresh_working() {
+    let text = "---\ntitle: |\n  x\n---\n\n# Head\n<!-- stay:hd000001 hash=sha256:000000000000 -->\n\nProse. \u{2713}\n";
+    let root = put("refresh-unsupported-frontmatter", text);
+    let (exit, out) = rivet(
+        &root,
+        "set",
+        json!({"path": T, "select": {"kind": "frontmatter_key", "key": "title"},
+            "guard": format!("rivet:v1:frontmatter_key:{}", "0".repeat(32)), "content": "y"}),
+    );
+    assert_eq!(exit, 2, "{out}");
+    let error = &out["error"];
+    assert_eq!(error["path"], T, "{out}");
+    assert_eq!(error["line"], 2, "{out}");
+    assert_eq!(error["column"], 1, "{out}");
+    assert_eq!(
+        error["supported_form"],
+        "write the value as one quoted line"
+    );
+    assert_eq!(read(&root, T), text);
+
+    let (exit, out) = refresh(&root, &[("hd000001", ZERO)], false);
+    assert_eq!(exit, 0, "{out}");
+    assert_eq!(out["status"], "applied", "{out}");
+    let digest = &fresh(text, "hd000001")[..ZERO.len()];
+    assert_eq!(
+        read(&root, T),
+        expected(text, &[("hd000001", "hash", ZERO, digest)])
+    );
+}

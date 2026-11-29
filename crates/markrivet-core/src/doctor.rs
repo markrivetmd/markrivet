@@ -1,7 +1,8 @@
 //! Read-only collection diagnosis over immutable config and one read per file,
 //! plus one per other collection or archive file when a citation needs them.
 use crate::api::Response;
-use crate::document::{Document, Target};
+use crate::contract::column;
+use crate::document::{Document, Target, parse_target};
 use crate::edit;
 use crate::fs::{Project, WalkEvent, WalkFaults};
 use crate::schema::{self, Bound, ProjectConfig, Source};
@@ -76,6 +77,9 @@ pub struct Finding {
     pub id: Option<String>,
     pub line: Option<usize>,
     pub column: Option<usize>,
+    /// What to write instead of the syntax at `line` and `column`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supported_form: Option<String>,
     pub revision: Option<String>,
     pub message: String,
     pub next_action: &'static str,
@@ -354,14 +358,13 @@ impl Scan {
                 Some(line) => (Some(line), None),
                 None => (Some(b.line), Some(b.column)),
             }
+        } else if d.column.is_some() {
+            // Located in the file's own text, which a `span` can only bound.
+            (d.line, d.column)
         } else if let (Some(doc), Some(at)) = (doc, offset) {
-            let start = doc.source.as_bytes()[..at]
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(0, |p| p + 1);
             (
                 Some(observed.expect("document context").file_line(at)),
-                Some(doc.source[start..at].chars().count() + 1),
+                Some(column(doc.source.as_bytes(), at)),
             )
         } else {
             (d.line, None)
@@ -374,6 +377,7 @@ impl Scan {
             id: d.id,
             line,
             column,
+            supported_form: d.supported_form,
             revision: observed.map(|o| o.revision.to_string()).or(d.current),
             message: d.message,
             next_action,
@@ -822,7 +826,7 @@ pub fn run_with(
         if !scan.charge(&file) {
             break;
         }
-        let read = project.read(&path);
+        let read = project.read_target(&path);
         file.revision = read
             .as_ref()
             .ok()
@@ -835,7 +839,7 @@ pub fn run_with(
                 }
             }
         }
-        let parsed = read.and_then(|source| Document::parse(&source));
+        let parsed = read.and_then(|source| parse_target(&path, &source));
         match parsed {
             Err(mut d) => {
                 d.current = file.revision.clone();

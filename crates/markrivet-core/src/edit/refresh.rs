@@ -397,7 +397,12 @@ impl RefreshIntent {
         if shape(doc) != shape(c) {
             return fail("a block or list item extent or kind would change");
         }
-        if doc.ids != c.ids || doc.conflicted != c.conflicted || doc.diagnostics != c.diagnostics {
+        // `doc` was located where it was read; a candidate never is.
+        let unlocated = |d: &Document| {
+            let held = d.diagnostics.iter().cloned();
+            held.map(Diagnostic::unlocated).collect::<Vec<_>>()
+        };
+        if doc.ids != c.ids || doc.conflicted != c.conflicted || unlocated(doc) != unlocated(c) {
             return fail("an identity or marker diagnostic would change");
         }
         if rewritten.keys().any(|&i| evidence_block(c, i).is_some()) {

@@ -85,16 +85,16 @@ fn plan_move(
 ) -> Result<crate::transaction::PairPlan, Diagnostic> {
     use crate::{
         Document, MoveReason as R, Selector,
-        document::Target,
+        document::{Target, parse_target},
         edit::{self, Op, Planner},
         schema,
         transaction::{PairDraft, PairPlan},
     };
     namespaces(config, request)?;
-    let source = project.read(&request.source)?;
-    let destination = project.read(&request.destination)?;
-    let a = Document::parse(&source)?;
-    let b = Document::parse(&destination)?;
+    let source = project.read_target(&request.source)?;
+    let destination = project.read_target(&request.destination)?;
+    let a = parse_target(&request.source, &source)?;
+    let b = parse_target(&request.destination, &destination)?;
     if !crate::citations::carries_any(&a, std::slice::from_ref(&request.id)) {
         return replay(project, request, &b).map(PairPlan::Unchanged);
     }

@@ -11,7 +11,10 @@
 //! locates its site in a sequence of flat mappings through [`sequence_tail`].
 //! Anchors, aliases, tags, merges, block scalars, multiline scalars and duplicate keys at any depth
 //! stay unsupported.
-use crate::{Diagnostic, Span, contract::unsupported};
+use crate::{
+    Diagnostic, Span,
+    contract::{SyntaxCause, unsupported},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -112,7 +115,8 @@ pub fn recognize(source: &str, bom: usize) -> Frontmatter {
             return Frontmatter {
                 span: Some(span),
                 payload: Some(payload),
-                fields: scalars(&source[payload_start..payload_end], payload_start),
+                fields: scalars(&source[payload_start..payload_end], payload_start)
+                    .map_err(|u| u.diagnostic.with_site(source.as_bytes(), u.at, u.cause)),
             };
         }
         payload_end = start + raw.len();
@@ -284,21 +288,56 @@ pub(crate) fn raw_token(raw: &str) -> Option<Value> {
 /// Read a frontmatter payload exactly as `recognize` does, for checking a
 /// candidate payload before it is planned.
 pub(crate) fn read_payload(payload: &str, base: usize) -> Result<Vec<Scalar>, Diagnostic> {
-    scalars(payload, base)
+    scalars(payload, base).map_err(|u| u.diagnostic)
 }
 
-fn scalars(payload: &str, base: usize) -> Result<Vec<Scalar>, Diagnostic> {
-    if payload
-        .chars()
-        .any(|c| c < ' ' && !matches!(c, '\n' | '\r' | '\t'))
-    {
-        return Err(unsupported(
-            "raw control characters are unsupported in frontmatter",
-            Some(Span {
-                start: base,
-                end: base + payload.len(),
-            }),
-        ));
+/// A payload that does not read: the refusal, the offset of what caused it
+/// (in the coordinates of `base`) and the kind of construct there.
+struct Unreadable {
+    diagnostic: Diagnostic,
+    at: usize,
+    cause: SyntaxCause,
+}
+
+/// Which hint an unreadable field gets, from how the value on its first line
+/// starts. The refusal does not depend on it: the reader does not say which
+/// construct failed, so one further down gets the general hint.
+fn field_cause(line: &str) -> SyntaxCause {
+    if line.starts_with("<<") {
+        return SyntaxCause::AnchorAliasTag;
+    }
+    let key_end = if line.starts_with(['\'', '"']) {
+        quoted_end(line).unwrap_or(line.len())
+    } else {
+        0
+    };
+    let rest = &line[key_end..];
+    let value = rest
+        .match_indices(':')
+        .map(|(i, _)| &rest[i + 1..])
+        .find(|after| after.is_empty() || after.starts_with([' ', '\t']))
+        .and_then(|after| after.trim_start_matches([' ', '\t']).chars().next());
+    match value {
+        Some('|' | '>') => SyntaxCause::BlockScalar,
+        Some('&' | '*' | '!') => SyntaxCause::AnchorAliasTag,
+        _ => SyntaxCause::FrontmatterField,
+    }
+}
+
+fn scalars(payload: &str, base: usize) -> Result<Vec<Scalar>, Unreadable> {
+    let control = |c: char| c < ' ' && !matches!(c, '\n' | '\r' | '\t');
+    if let Some(at) = payload.find(control) {
+        return Err(Unreadable {
+            diagnostic: unsupported(
+                "raw control characters are unsupported in frontmatter",
+                Some(Span {
+                    start: base,
+                    end: base + payload.len(),
+                }),
+            ),
+            at: base + at,
+            cause: SyntaxCause::ControlCharacter,
+        });
     }
     // (start offset, raw line with terminator, line without it)
     let raws: Vec<(usize, &str, &str)> = {
@@ -321,12 +360,14 @@ fn scalars(payload: &str, base: usize) -> Result<Vec<Scalar>, Diagnostic> {
             start: offset,
             end: offset + line.len(),
         };
-        let fail = move || {
-            unsupported(
+        let fail = move || Unreadable {
+            diagnostic: unsupported(
                 "frontmatter supports only unique keys whose values are single-line \
                  JSON-compatible scalars, or lists and mappings of them",
                 Some(whole),
-            )
+            ),
+            at: offset,
+            cause: field_cause(line),
         };
         if line.trim_matches([' ', '\t']).is_empty()
             || line.trim_start_matches([' ', '\t']).starts_with('#')
@@ -378,10 +419,14 @@ fn scalars(payload: &str, base: usize) -> Result<Vec<Scalar>, Diagnostic> {
         // Named, because the fix is an edit to the file: which of the two
         // values stands is the author's call, not a reader's.
         if !keys.insert(key.clone()) {
-            return Err(unsupported(
-                format!("frontmatter key {key:?} appears more than once; remove one"),
-                Some(field),
-            ));
+            return Err(Unreadable {
+                diagnostic: unsupported(
+                    format!("frontmatter key {key:?} appears more than once; remove one"),
+                    Some(field),
+                ),
+                at: field.start,
+                cause: SyntaxCause::DuplicateKey,
+            });
         }
         fields.push(Scalar {
             key,

@@ -988,6 +988,19 @@ carrier blockers do not block the one-byte checkbox path. Structural `clear` is
 not candidate verification: no replacement fields are supplied, so general typed
 updates are informational `not_checked`.
 
+A refusal over a file's own text records where the construct starts, as the line
+and column a carrier blocker counts (LF-delimited lines, Unicode scalar values),
+and its cause. That record is never serialized and does not take part in
+diagnostic equality, because an analytics replay compares a deserialized
+diagnostic with a recomputed one. Only a caller that knows the text is a file
+the operation targets turns it into `path`, `line`, `column` and
+`supported_form`, all at once, so a parse of request text, a candidate or a
+historical blob emits none of them. A targeted document is located as it is
+parsed, its frontmatter error, diagnostics and `write_blocker` included, and
+later refusals clone those. A located diagnostic keeps its path through outer
+wrapping. `refresh` compares the document's diagnostics with its candidate's
+with those four cleared.
+
 Doctor defines its own severities: unaddressed markers are warnings; orphan,
 malformed, duplicate/conflicted and unsupported-marker diagnostics are errors.
 Unsupported frontmatter is a separate informational finding, because it refuses

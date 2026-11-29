@@ -1,7 +1,7 @@
 //! markstay marker adapter. The `markstay` crate owns the §4 grammar; this
 //! module adds the byte offsets and attribute spans the crate keeps private,
 //! and cross-checks every marker against the crate's own reading.
-use crate::{Diagnostic, ErrorCode, Span};
+use crate::{Diagnostic, ErrorCode, Span, contract::SyntaxCause};
 
 /// One lexical marker in the original source. Whether it is live (a real
 /// HTML comment rather than code or attribute text) is decided by the
@@ -37,19 +37,23 @@ pub fn scan(source: &str) -> Result<Vec<Lexical>, Diagnostic> {
     let mut cursor: Option<(usize, usize)> = None;
     for marker in markstay::find_markers(source, 0) {
         let fail = |message: &str| Diagnostic::new(ErrorCode::UnsupportedSyntax, message);
+        let from = starts.get(marker.line - 1).map(|&line_start| match cursor {
+            Some((line, previous)) if line == marker.line => previous + 1,
+            _ => line_start,
+        });
         if marker.raw.contains(['\n', '\r']) {
-            return Err(fail("multi-line stay markers are unsupported").with_line(marker.line));
+            let mut d = fail("multi-line stay markers are unsupported").with_line(marker.line);
+            if let Some(at) = from.and_then(|from| Some(from + source[from..].find(&marker.raw)?)) {
+                d = d.with_site(source.as_bytes(), at, SyntaxCause::MultiLineMarker);
+            }
+            return Err(d);
         }
-        let Some(&line_start) = starts.get(marker.line - 1) else {
+        let Some(from) = from else {
             return Err(fail("marker line is outside the source"));
         };
         let line_end = starts
             .get(marker.line)
             .map_or(source.len(), |next| next - 1);
-        let from = match cursor {
-            Some((line, previous)) if line == marker.line => previous + 1,
-            _ => line_start,
-        };
         let Some(relative) = source[from..line_end].find(&marker.raw) else {
             return Err(fail("could not locate marker bytes").with_line(marker.line));
         };
@@ -63,7 +67,13 @@ pub fn scan(source: &str) -> Result<Vec<Lexical>, Diagnostic> {
             .last()
             .is_some_and(|previous| previous.span.end > span.start)
         {
-            return Err(fail("overlapping stay markers are unsupported").with_line(marker.line));
+            return Err(fail("overlapping stay markers are unsupported")
+                .with_line(marker.line)
+                .with_site(
+                    source.as_bytes(),
+                    span.start,
+                    SyntaxCause::OverlappingMarker,
+                ));
         }
         let mdx = marker.syntax == markstay::Syntax::Mdx;
         let attrs = if mdx || marker.malformed {

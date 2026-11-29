@@ -2,7 +2,7 @@
 //! `ok` and `status`. Reads never change a file. Writes take the project lock,
 //! re-read the file, resolve and verify against that preimage, and replace it
 //! durably or not at all.
-use crate::document::{Document, Target};
+use crate::document::{Document, Target, parse_target};
 use crate::edit::{self, Op, Planner};
 use crate::fs::{DEFAULT_LOCK_TIMEOUT, Project, canonical_path, hook};
 use crate::schema::{self, Bound, Clause};
@@ -580,8 +580,8 @@ fn canonical(mut request: Request) -> Result<Request, Diagnostic> {
 }
 
 fn load(project: &Project, path: &str) -> Result<Document, Diagnostic> {
-    let source = project.read(path).map_err(|e| e.with_path(path))?;
-    Document::parse(&source).map_err(|e| e.with_path(path))
+    let source = project.read_target(path).map_err(|e| e.with_path(path))?;
+    parse_target(path, &source)
 }
 
 /// `load`, except that a file which reads but does not decode or parse still
@@ -1382,7 +1382,7 @@ pub(crate) fn landed(mut body: Value, durable: bool) -> Response {
 pub(crate) fn commit_refused(e: Diagnostic, path: &str, pending: Option<String>) -> Response {
     let e = if matches!(
         e.code,
-        ErrorCode::PolicyConflict | ErrorCode::ListCitationRefused
+        ErrorCode::PolicyConflict | ErrorCode::ListCitationRefused | ErrorCode::UnsupportedSyntax
     ) && e.path.is_some()
     {
         e

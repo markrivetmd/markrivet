@@ -132,6 +132,36 @@ incomplete diagnoses, in its versioned report instead.
 | 3 | `applied` with `durable: false`, or `uncertain` | the write may have landed | **never blindly**: re-read first |
 | 4 | `read` (doctor only) | complete scan with errors, or warnings under `strict`; `ok: true` means the diagnosis ran | correct the reported findings |
 
+An `unsupported_syntax` error caused by the text of a file the operation
+targets also says where, in four fields that travel together:
+
+| Field | Meaning |
+| --- | --- |
+| `path` | The file the position was read from. |
+| `line` | 1-based LF-delimited line of that file as read. In a file with a lone CR, an editor that breaks lines on CR may number them differently. |
+| `column` | 1-based count of Unicode scalar values from the start of `line`, as in a carrier `blocker`: not a display column, and a BOM counts on line 1. |
+| `supported_form` | One sentence saying what to write instead ([§ Supported syntax and limits](#supported-syntax-and-limits)). |
+
+Adding a key to `notes.md` when it repeats `title` refuses with:
+
+<!-- located-refusal -->
+```json
+{"code": "unsupported_syntax", "path": "notes.md", "line": 3, "column": 1,
+ "message": "op 0: frontmatter key \"title\" appears more than once; remove one",
+ "span": {"start": 13, "end": 21},
+ "supported_form": "keep one line for the key"}
+```
+
+A targeted file is the operation's `path`, and both the source and the
+destination of `move` and `archive-copy`. The same diagnostic carries the four
+fields where `map` or `find` lists it, and `find` without a `path` gives each
+file's own. A refusal caused by any other file carries no `column` or
+`supported_form`: the archives that `move` and `archive-copy` scan, the delete
+archive precondition and `item-log`'s restore eligibility. Neither do `status`,
+`query` or analytics, nor a refusal about the request's own text or shape, such
+as a match crossing paragraphs or content with a lone CR. A §3.4 carrier
+refusal keeps its `blocker` instead.
+
 Error codes: `invalid_request`, `path_rejected`, `not_found`,
 `unsupported_syntax`, `invalid_content`, `missing_selector`,
 `ambiguous_selector`, `match_not_found`, `ambiguous_match`, `duplicate_id`,
@@ -190,7 +220,7 @@ The report has these fields:
 | `files` | One result per selected physical file, with `status` `parsed` or `failed`, source revision when read, and membership results whose `heading` is `found`, `missing` or `ambiguous`, with member/excluded/unselected sections, or `not_applicable` with empty section lists for a file record. |
 | `traversal_events` | Every walker observation for the checked bindings, in the same form as `analyze`'s `events`: pruned prefixes, policy exclusions, non-UTF-8 names with their reversible hex, and enumeration errors with their scope. |
 | `items` | One detail per collection membership, with physical coordinates, id, checked state, validity, `addressing` (`resolvable`, `missing_id` or `unresolvable`) and structural readiness. No item body or extracted values. A file record's entry adds `kind: "file"` and has `list_index`, `item_index`, `id` and `checked` null, `line: 1` and `addressing: "resolvable"`; its `stamp`, `current_carrier` and `checkbox` readiness are `not_applicable`, and `rewrite_prerequisites` is `blocked` when the file has no frontmatter or it does not read. A record's only findings are `invalid_item` and its collection's `zero_files`. |
-| `diagnostics` | Stable rule code, severity, collection, path, item id where available, source line/column, revision, message, next action and optional original-byte carrier blocker. A `stamp_blocked` finding carries the affected item's line and no column; a `carrier_blocked` finding carries the blocker's line and column and the affected marker's `id`. In both, `blocker` carries the blocker's own line, column and byte offset. |
+| `diagnostics` | Stable rule code, severity, collection, path, item id where available, source line/column, revision, message, next action and optional original-byte carrier blocker. A finding over the file's own unsupported syntax (`unsupported_syntax`, `unsupported_frontmatter`, and `file_read_or_parse` for bytes that are not UTF-8, a lone CR or a multi-line or overlapping stay marker) carries the `line`, `column` and `supported_form` a refused operation gives ([§ Protocol](#protocol)); the line and column are those of the construct, not of the start of a `span` around it. `supported_form` is omitted elsewhere. Archive files outside the selection are not located: one that does not read or parse is at most a `citation_scope` note with no position. A `stamp_blocked` finding carries the affected item's line and no column; a `carrier_blocked` finding carries the blocker's line and column and the affected marker's `id`. In both, `blocker` carries the blocker's own line, column and byte offset. |
 | `carrier_groups` | Carrier failures grouped by path and original byte offset, with affected membership and physical-item counts. |
 | `omitted_detail` | The report limit that stops detail retention and further scanning, or null. |
 
@@ -3371,6 +3401,25 @@ new engine before adding one.
     YAML reads them.
   - Anything unsupported makes frontmatter `unsupported` for reads and key
     writes; body writes still work.
+- A file's own unsupported syntax is reported with where it is and what to write
+  instead ([§ Protocol](#protocol)):
+
+  | Cause | Refuses | Position | `supported_form` |
+  | --- | --- | --- | --- |
+  | Bytes not UTF-8 | every read and write | first invalid byte | save the file as UTF-8 |
+  | Lone CR | every read and write | first lone CR | end every line with LF or CRLF |
+  | Multi-line stay marker | every read and write | marker start | keep the whole stay marker on one line |
+  | Overlapping stay markers | every read and write | second marker | close each stay marker before the next one opens |
+  | MDX-form stay marker | every write | marker start | write the marker as an HTML comment, `<!-- stay:ID -->`, keeping its id |
+  | Frontmatter control character | frontmatter | that character | remove the control character |
+  | Frontmatter block scalar (value starts `\|` or `>`) | frontmatter | field's first line, column 1 | write the value as one quoted line |
+  | Frontmatter anchor, alias or tag (value starts `&`, `*` or `!`), or `<<` key | frontmatter | field's first line, column 1 | write the value out, without anchors, aliases, tags or merge keys |
+  | Frontmatter duplicate key | frontmatter | second occurrence, column 1 | keep one line for the key |
+  | Any other unreadable frontmatter field | frontmatter | field's first line, column 1 | write `key: value` on one line, or a list or mapping of single-line scalars; quote a value meant as text |
+
+  "Refuses frontmatter" means frontmatter key reads and writes and record
+  writes; body writes still land. The frontmatter hint is chosen from how the value on the field's first line
+  starts, so a construct further down the field gets the last row's.
 - LF or CRLF files (inserted text uses the file's convention), an optional
   BOM, and a missing final newline are preserved. Lone CR is refused.
 - Files up to 8 MiB, and a write whose result would be larger is refused;

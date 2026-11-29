@@ -1152,9 +1152,11 @@ def test_orientation_subset() -> None:
     # operation a record edit matches, never as a next step; `append` and `set`
     # there are update-item's request fields, `status` is a frontmatter key,
     # and `doctor`, `find`, `move` and `create` appear in scope and refusal
-    # lists. None sends an agent to a command the cut leaves out.
-    reviewed = {"engine": "a1ca2de0d5d9f0c0", "minimal": "38a7f2526c2b431a",
-                "minimal-find": "02c267f96d36b0fa"}
+    # lists. The protocol's list of which refusals are located names `move`,
+    # `archive-copy`, `find` and `status` the same way. None sends an agent to
+    # a command the cut leaves out.
+    reviewed = {"engine": "d7198198295fa717", "minimal": "73a9704d37fb9458",
+                "minimal-find": "30a83fe0637b1db8"}
     saved = pilot.FULL_GUIDE
     try:
         pilot.FULL_GUIDE = ("## A\nUse `append` or `commit-pending` next.\n"

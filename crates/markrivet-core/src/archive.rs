@@ -1,4 +1,5 @@
 //! Confined archive copies and the immutable provenance required by deletion.
+use crate::document::parse_target;
 use crate::transaction::{self, Attribution, Draft, Kind, Options, Pending, Plan};
 use crate::{
     Diagnostic, Document, ErrorCode, Selector, Span,
@@ -806,7 +807,7 @@ pub(crate) fn check_source(
     parent: Option<&str>,
     candidate: Option<&str>,
 ) -> Result<(), Diagnostic> {
-    let source = Document::parse(&project.read(&copy.source)?)?;
+    let source = parse_target(&copy.source, &project.read_target(&copy.source)?)?;
     let target = native_unit(
         project,
         &copy.source,
@@ -858,7 +859,12 @@ fn existing(
     }
     let mut found = false;
     for path in paths {
-        let doc = Document::parse(&project.read(&path)?)?;
+        // The scan's other archives are not files this operation targets.
+        let doc = if path == intent.path {
+            parse_target(&path, &project.read_target(&path)?)?
+        } else {
+            Document::parse(&project.read(&path)?)?
+        };
         if crate::citations::carries_any(&doc, &intent.ids) {
             if path != intent.path || found {
                 return Err(refused("another archive already carries a copied stay"));
@@ -920,7 +926,7 @@ pub fn copy(project: &Project, request: CopyRequest) -> Response {
         },
         Some(&request.source),
         |tx| {
-            let source = Document::parse(&project.read(&request.source)?)?;
+            let source = parse_target(&request.source, &project.read_target(&request.source)?)?;
             let target = native_unit(
                 project,
                 &request.source,
@@ -955,7 +961,7 @@ pub fn copy(project: &Project, request: CopyRequest) -> Response {
                     Some(&source.source),
                 )?;
                 if matches!(unit, Unit::Section { .. }) {
-                    let current = Document::parse(&project.read(&intent.path)?)?;
+                    let current = parse_target(&intent.path, &project.read_target(&intent.path)?)?;
                     unit_matches(&current, &intent, bytes, &unit)?;
                     clean(project, &intent.path)?;
                 }

@@ -2,6 +2,7 @@
 //! CommonMark nodes are blocks, a marker-only HTML block binds to the content
 //! block before it, and direct items of a top-level list are child blocks
 //! (§5.5). GFM tables are paragraphs here; row identity is declined.
+use crate::contract::SyntaxCause;
 use crate::markers::{self, Lexical};
 use crate::yaml::{self, Frontmatter};
 use crate::{Diagnostic, ErrorCode, Selector, Span, revision};
@@ -347,13 +348,39 @@ pub(crate) fn body_start(source: &str) -> usize {
     cut_frontmatter(source).2
 }
 
+/// [`Document::parse`] of `text` as read from `path`, a file the operation
+/// targets: a refusal over its text, and every diagnostic the document holds
+/// about it, says where. Later refusals clone those, so they say it too.
+pub(crate) fn parse_target(path: &str, text: &str) -> Result<Document, Diagnostic> {
+    match Document::parse(text) {
+        Ok(mut doc) => {
+            let held = doc.frontmatter.fields.as_mut().err().into_iter();
+            for d in held
+                .chain(&mut doc.diagnostics)
+                .chain(&mut doc.write_blocker)
+            {
+                d.apply_site(path);
+            }
+            Ok(doc)
+        }
+        Err(mut e) => {
+            e.apply_site(path);
+            Err(e.with_path(path))
+        }
+    }
+}
+
 impl Document {
     pub fn parse(source: &str) -> Result<Document, Diagnostic> {
-        if source.replace("\r\n", "").contains('\r') {
+        let lone_cr = source
+            .match_indices('\r')
+            .find(|(i, _)| source.as_bytes().get(i + 1) != Some(&b'\n'));
+        if let Some((at, _)) = lone_cr {
             return Err(Diagnostic::new(
                 ErrorCode::UnsupportedSyntax,
                 "lone CR line endings are unsupported",
-            ));
+            )
+            .with_site(source.as_bytes(), at, SyntaxCause::LoneCr));
         }
         let (bom, frontmatter, body_start) = cut_frontmatter(source);
         let newline = match source.find('\n') {
@@ -426,7 +453,8 @@ impl Document {
                 ErrorCode::UnsupportedSyntax,
                 "MDX-form markers are unsupported",
             )
-            .with_span(m.span);
+            .with_span(m.span)
+            .with_site(source.as_bytes(), m.span.start, SyntaxCause::MdxMarker);
             doc.write_blocker = Some(d.clone());
             doc.diagnostics.push(d);
         }

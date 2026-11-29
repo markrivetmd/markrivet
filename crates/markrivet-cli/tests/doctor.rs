@@ -1192,3 +1192,72 @@ fn a_stay_id_in_several_files_is_reported_without_any_citation() {
     }
     assert!(!has(&out, "citation_ambiguous"), "{out}");
 }
+
+/// A finding over the file's own syntax sits where the refusal says, ahead of
+/// the start of the `span` around it.
+#[test]
+fn syntax_findings_carry_the_refusals_place_and_supported_form() {
+    let cases: &[(&str, &[u8], &str)] = &[
+        ("file_read_or_parse", b"# Tasks\n\nab\xff\n", "write"),
+        ("file_read_or_parse", b"# Tasks\n\nab\rc\n", "write"),
+        (
+            "unsupported_syntax",
+            b"# Tasks\n\nab {/* stay:mdxx0001 */}\n",
+            "write",
+        ),
+        (
+            "unsupported_frontmatter",
+            b"---\nk: v\nbad: a\x01\n---\n# Tasks\n",
+            "key",
+        ),
+        (
+            "unsupported_frontmatter",
+            b"---\nk: v\nk: w\n---\n# Tasks\n",
+            "key",
+        ),
+    ];
+    let root = project("doctor-location");
+    std::fs::create_dir(root.join("records")).unwrap();
+    put_json(
+        &root,
+        ".rivet/project.json",
+        json!({"collections":{"tasks":{"schema":"task@1","files":["records/*.md"],"section":"Tasks","level":2}}}),
+    );
+    put_json(
+        &root,
+        ".rivet/schemas/task.json",
+        json!({"id":"task","version":1,"item":"checkbox","fields":{"checked":{"type":"boolean","from":"checkbox"},"title":{"type":"string","from":"title"},"text":{"type":"string","from":"text"}}}),
+    );
+    for &(code, bytes, kind) in cases {
+        std::fs::write(root.join(RECORD), bytes).unwrap();
+        let guard = format!("rivet:v1:document:{}", "0".repeat(32));
+        let op = if kind == "key" {
+            json!({"op":"add_key","key":"owner","value":"ada","guard":guard})
+        } else {
+            json!({"op":"set","select":{"kind":"document"},"content":"x","guard":guard})
+        };
+        // A key write is refused for its frontmatter only past its guard.
+        let mut op = op;
+        if kind == "key" {
+            op["guard"] = rivet(&root, "map", json!({"path": RECORD})).1["revision"].clone();
+        }
+        let (exit, refused) = rivet(&root, "write", json!({"path": RECORD, "ops": [op]}));
+        assert_eq!(exit, 2, "{refused}");
+        let error = &refused["error"];
+        assert_eq!(error["code"], "unsupported_syntax", "{refused}");
+
+        let (_, out) = doctor(&root, json!({}));
+        let finding = out["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["code"] == code)
+            .unwrap_or_else(|| panic!("no {code}: {out}"));
+        assert!(finding["column"].is_u64(), "{finding}");
+        assert!(finding["supported_form"].is_string(), "{finding}");
+        for field in ["path", "line", "column", "supported_form"] {
+            assert_eq!(finding[field], error[field], "{field}: {finding} {error}");
+        }
+        assert_eq!(std::fs::read(root.join(RECORD)).unwrap(), bytes);
+    }
+}

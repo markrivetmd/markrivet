@@ -2,7 +2,7 @@
 //! this module owns publication and the exceptions for previews and history.
 use crate::api::{self, Response};
 use crate::commit;
-use crate::document::Document;
+use crate::document::{Document, parse_target};
 use crate::edit;
 use crate::fs::{Commit, DEFAULT_LOCK_TIMEOUT, MAX_FILE_BYTES, Project, hook};
 use crate::git::OnDirty;
@@ -65,8 +65,8 @@ impl Context<'_> {
             Kind::Create(content) => edit::check_new_document(content),
             _ => self
                 .project
-                .read(self.path)
-                .and_then(|s| Document::parse(&s)),
+                .read_target(self.path)
+                .and_then(|s| parse_target(self.path, &s)),
         }
         .map_err(|e| e.with_path(self.path))?;
         edit::check_write_blocker(&doc).map_err(|e| e.with_path(self.path))?;

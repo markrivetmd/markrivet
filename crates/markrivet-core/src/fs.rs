@@ -10,6 +10,7 @@
 //! directory descriptors and then works relative to the parent descriptor, so
 //! swapping a path component for a symlink after the check cannot redirect a
 //! read, the temporary file or the rename.
+use crate::contract::SyntaxCause;
 use crate::{Diagnostic, ErrorCode};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
@@ -1388,6 +1389,15 @@ impl Project {
         read_at(&loc, rel)
     }
 
+    /// [`Self::read`] of a file the operation targets: a refusal over its
+    /// bytes says where.
+    pub(crate) fn read_target(&self, rel: &str) -> Result<String, Diagnostic> {
+        self.read(rel).map_err(|mut e| {
+            e.apply_site(rel);
+            e
+        })
+    }
+
     /// Raw bytes and permission bits of a document, through the same
     /// confinement as every read; `None` when it does not exist.
     pub fn read_raw(&self, rel: &str) -> Result<Option<(Vec<u8>, u32)>, Diagnostic> {
@@ -1481,8 +1491,11 @@ impl Project {
                     "the file changed outside Rivet while this write was prepared; nothing written",
                 ));
             }
-            Err(e) => {
+            // Located from this read of the held directory, the one the rename
+            // goes to: resolving the path again could check another.
+            Err(mut e) => {
                 unlink();
+                e.apply_site(rel);
                 return Err(e);
             }
         }
@@ -1751,11 +1764,13 @@ fn read_at(loc: &Located, rel: &str) -> Result<String, Diagnostic> {
             format!("{rel:?} is larger than {MAX_FILE_BYTES} bytes"),
         )
     })?;
-    String::from_utf8(bytes).map_err(|_| {
+    String::from_utf8(bytes).map_err(|e| {
+        let at = e.utf8_error().valid_up_to();
         Diagnostic::new(
             ErrorCode::UnsupportedSyntax,
             format!("{rel:?} is not UTF-8"),
         )
+        .with_site(e.as_bytes(), at, SyntaxCause::NotUtf8)
     })
 }
 

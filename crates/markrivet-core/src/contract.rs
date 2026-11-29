@@ -269,25 +269,100 @@ impl CarrierBlocker {
         list_line: usize,
         list_id: Option<String>,
     ) -> Self {
-        let line_start = text.as_bytes()[..offset]
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |i| i + 1);
+        let (line, column) = position(text.as_bytes(), offset);
         CarrierBlocker {
             origin: BlockerOrigin::AsRead,
             character: character.to_string(),
             offset,
-            line: text.as_bytes()[..offset]
-                .iter()
-                .filter(|b| **b == b'\n')
-                .count()
-                + 1,
-            column: text[line_start..offset].chars().count() + 1,
+            line,
+            column,
             list_line,
             list_id,
         }
     }
 }
+
+/// The 1-based column of the byte at `offset`: Unicode scalar values from the
+/// start of its LF-delimited line, so a BOM counts on line 1. `bytes` need be
+/// UTF-8 only before `offset`, which is at a character boundary.
+pub(crate) fn column(bytes: &[u8], offset: usize) -> usize {
+    let before = &bytes[..offset];
+    let line_start = before
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    // Every scalar has exactly one byte that is not a continuation byte.
+    let scalars = before[line_start..].iter().filter(|b| *b & 0xC0 != 0x80);
+    scalars.count() + 1
+}
+
+/// The 1-based line and [`column`] of the byte at `offset`.
+pub(crate) fn position(bytes: &[u8], offset: usize) -> (usize, usize) {
+    let line = bytes[..offset].iter().filter(|b| **b == b'\n').count() + 1;
+    (line, column(bytes, offset))
+}
+
+/// What in a file's own text made it unsupported.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SyntaxCause {
+    NotUtf8,
+    LoneCr,
+    MultiLineMarker,
+    OverlappingMarker,
+    MdxMarker,
+    ControlCharacter,
+    BlockScalar,
+    AnchorAliasTag,
+    DuplicateKey,
+    FrontmatterField,
+}
+
+impl SyntaxCause {
+    /// One sentence saying what to write instead.
+    fn supported_form(self) -> &'static str {
+        match self {
+            Self::NotUtf8 => "save the file as UTF-8",
+            Self::LoneCr => "end every line with LF or CRLF",
+            Self::MultiLineMarker => "keep the whole stay marker on one line",
+            Self::OverlappingMarker => "close each stay marker before the next one opens",
+            Self::MdxMarker => {
+                "write the marker as an HTML comment, `<!-- stay:ID -->`, keeping its id"
+            }
+            Self::ControlCharacter => "remove the control character",
+            Self::BlockScalar => "write the value as one quoted line",
+            Self::AnchorAliasTag => {
+                "write the value out, without anchors, aliases, tags or merge keys"
+            }
+            Self::DuplicateKey => "keep one line for the key",
+            Self::FrontmatterField => {
+                "write `key: value` on one line, or a list or mapping of single-line scalars; \
+                 quote a value meant as text"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Site {
+    line: usize,
+    column: usize,
+    cause: SyntaxCause,
+}
+
+/// Where in the text it was read from a refused construct sits, if anywhere.
+/// It is never serialized and every value equals every other: it reaches a
+/// response only as the fields [`Diagnostic::apply_site`] sets, so a parse of
+/// request text, a candidate or a historical blob emits none of them.
+#[derive(Debug, Clone, Copy, Default)]
+struct Recorded(Option<Site>);
+
+impl PartialEq for Recorded {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Recorded {}
 
 /// Machine-readable reason for refusing the explicit unowned lock form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +393,12 @@ pub struct Diagnostic {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// For a file's own unsupported syntax: the [`column`] on `line`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+    /// For a file's own unsupported syntax: what to write instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supported_form: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<Span>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +414,8 @@ pub struct Diagnostic {
     /// applies; a retry with it is checked again under a fresh lock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relocated: Option<Relocated>,
+    #[serde(skip)]
+    site: Recorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,12 +433,50 @@ impl Diagnostic {
             move_reason: None,
             path: None,
             line: None,
+            column: None,
+            supported_form: None,
             span: None,
             id: None,
             current: None,
             blocker: None,
             relocated: None,
+            site: Recorded(None),
         }
+    }
+
+    /// Record that the refused construct starts at byte `offset` of `bytes`,
+    /// the whole text being parsed.
+    pub(crate) fn with_site(mut self, bytes: &[u8], offset: usize, cause: SyntaxCause) -> Self {
+        let (line, column) = position(bytes, offset);
+        self.site = Recorded(Some(Site {
+            line,
+            column,
+            cause,
+        }));
+        self
+    }
+
+    /// For a caller whose text is the file at `path`: set `path`, `line`,
+    /// `column` and `supported_form` from the recorded site, all at once. A
+    /// diagnostic with no site is left alone.
+    pub(crate) fn apply_site(&mut self, path: &str) {
+        if let Some(site) = self.site.0 {
+            self.path = Some(path.to_string());
+            self.line = Some(site.line);
+            self.column = Some(site.column);
+            self.supported_form = Some(site.cause.supported_form().to_string());
+        }
+    }
+
+    /// This diagnostic as a parse that located nothing would give it.
+    pub(crate) fn unlocated(mut self) -> Self {
+        if self.site.0.is_some() {
+            self.path = None;
+            self.line = None;
+            self.column = None;
+            self.supported_form = None;
+        }
+        self
     }
 
     pub fn with_lock_reason(mut self, reason: LockClearReason) -> Self {
@@ -383,17 +504,22 @@ impl Diagnostic {
         self
     }
 
+    /// A located diagnostic keeps its path: the position is in that file.
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        if self.column.is_some() {
+            return self;
+        }
         let path = path.into();
         self.path = (!path.is_empty()).then_some(path);
         self
     }
 
     /// Preserve a diagnostic's location when a persisted report needs text.
+    /// A located position is a response field and adds nothing to the text.
     pub(crate) fn detail(self) -> String {
         match self.path {
-            Some(path) => format!("{path:?}: {}", self.message),
-            None => self.message,
+            Some(path) if self.column.is_none() => format!("{path:?}: {}", self.message),
+            _ => self.message,
         }
     }
 
@@ -454,6 +580,47 @@ pub fn revision_kind(revision: &str) -> Option<&str> {
 #[cfg(test)]
 mod diagnostic_tests {
     use super::*;
+
+    #[test]
+    fn positions_count_lf_lines_and_scalars() {
+        assert_eq!(position(b"", 0), (1, 1));
+        assert_eq!(position(b"ab", 0), (1, 1));
+        let multibyte = "a\u{e9}\u{1f600}x\n\u{e9}y";
+        let at = |c| multibyte.find(c).unwrap();
+        assert_eq!(position(multibyte.as_bytes(), at('x')), (1, 4));
+        assert_eq!(position(multibyte.as_bytes(), at('y')), (2, 2));
+        // A BOM is a scalar of line 1, as it is for a carrier blocker.
+        assert_eq!(position("\u{feff}x".as_bytes(), 3), (1, 2));
+        assert_eq!(position("\u{feff}a\nx".as_bytes(), 5), (2, 1));
+        assert_eq!(position(b"ab\r\ncd\r\n", 5), (2, 2));
+        // Only what lies before the offset has to decode.
+        assert_eq!(position(b"ok\n\xc3\xa9\xff", 5), (2, 2));
+    }
+
+    #[test]
+    fn a_site_reaches_a_response_only_through_apply_site() {
+        let plain = Diagnostic::new(ErrorCode::UnsupportedSyntax, "synthetic");
+        let sited = plain.clone().with_site(b"a\nbc", 3, SyntaxCause::LoneCr);
+        assert_eq!(sited, plain);
+        assert_eq!(
+            serde_json::to_value(&sited).unwrap(),
+            serde_json::to_value(&plain).unwrap()
+        );
+        let mut located = sited.clone();
+        located.apply_site("notes.md");
+        assert_eq!((located.line, located.column), (Some(2), Some(2)));
+        assert!(located.supported_form.is_some());
+        assert_ne!(located, sited);
+        assert_eq!(
+            located.clone().with_path("other.md").path.as_deref(),
+            Some("notes.md")
+        );
+        assert_eq!(located.clone().detail(), "synthetic");
+        assert_eq!(located.unlocated().path, None);
+        let mut unsited = plain.clone();
+        unsited.apply_site("notes.md");
+        assert_eq!(serde_json::to_value(&unsited).unwrap().get("path"), None);
+    }
 
     #[test]
     fn diagnostic_paths_omit_the_empty_root_and_survive_text_conversion() {

@@ -9077,3 +9077,60 @@ fn an_outside_edit_during_a_record_write_is_kept() {
     assert_eq!(out["error"]["code"], "external_change", "{out}");
     assert_eq!(read(&root, RECORD), edited, "the outside edit is preserved");
 }
+
+/// The receipted recheck refuses through `commit_refused`, which otherwise
+/// names the operation's `path`: the position is in the source.
+#[test]
+fn archive_copy_names_a_source_that_stops_decoding_after_publication() {
+    let s = archive_store("archive-source-not-utf8");
+    let request = archive_request(&s, &s.items()[1]);
+    let head = s.head();
+    let archive = read(&s.root, "archive/month/closed.md");
+    let pause = Pause::new(&s.root, "pending_written");
+    let child = pause.wait_for(s.spawn("archive-copy", &request, &[pause.env()]));
+    let mut bytes = std::fs::read(s.root.join(WIDGETS)).unwrap();
+    let line = bytes.iter().filter(|b| **b == b'\n').count() + 1;
+    bytes.push(0xff);
+    std::fs::write(s.root.join(WIDGETS), &bytes).unwrap();
+    pause.release();
+    let (code, out) = finish(child);
+    assert_eq!(code, 2, "{out}");
+    let error = &out["error"];
+    assert_eq!(error["code"], "unsupported_syntax", "{out}");
+    assert_eq!(error["path"], WIDGETS, "{out}");
+    assert_eq!(error["line"], line, "{out}");
+    assert_eq!(error["column"], 1, "{out}");
+    assert_eq!(error["supported_form"], "save the file as UTF-8", "{out}");
+    assert_eq!(std::fs::read(s.root.join(WIDGETS)).unwrap(), bytes);
+    assert_eq!(read(&s.root, "archive/month/closed.md"), archive);
+    assert_eq!(s.head(), head);
+}
+
+/// The reread before the rename reads through the directory it renames in.
+#[test]
+fn a_target_that_stops_decoding_is_located_by_the_reread_before_the_rename() {
+    let (root, open) = stamped("reread-not-utf8");
+    let guard = item_guard(&root, WIDGETS, &open[0].1);
+    let pause = Pause::new(&root, "planned");
+    let writer = pause.wait_for(spawn(
+        &root,
+        "set",
+        &set_item(&open[0].1, &guard, "[x] **Ship.** Mine."),
+        &[pause.env()],
+    ));
+    let mut bytes = std::fs::read(root.join(WIDGETS)).unwrap();
+    let line = bytes.iter().filter(|b| **b == b'\n').count() + 1;
+    bytes.extend_from_slice(b"\xc3\xa9 \xff\n");
+    std::fs::write(root.join(WIDGETS), &bytes).unwrap();
+    pause.release();
+    let (code, out) = finish(writer);
+    assert_eq!(code, 2, "{out}");
+    let error = &out["error"];
+    assert_eq!(error["code"], "unsupported_syntax", "{out}");
+    assert_eq!(error["path"], WIDGETS, "{out}");
+    assert_eq!(error["line"], line, "{out}");
+    assert_eq!(error["column"], 3, "{out}");
+    assert_eq!(error["supported_form"], "save the file as UTF-8", "{out}");
+    assert_eq!(std::fs::read(root.join(WIDGETS)).unwrap(), bytes);
+    assert!(temp_files(&root).is_empty());
+}

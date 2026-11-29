@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/move_fixture.rs"]
+mod move_fixture;
 use common::*;
 use serde_json::json;
 use std::io::Write;
@@ -4902,4 +4904,393 @@ fn a_fenced_offender_still_refuses_a_rewrite_but_not_a_checkbox_tick() {
         without_digests(&ticked)
     );
     assert_eq!(stays(&root), attached);
+}
+
+/// A refusal or listed diagnostic over a file's own syntax names the file and
+/// the place, and says what to write instead.
+fn assert_located(d: &serde_json::Value, path: &str, line: usize, column: usize, form: &str) {
+    assert_eq!(d["code"], "unsupported_syntax", "{d}");
+    assert_eq!(d["path"], path, "{d}");
+    assert_eq!(d["line"], line, "{d}");
+    assert_eq!(d["column"], column, "{d}");
+    assert_eq!(d["supported_form"], form, "{d}");
+}
+
+fn assert_unlocated(d: &serde_json::Value) {
+    assert!(d.is_object(), "{d}");
+    assert!(d.get("column").is_none(), "{d}");
+    assert!(d.get("supported_form").is_none(), "{d}");
+}
+
+const UTF8_FORM: &str = "save the file as UTF-8";
+const CR_FORM: &str = "end every line with LF or CRLF";
+const MDX_FORM: &str = "write the marker as an HTML comment, `<!-- stay:ID -->`, keeping its id";
+const ANCHOR_FORM: &str = "write the value out, without anchors, aliases, tags or merge keys";
+const FIELD_FORM: &str = "write `key: value` on one line, or a list or mapping of single-line \
+                          scalars; quote a value meant as text";
+
+#[derive(Clone, Copy)]
+enum Blocks {
+    Everything,
+    Writes,
+    Keys,
+}
+
+/// The causes and supported forms `docs/usage.md` § Supported syntax and limits
+/// tabulates.
+#[test]
+fn a_file_blocked_by_its_own_syntax_says_where_and_what_to_write() {
+    use Blocks::*;
+    type Case<'a> = (&'a str, &'a [u8], usize, usize, &'a str, Blocks);
+    let cases: &[Case] = &[
+        (
+            "utf8",
+            b"# T\n\nna\xc3\xafve \xff\n",
+            3,
+            7,
+            UTF8_FORM,
+            Everything,
+        ),
+        ("cr", b"# T\r\n\r\nab\rcd\n", 3, 3, CR_FORM, Everything),
+        (
+            "multiline-marker",
+            "# T\n\n\u{e9}t\u{e9}. <!-- stay:aaaa0001 a=\"b\nc\" -->\n".as_bytes(),
+            3,
+            6,
+            "keep the whole stay marker on one line",
+            Everything,
+        ),
+        (
+            "overlapping-markers",
+            b"# T\n\n<!-- stay:x= <!-- stay:bbbb0002 -->\n",
+            3,
+            14,
+            "close each stay marker before the next one opens",
+            Everything,
+        ),
+        (
+            "mdx",
+            b"# T\n\nText {/* stay:aaaa0001 */}\n",
+            3,
+            6,
+            MDX_FORM,
+            Writes,
+        ),
+        (
+            "control",
+            b"---\nk: v\ntitle: a\x01\n---\n# T\n",
+            3,
+            9,
+            "remove the control character",
+            Keys,
+        ),
+        (
+            "block-literal",
+            b"---\nk: v\ntitle: |\n  y\n---\n# T\n",
+            3,
+            1,
+            "write the value as one quoted line",
+            Keys,
+        ),
+        (
+            "block-folded",
+            b"\xef\xbb\xbf---\r\n\"a: b\": >-\r\n  y\r\n---\r\n# T\r\n",
+            2,
+            1,
+            "write the value as one quoted line",
+            Keys,
+        ),
+        (
+            "anchor",
+            b"---\ntitle: &a v\n---\n# T\n",
+            2,
+            1,
+            ANCHOR_FORM,
+            Keys,
+        ),
+        (
+            "alias",
+            b"---\nk: v\ntitle: *a\n---\n# T\n",
+            3,
+            1,
+            ANCHOR_FORM,
+            Keys,
+        ),
+        (
+            "tag",
+            b"---\ntitle: !t v\n---\n# T\n",
+            2,
+            1,
+            ANCHOR_FORM,
+            Keys,
+        ),
+        (
+            "merge",
+            b"---\nk: v\n<<: *a\n---\n# T\n",
+            3,
+            1,
+            ANCHOR_FORM,
+            Keys,
+        ),
+        (
+            "duplicate",
+            b"---\ntitle: a\ntitle: b\n---\n# T\n",
+            3,
+            1,
+            "keep one line for the key",
+            Keys,
+        ),
+        (
+            "flow-key",
+            b"---\ntitle: {a, b: c}\n---\n# T\n",
+            2,
+            1,
+            FIELD_FORM,
+            Keys,
+        ),
+        (
+            "nested-anchor",
+            b"---\ntitle:\n  - &a v\n---\n# T\n",
+            2,
+            1,
+            FIELD_FORM,
+            Keys,
+        ),
+    ];
+    let root = project("refusal-location");
+    let path = "notes.md";
+    let zero = "0".repeat(32);
+    for &(name, bytes, line, column, form, blocks) in cases {
+        std::fs::write(root.join(path), bytes).unwrap();
+        let select = match blocks {
+            Keys => serde_json::json!({"kind": "frontmatter_key", "key": "title"}),
+            _ => serde_json::json!({"kind": "document"}),
+        };
+        let get = serde_json::json!({"path": path, "select": select});
+        let mut set = serde_json::json!({"path": path, "select": select, "content": "x",
+            "guard": format!("rivet:v1:document:{zero}")});
+        if matches!(blocks, Keys) {
+            set["guard"] = serde_json::json!(format!("rivet:v1:frontmatter_key:{zero}"));
+        }
+        let mut refused = vec![("set", set)];
+        if !matches!(blocks, Writes) {
+            refused.push(("get", get));
+        }
+        if matches!(blocks, Everything) {
+            refused.push(("map", serde_json::json!({"path": path})));
+        } else {
+            let (code, map) = rivet(&root, "map", serde_json::json!({"path": path}));
+            assert_eq!(code, 0, "{name}: {map}");
+            assert_located(&map["diagnostics"][0], path, line, column, form);
+        }
+        for (cmd, request) in refused {
+            let (code, out) = rivet(&root, cmd, request);
+            assert_eq!(code, 2, "{name} {cmd}: {out}");
+            assert_eq!(
+                out["error"]["code"], "unsupported_syntax",
+                "{name} {cmd}: {out}"
+            );
+            assert_located(&out["error"], path, line, column, form);
+        }
+        let (code, found) = rivet(
+            &root,
+            "find",
+            serde_json::json!({"path": path, "text": "T"}),
+        );
+        match blocks {
+            Everything => assert_located(&found["error"], path, line, column, form),
+            _ => assert_eq!(code, 0, "{name}: {found}"),
+        }
+        assert_eq!(std::fs::read(root.join(path)).unwrap(), bytes, "{name}");
+    }
+    let usage = include_str!("../../../docs/usage.md");
+    for &(name, .., form, _) in cases {
+        let row = format!("| {form} |");
+        assert!(usage.contains(&row), "{name}: no documented row for {form}");
+    }
+}
+
+/// The example under `docs/usage.md` § Protocol.
+#[test]
+fn the_documented_located_refusal_is_the_one_returned() {
+    let root = project("refusal-location-example");
+    std::fs::write(root.join("notes.md"), "---\ntitle: a\ntitle: b\n---\n").unwrap();
+    let (_, map) = rivet(&root, "map", serde_json::json!({"path": "notes.md"}));
+    let (code, out) = rivet(
+        &root,
+        "write",
+        serde_json::json!({"path": "notes.md", "ops": [{"op": "add_key", "key": "owner",
+            "value": "ada", "guard": map["revision"]}]}),
+    );
+    assert_eq!(code, 2, "{out}");
+    let usage = include_str!("../../../docs/usage.md");
+    let documented = usage
+        .split_once("<!-- located-refusal -->\n```json\n")
+        .and_then(|(_, rest)| rest.split_once("\n```"))
+        .unwrap()
+        .0;
+    let documented: serde_json::Value = serde_json::from_str(documented).unwrap();
+    assert_eq!(out["error"], documented, "{out}");
+}
+
+#[test]
+fn a_refusal_about_the_callers_text_is_not_located() {
+    let root = project("refusal-location-request");
+    let path = "notes.md";
+    let source = "# T\n\nalpha\n\nbeta\n";
+    std::fs::write(root.join(path), source).unwrap();
+    let select = serde_json::json!({"kind": "heading_path", "path": ["T"]});
+    let (_, got) = rivet(
+        &root,
+        "get",
+        serde_json::json!({"path": path, "select": select}),
+    );
+    for (cmd, request) in [
+        (
+            "set",
+            serde_json::json!({"path": path, "select": select, "guard": got["revision"],
+                "content": "one\rtwo"}),
+        ),
+        (
+            "replace_in_section",
+            serde_json::json!({"path": path, "select": select, "guard": got["revision"],
+                "old": "alpha\n\nbeta", "new": "gamma"}),
+        ),
+        (
+            "create",
+            serde_json::json!({"path": "new.md", "content": "# T\n\n{/* stay:aaaa0001 */}\n"}),
+        ),
+    ] {
+        let request = if cmd == "replace_in_section" {
+            let mut op = request;
+            op.as_object_mut().unwrap().remove("path");
+            op["op"] = serde_json::json!(cmd);
+            serde_json::json!({"path": path, "ops": [op]})
+        } else {
+            request
+        };
+        let cmd = if cmd == "replace_in_section" {
+            "write"
+        } else {
+            cmd
+        };
+        let (code, out) = rivet(&root, cmd, request);
+        assert_eq!(code, 2, "{cmd}: {out}");
+        assert_unlocated(&out["error"]);
+    }
+    assert_eq!(read(&root, path), source);
+    assert!(!root.join("new.md").exists());
+}
+
+/// A file's bytes after `blocker` is appended, and where it then sits.
+fn blocked_by(path: &std::path::Path, blocker: &[u8]) -> (Vec<u8>, usize) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let line = bytes.iter().filter(|b| **b == b'\n').count() + 2;
+    bytes.push(b'\n');
+    bytes.extend_from_slice(blocker);
+    std::fs::write(path, &bytes).unwrap();
+    (bytes, line)
+}
+
+const ARCHIVE: &str = "archive/closed.md";
+const OTHER: &str = "archive/other.md";
+
+fn archiving(name: &str) -> move_fixture::MoveStore {
+    let s = move_fixture::MoveStore::new(name, false);
+    std::fs::create_dir(s.root.join("archive")).unwrap();
+    s.put(ARCHIVE, "# Archive\n\n## Closed\n");
+    let mut config = s.config();
+    config["collections"]["actions"]["archive"] = serde_json::json!(["archive/*.md"]);
+    s.set_config(config);
+    s.git(&["add", "--", ARCHIVE]);
+    s.commit();
+    s
+}
+
+#[test]
+fn move_and_archive_copy_say_which_endpoint_is_blocked() {
+    use move_fixture::{A, B, ID};
+    let blockers: [(&str, &[u8], &str); 2] = [
+        ("utf8", b"\xff\n", UTF8_FORM),
+        ("mdx", b"{/* stay:mdxx0001 */}\n", MDX_FORM),
+    ];
+    for (i, (_, blocker, form)) in blockers.into_iter().enumerate() {
+        for (j, blocked) in [A, B].into_iter().enumerate() {
+            let s = move_fixture::MoveStore::new(["tight", "loose"][j], i == 1);
+            let request = s.request();
+            let (bytes, line) = blocked_by(&s.root.join(blocked), blocker);
+            s.commit();
+            let other = if blocked == A { B } else { A };
+            let untouched = std::fs::read(s.root.join(other)).unwrap();
+            let (code, out) = s.run("move", request, &[]);
+            assert_eq!(code, 2, "{blocked}: {out}");
+            assert_located(&out["error"], blocked, line, 1, form);
+            assert_eq!(std::fs::read(s.root.join(blocked)).unwrap(), bytes);
+            assert_eq!(std::fs::read(s.root.join(other)).unwrap(), untouched);
+        }
+        for blocked in [A, ARCHIVE] {
+            let s = archiving("tight");
+            let zero = "0".repeat(32);
+            let request = serde_json::json!({"source": A, "id": ID,
+                "guard": item_guard(&s.root, A, ID), "path": ARCHIVE,
+                "select": {"kind": "heading_path", "path": ["Closed"]},
+                "destination_guard": format!("rivet:v1:section:{zero}")});
+            let (bytes, line) = blocked_by(&s.root.join(blocked), blocker);
+            s.commit();
+            s.git(&["add", "--", ARCHIVE]);
+            s.git(&["commit", "--allow-empty", "-qm", "blocked endpoint"]);
+            let other = if blocked == A { ARCHIVE } else { A };
+            let untouched = std::fs::read(s.root.join(other)).unwrap();
+            let (code, out) = s.run("archive-copy", request, &[]);
+            assert_eq!(code, 2, "{blocked}: {out}");
+            assert_located(&out["error"], blocked, line, 1, form);
+            assert_eq!(std::fs::read(s.root.join(blocked)).unwrap(), bytes);
+            assert_eq!(std::fs::read(s.root.join(other)).unwrap(), untouched);
+        }
+    }
+}
+
+#[test]
+fn a_block_in_a_scanned_archive_is_not_located() {
+    use move_fixture::{A, B, ID};
+    for cmd in ["move", "archive-copy"] {
+        let s = archiving("tight");
+        let request = if cmd == "move" {
+            s.request()
+        } else {
+            serde_json::json!({"source": A, "id": ID, "guard": item_guard(&s.root, A, ID),
+                "path": ARCHIVE, "select": {"kind": "heading_path", "path": ["Closed"]},
+                "destination_guard": format!("rivet:v1:section:{}", "0".repeat(32))})
+        };
+        s.put(OTHER, "# Other\r");
+        let before = (s.read(A), s.read(B), s.read(ARCHIVE));
+        let (code, out) = s.run(cmd, request, &[]);
+        assert_eq!(code, 2, "{cmd}: {out}");
+        assert_eq!(out["error"]["code"], "unsupported_syntax", "{cmd}: {out}");
+        assert_unlocated(&out["error"]);
+        assert_eq!((s.read(A), s.read(B), s.read(ARCHIVE)), before);
+    }
+}
+
+#[test]
+fn find_locates_a_collection_file_and_analytics_does_not() {
+    let root = project("refusal-location-analytics");
+    let blocked = "tracking/TRACKING_BLOCKED.md";
+    std::fs::write(root.join(blocked), "# T\r").unwrap();
+    let (code, found) = rivet(&root, "find", serde_json::json!({"text": "Ship"}));
+    assert_eq!(code, 0, "{found}");
+    assert_located(&found["diagnostics"][0], blocked, 1, 4, CR_FORM);
+    let (code, captured) = rivet(
+        &root,
+        "export",
+        serde_json::json!({"bundle": "capture", "query":
+            {"collection": "actions", "mode": "diagnostic"}}),
+    );
+    assert_eq!(code, 0, "{captured}");
+    let (code, replayed) = rivet(&root, "replay", serde_json::json!({"bundle": "capture"}));
+    assert_eq!(code, 0, "{replayed}");
+    let text = replayed.to_string();
+    assert!(text.contains("lone CR line endings"), "{text}");
+    assert!(!text.contains("\"column\""), "{text}");
+    assert!(!text.contains("\"supported_form\""), "{text}");
 }
