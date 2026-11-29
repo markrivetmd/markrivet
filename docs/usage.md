@@ -1131,6 +1131,14 @@ the source loses the unit. Pending recovery, compensation and explicit fence
 waivers follow the two-path rules below. `get` of the old source identity uses
 its existing `missing_selector` diagnostic; the destination resolves the same id.
 
+An outside write can put both files back to their read bytes after the move has
+replaced them and before it commits. When the move's own settlement then passes
+the [two-path recovery](#two-path-recovery) checks, it concludes `not_applied`
+and answers `external_change`, exit 2, with no `commit` object: the move is in
+neither document. The response carries `pending` only when the receipt could
+not be appended or the record could not be removed, and `commit-pending`
+finishes that record.
+
 If the source no longer carries the requested id, retry searches at most 4096
 first-parent commits touching the destination, bounded by the Git read budgets.
 It verifies the receipt against immutable parent/candidate blobs and requires

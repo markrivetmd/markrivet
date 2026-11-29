@@ -267,6 +267,17 @@ pub(crate) fn land_pair(
     let _ = hook("move_applied");
     drop(fence); // Name remains owned by the durable record.
     let value = recover_pair(project, lock, &mut rec, false);
+    // Both files went back to their read bytes outside Rivet, and the record
+    // is concluded `not_applied`: refused like the exits above, naming the op
+    // only while its record is left.
+    if value["applied"] == false {
+        let left = value["result"] == "receipt_failed" || value["record_left"] == true;
+        let e = Diagnostic::new(
+            ErrorCode::ExternalChange,
+            "both move files were put back to their read bytes outside Rivet before the commit; move not applied",
+        );
+        return Err((e, left.then_some(rec.op.clone())));
+    }
     let committed = value["result"] == "committed" || value["result"] == "recovered";
     let commit = if value["commit"].is_object() {
         value["commit"].clone()

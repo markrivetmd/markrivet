@@ -109,23 +109,59 @@ fn pair_second_attempt_after_head_moved_is_logged_as_recovered() {
     assert_eq!(events[1]["recovered"], true);
 }
 
-#[test]
-fn pair_first_try_that_finds_both_read_bytes_is_not_logged_as_recovered() {
-    let s = fixture("pair-first-try-undone");
+/// Run a move and, with both files replaced but not committed, put both back
+/// to their read bytes from this process.
+fn undone_before_commit(s: &Store, fault: &str) -> (i32, Value) {
     let pause = Pause::new(&s.root, "move_applied");
-    let child = pause.wait_for(s.spawn("__test-pair", &json!({}), &[pause.env()]));
+    let vars = [pause.env(), ("RIVET_TEST_FAULT", fault.into())];
+    let child = pause.wait_for(s.spawn("__test-pair", &json!({}), &vars));
     std::fs::write(s.root.join(A), READ_A).unwrap();
     std::fs::write(s.root.join(B), READ_B).unwrap();
     pause.release();
-    finish(child);
-    let events = s.receipts();
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0]["outcome"], "not_applied");
-    assert_eq!(events[0]["recovered"], false);
+    let (code, out) = finish(child);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["status"], "refused", "{out}");
+    assert_eq!(out["error"]["code"], "external_change", "{out}");
+    assert_eq!(out["error"]["path"], A, "{out}");
+    assert!(out.get("commit").is_none(), "{out}");
+    assert!(!s.root.join(".git/index.lock").exists());
     assert_eq!(
         (read(&s.root, A), read(&s.root, B)),
         (READ_A.into(), READ_B.into())
     );
+    (code, out)
+}
+
+#[test]
+fn pair_first_try_that_finds_both_read_bytes_is_not_logged_as_recovered() {
+    let s = fixture("pair-first-try-undone");
+    let head = s.head();
+    let (_, out) = undone_before_commit(&s, "");
+    assert!(out.get("pending").is_none(), "{out}");
+    assert!(s.records().is_empty());
+    assert_eq!(s.head(), head);
+    let events = s.receipts();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["outcome"], "not_applied");
+    assert_eq!(events[0]["recovered"], false);
+}
+
+#[test]
+fn pair_first_try_not_applied_names_the_op_only_while_its_record_is_left() {
+    // (fault, events before recovery)
+    for (fault, logged) in [("receipt_append", 0), ("record_retire", 1)] {
+        let s = fixture(&format!("pair-first-try-undone-{fault}"));
+        let (_, out) = undone_before_commit(&s, fault);
+        let op = s.record()["op"].as_str().unwrap().to_string();
+        assert_eq!(out["pending"], op, "{fault}: {out}");
+        assert_eq!(s.receipts().len(), logged, "{fault}");
+        let out = s.recover(json!({}), &[]);
+        assert_eq!(out["unresolved"], 0, "{fault}: {out}");
+        assert!(s.records().is_empty(), "{fault}");
+        let events = s.receipts();
+        assert_eq!(events.len(), 1, "{fault}: {events:?}");
+        assert_eq!(events[0]["outcome"], "not_applied", "{fault}");
+    }
 }
 
 fn two_pending_records(name: &str) -> (Store, String, Value) {
