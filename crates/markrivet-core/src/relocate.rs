@@ -1117,7 +1117,7 @@ fn archive_absent_in(
         return Err(e);
     }
     for path in paths {
-        let doc = crate::Document::parse(&project.read(&path)?)?;
+        let doc = crate::archive::read_archive(project, &path)?;
         if crate::citations::carries_any(&doc, ids) {
             return Err(Diagnostic::new(
                 ErrorCode::InvalidRequest,

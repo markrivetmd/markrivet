@@ -162,6 +162,11 @@ archive precondition and `item-log`'s restore eligibility. Neither do `status`,
 as a match crossing paragraphs or content with a lone CR. A §3.4 carrier
 refusal keeps its `blocker` instead.
 
+When `move`'s planning, `archive-copy` or the delete archive precondition finds
+an archive file in the working tree that is not UTF-8 or does not parse, `path`
+names that file all the same. `move`'s recheck under the index fence and
+`commit-pending` name it in their text instead.
+
 Error codes: `invalid_request`, `path_rejected`, `not_found`,
 `unsupported_syntax`, `invalid_content`, `missing_selector`,
 `ambiguous_selector`, `match_not_found`, `ambiguous_match`, `duplicate_id`,
@@ -1155,6 +1160,10 @@ described with the fence lifecycle in
 birth time the move also refuses `fence_unsupported`, before any staging
 entry exists.
 
+When the recheck under the index fence meets an archive file that is not UTF-8
+or does not parse, the `commit_refused` `message` names it and `path` stays the
+source. In recovery the record's `detail` names it.
+
 A successful move creates one commit changing exactly the two paths, with one
 `Rivet-Op` and one `Rivet-Move` trailer. The destination is made durable before
 the source loses the unit. Pending recovery, compensation and explicit fence
@@ -1257,6 +1266,8 @@ unit. A combined `policy_guard` still refuses any archive change or HEAD
 movement and requires a new snapshot and policy decision. Recovery repeats
 the check before attempting a new commit; a change that fails that check
 requires repair and leaves the source candidate and archived history intact.
+For an archive file in the working tree that is not UTF-8 or does not parse,
+`commit-pending`'s `detail` names it.
 
 ### `section_archives`
 

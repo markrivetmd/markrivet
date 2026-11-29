@@ -1725,16 +1725,64 @@ fn pair_abandonment_rechecks_after_reacquiring_and_syncing_its_fence() {
     }
 }
 
+/// [`fixture`] with an `archive/*.md` binding and an empty `archive/`.
+fn archiving(name: &str) -> Store {
+    let s = fixture(name);
+    let config_path = s.root.join(".rivet/project.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["collections"]["actions"]["archive"] = json!(["archive/*.md"]);
+    std::fs::write(config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+    std::fs::create_dir_all(s.root.join("archive")).unwrap();
+    s
+}
+
+#[test]
+fn pair_unparseable_archive_is_named_at_the_fenced_recheck_and_in_recovery() {
+    const NAMED: &str = r#""archive/blocked.md": lone CR line endings are unsupported"#;
+    for recovery in [false, true] {
+        let s = archiving(&format!("pair-archive-blocked-{recovery}"));
+        if recovery {
+            s.kill_at("move_destination_replaced", "__test-pair", &json!({}), &[]);
+        }
+        std::fs::write(s.root.join("archive/blocked.md"), "# Blocked\r").unwrap();
+        let before = (
+            read(&s.root, A),
+            read(&s.root, B),
+            s.head(),
+            std::fs::read(s.root.join(".git/index")).unwrap(),
+        );
+        if recovery {
+            let out = s.recover(json!({}), &[]);
+            assert_eq!(out["records"][0]["reason"], "archived_id", "{out}");
+            assert_eq!(out["records"][0]["detail"], NAMED, "{out}");
+            fence(&s);
+        } else {
+            let (code, out) = s.run("__test-pair", json!({}), &[]);
+            assert_eq!(code, 2, "{out}");
+            assert_eq!(out["error"]["code"], "commit_refused", "{out}");
+            assert_eq!(out["error"]["path"], A, "{out}");
+            let message = out["error"]["message"].as_str().unwrap();
+            assert!(message.contains(&format!("archived_id: {NAMED}")), "{out}");
+            assert!(s.records().is_empty());
+            assert!(!s.root.join(".git/index.lock").exists());
+        }
+        assert_eq!(
+            (
+                read(&s.root, A),
+                read(&s.root, B),
+                s.head(),
+                std::fs::read(s.root.join(".git/index")).unwrap()
+            ),
+            before
+        );
+        assert!(s.receipts().is_empty());
+    }
+}
+
 #[test]
 fn pair_conflicting_legacy_archive_ids_refuse_publication_and_roll_forward() {
     for recovery in [false, true] {
-        let s = fixture(&format!("pair-archive-conflict-{recovery}"));
-        let config_path = s.root.join(".rivet/project.json");
-        let mut config: Value =
-            serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
-        config["collections"]["actions"]["archive"] = json!(["archive/*.md"]);
-        std::fs::write(config_path, serde_json::to_vec(&config).unwrap()).unwrap();
-        std::fs::create_dir_all(s.root.join("archive")).unwrap();
+        let s = archiving(&format!("pair-archive-conflict-{recovery}"));
         if recovery {
             s.kill_at("move_destination_replaced", "__test-pair", &json!({}), &[]);
         }

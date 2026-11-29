@@ -5782,6 +5782,43 @@ fn archive_precondition_refuses_staged_or_lost_archive_in_initial_delete_and_rec
 }
 
 #[test]
+fn archive_precondition_recovery_names_an_unparseable_archive() {
+    let s = section_archive::matrix_store("archive-delete-blocked", false);
+    let ids = section_archive::matrix_ids(&s, false);
+    let (_, copy) = s.run("archive-copy", archive_request(&s, &ids[1]), &[]);
+    assert_eq!(copy["commit"]["status"], "committed", "{copy}");
+    let mut request = receipted_request(&s, &ids[1]);
+    request["archive"] = json!({"path":"archive/month/closed.md","copy_op":copy["commit"]["copy_op"],"commit":copy["commit"]["sha"]});
+    s.kill_at("after_rename", "delete", &request, &[]);
+    let candidate = read(&s.root, WIDGETS);
+    let blocked = format!("{}\r", read(&s.root, "archive/month/closed.md"));
+    std::fs::write(s.root.join("archive/month/closed.md"), &blocked).unwrap();
+    s.git(&["add", "archive/month/closed.md"]);
+    s.git(&[
+        "commit",
+        "-qm",
+        "outside archive edit",
+        "--",
+        "archive/month/closed.md",
+    ]);
+    let head = s.head();
+    let index = s.git(&["ls-files", "-s"]);
+    let out = s.recover(json!({}), &[]);
+    let result = one_result(&out);
+    assert_eq!(result["result"], "repair_required", "{out}");
+    assert_eq!(result["reason"], "delete_receipt_rebind", "{out}");
+    assert_eq!(
+        result["detail"], r#""archive/month/closed.md": lone CR line endings are unsupported"#,
+        "{out}"
+    );
+    assert_eq!(read(&s.root, WIDGETS), candidate);
+    assert_eq!(read(&s.root, "archive/month/closed.md"), blocked);
+    assert_eq!(s.head(), head);
+    assert_eq!(s.git(&["ls-files", "-s"]), index);
+    assert_eq!(s.records().len(), 1);
+}
+
+#[test]
 fn archive_precondition_rejects_each_forged_provenance_field_and_nonancestral_copy() {
     for section in [false, true] {
         use base64::Engine;

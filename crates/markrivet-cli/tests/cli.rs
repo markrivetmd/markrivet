@@ -5267,24 +5267,28 @@ fn move_and_archive_copy_say_which_endpoint_is_blocked() {
 }
 
 #[test]
-fn a_block_in_a_scanned_archive_is_not_located() {
+fn a_block_in_a_scanned_archive_names_the_file_without_a_position() {
     use move_fixture::{A, B, ID};
-    for cmd in ["move", "archive-copy"] {
-        let s = archiving("tight");
-        let request = if cmd == "move" {
-            s.request()
-        } else {
-            serde_json::json!({"source": A, "id": ID, "guard": item_guard(&s.root, A, ID),
-                "path": ARCHIVE, "select": {"kind": "heading_path", "path": ["Closed"]},
-                "destination_guard": format!("rivet:v1:section:{}", "0".repeat(32))})
-        };
-        s.put(OTHER, "# Other\r");
-        let before = (s.read(A), s.read(B), s.read(ARCHIVE));
-        let (code, out) = s.run(cmd, request, &[]);
-        assert_eq!(code, 2, "{cmd}: {out}");
-        assert_eq!(out["error"]["code"], "unsupported_syntax", "{cmd}: {out}");
-        assert_unlocated(&out["error"]);
-        assert_eq!((s.read(A), s.read(B), s.read(ARCHIVE)), before);
+    for blocker in [&b"# Other\r"[..], b"# Other\n\xff\n"] {
+        for cmd in ["move", "archive-copy"] {
+            let s = archiving("tight");
+            let request = if cmd == "move" {
+                s.request()
+            } else {
+                serde_json::json!({"source": A, "id": ID, "guard": item_guard(&s.root, A, ID),
+                    "path": ARCHIVE, "select": {"kind": "heading_path", "path": ["Closed"]},
+                    "destination_guard": format!("rivet:v1:section:{}", "0".repeat(32))})
+            };
+            std::fs::write(s.root.join(OTHER), blocker).unwrap();
+            let before = (s.read(A), s.read(B), s.read(ARCHIVE));
+            let (code, out) = s.run(cmd, request, &[]);
+            assert_eq!(code, 2, "{cmd}: {out}");
+            assert_eq!(out["error"]["code"], "unsupported_syntax", "{cmd}: {out}");
+            assert_eq!(out["error"]["path"], OTHER, "{cmd}: {out}");
+            assert_unlocated(&out["error"]);
+            assert_eq!((s.read(A), s.read(B), s.read(ARCHIVE)), before);
+            assert_eq!(std::fs::read(s.root.join(OTHER)).unwrap(), blocker);
+        }
     }
 }
 

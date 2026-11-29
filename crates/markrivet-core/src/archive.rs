@@ -615,6 +615,15 @@ fn binding(
     }
 }
 
+/// Read and parse an archive file the operation consults and does not target:
+/// a refusal names the file and carries no position in it.
+pub(crate) fn read_archive(project: &Project, path: &str) -> Result<Document, Diagnostic> {
+    project
+        .read(path)
+        .and_then(|text| Document::parse(&text))
+        .map_err(|e| e.with_path(path))
+}
+
 fn clean(project: &Project, path: &str) -> Result<(), Diagnostic> {
     let repo = Repo::inspect(project);
     let pf = git::preflight(&repo, path, &FileState::read(project, path), false);
@@ -792,7 +801,7 @@ pub(crate) fn check_guard(
         &Unit::from_source(doc, target, id)?,
     )?;
     clean(project, &guard.path)?;
-    let current = Document::parse(&project.read(&guard.path)?)?;
+    let current = read_archive(project, &guard.path)?;
     unit_matches(
         &current,
         &receipt.copy,
@@ -863,7 +872,7 @@ fn existing(
         let doc = if path == intent.path {
             parse_target(&path, &project.read_target(&path)?)?
         } else {
-            Document::parse(&project.read(&path)?)?
+            read_archive(project, &path)?
         };
         if crate::citations::carries_any(&doc, &intent.ids) {
             if path != intent.path || found {

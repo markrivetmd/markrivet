@@ -1153,10 +1153,11 @@ def test_orientation_subset() -> None:
     # there are update-item's request fields, `status` is a frontmatter key,
     # and `doctor`, `find`, `move` and `create` appear in scope and refusal
     # lists. The protocol's list of which refusals are located names `move`,
-    # `archive-copy`, `find` and `status` the same way. None sends an agent to
-    # a command the cut leaves out.
-    reviewed = {"engine": "d7198198295fa717", "minimal": "73a9704d37fb9458",
-                "minimal-find": "30a83fe0637b1db8"}
+    # `archive-copy`, `find` and `status` the same way, as does its note on
+    # which refusals name an unparseable archive file, with `commit-pending`.
+    # None sends an agent to a command the cut leaves out.
+    reviewed = {"engine": "bbaab7833990a681", "minimal": "4dcd30fc45cf4d3d",
+                "minimal-find": "b67f54890d4d8e7f"}
     saved = pilot.FULL_GUIDE
     try:
         pilot.FULL_GUIDE = ("## A\nUse `append` or `commit-pending` next.\n"

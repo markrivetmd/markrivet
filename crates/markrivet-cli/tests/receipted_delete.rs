@@ -1823,6 +1823,28 @@ fn list_delete_requires_clean_receipted_commit_but_previews_without_git() {
 }
 
 #[test]
+fn a_delete_precondition_over_an_unparseable_archive_names_it_not_the_source() {
+    let s = Fixture::new("archive-precondition-blocked", false);
+    let (code, copy) = s.run("archive-copy", s.copy(1));
+    assert_eq!(code, 0, "{copy}");
+    let blocked = format!("{}\r", read(&s.root, ARCHIVE));
+    std::fs::write(s.root.join(ARCHIVE), blocked).unwrap();
+    s.git(&["add", ARCHIVE]);
+    s.git(&["commit", "-qm", "outside archive edit"]);
+    let mut request = s.delete(1);
+    request["archive"] =
+        json!({"path":ARCHIVE,"commit":copy["commit"]["sha"],"copy_op":copy["commit"]["op"]});
+    let before = s.state();
+    let (code, out) = s.run("delete", request);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "unsupported_syntax", "{out}");
+    assert_eq!(out["error"]["path"], ARCHIVE, "{out}");
+    assert!(out["error"].get("column").is_none(), "{out}");
+    assert!(out["error"].get("supported_form").is_none(), "{out}");
+    assert_eq!(s.state(), before);
+}
+
+#[test]
 fn list_delete_archive_policy_collection_and_explicit_opt_in() {
     for collection in [false, true] {
         let s = Fixture::sole("list-archive-policy", false);
