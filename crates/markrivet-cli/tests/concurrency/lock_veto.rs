@@ -748,6 +748,58 @@ fn commit_clear_unowned_lock_keeps_a_lock_over_an_unresolved_repository_name() {
     writer.finish();
 }
 
+/// A process that `argv[0]` makes a git, working outside the repository, with
+/// these arguments and variables and nothing else that names one. It is a
+/// shell waiting on its stdin, which ignores the arguments.
+fn named_git(s: &Store, args: &[&str], env: &[(&str, &Path)]) -> Running {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new("sh");
+    command
+        .arg0("git")
+        .args(["-c", "read line", "sh"])
+        .args(args)
+        .current_dir(&s.home)
+        .env_clear()
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped());
+    Running(command.spawn().unwrap())
+}
+
+#[test]
+fn commit_clear_unowned_lock_reads_every_way_a_git_names_the_repository() {
+    let s = Store::new("veto-selector-forms", "refuse");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let root = s.root.display().to_string();
+    let joined = |option: &str| format!("{option}={root}");
+    let (git_dir, work_tree) = (joined("--git-dir"), joined("--work-tree"));
+    let arguments: [&[&str]; 5] = [
+        &["-C", &root],
+        &["--git-dir", &root],
+        &[&git_dir],
+        &["--work-tree", &root],
+        &[&work_tree],
+    ];
+    let variables = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"];
+    let mut forms: Vec<(String, &[&str], Option<&str>)> = arguments
+        .iter()
+        .map(|args| (args.join(" "), *args, None))
+        .collect();
+    forms.extend(variables.map(|name| (name.to_string(), &[][..], Some(name))));
+    // One at a time: a scan reports the first git it finds.
+    for (form, args, variable) in forms {
+        let env: Vec<(&str, &Path)> = variable
+            .map(|name| (name, s.root.as_path()))
+            .into_iter()
+            .collect();
+        let git = named_git(&s, args, &env);
+        let pid = git.0.id();
+        refused(&s, &request, &[], "live_git_process", &form);
+        let spec = format!("lock_proc_resolve.{pid}=EINVAL");
+        unknown(&s, &request, spec, &format!("process {pid} path: "));
+    }
+    cleared(&s, &request, "all gone");
+}
+
 #[test]
 fn commit_clear_unowned_lock_reports_an_unreadable_final_stat() {
     let s = Store::new("veto-final-stat", "refuse");
