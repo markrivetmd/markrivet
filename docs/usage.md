@@ -3120,10 +3120,13 @@ listed and refused. The veto does not see what such a process holds open.
 
 The scan reads `/proc/<pid>` only. What it finds missing or cannot read counts
 only if the process is not exiting when it is asked again, so an exiting one is
-looked at until it has gone. **A process whose main thread has exited while
-other threads run therefore keeps every lock, whoever owns it and whatever it
-holds, for as long as it lives:** `/proc/<pid>` no longer shows what those
-threads have open. The refusal is `process_unknown` and names it.
+looked at again until it has gone, for up to 2 seconds from when it was first
+seen exiting. One still exiting after that keeps the lock as `process_unknown`.
+**A process whose main thread has exited while other threads run therefore
+keeps every lock, whoever owns it and whatever it holds, for as long as it
+lives:** `/proc/<pid>` no longer shows what those threads have open. Each clear
+waits out the 2 seconds before it is refused; the refusal is `process_unknown`
+and names the process.
 
 Without `op`, `clear_lock` requires `identity` and `size` from the same
 `status.git.locks` entry, and **`quiescent: true`**, the operator's explicit

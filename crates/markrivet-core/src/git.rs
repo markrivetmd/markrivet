@@ -2848,9 +2848,15 @@ fn mtime(st: &libc::stat) -> SystemTime {
     UNIX_EPOCH + Duration::new(st.st_mtime as u64, st.st_mtime_nsec as u32)
 }
 
-/// How often one process is looked at before the scan gives up on it, a
-/// millisecond apart.
-const LOOKS: usize = 100;
+/// How long a process is looked at again, from the first look that finds it
+/// exiting, before the scan gives up on it. A process exiting under disk load
+/// stays flagged for some tenths of a second.
+const EXIT_LIMIT: Duration = Duration::from_secs(2);
+
+/// The wait before the second look; each later wait doubles, up to
+/// [`LOOK_GAP_MAX`].
+const LOOK_GAP: Duration = Duration::from_millis(1);
+const LOOK_GAP_MAX: Duration = Duration::from_millis(50);
 
 /// The flag in field 9 of `/proc/<pid>/stat` the kernel sets as a thread
 /// starts to exit, before it releases its memory and descriptors.
@@ -2869,8 +2875,8 @@ const PF_EXITING: u64 = 0x4;
 /// descriptor the kernel will not follow (`EACCES`) in a process whose `exe`
 /// it refuses the same way; and a refused `exe`, which leaves `argv[0]` to
 /// say whether the process is a git. Every other inspection error vetoes
-/// removal, and so does a process still [exiting](After::Again) after
-/// [`LOOKS`] looks.
+/// removal, and so does a process still [exiting](After::Again)
+/// [`EXIT_LIMIT`] after it was first seen exiting.
 ///
 /// Only `/proc/<pid>` is inspected, never another thread's directory.
 fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
@@ -2924,11 +2930,9 @@ fn inspect_process(
     root: &std::path::Path,
     key: (u64, u64),
 ) -> std::io::Result<Option<(LockClearReason, String)>> {
-    let mut ended = false;
-    for attempt in 0..LOOKS {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    let mut exiting: Option<Instant> = None;
+    let mut gap = LOOK_GAP;
+    loop {
         scan_pause("lock_proc_look", pid)?;
         let looked = match look(dir, pid, root, key) {
             Ok(Look::Found(reason, why)) => return Ok(Some((reason, why))),
@@ -2941,14 +2945,20 @@ fn inspect_process(
         match after_look(stat).map_err(|e| unread(e, pid, "stat"))? {
             After::Counts => return looked,
             After::Gone => return Ok(None),
-            After::Again { ended: now } => ended = now,
+            After::Again { ended } => {
+                let waited = exiting.get_or_insert_with(Instant::now).elapsed();
+                let Some(left) = EXIT_LIMIT.checked_sub(waited).filter(|l| !l.is_zero()) else {
+                    return Err(std::io::Error::other(if ended {
+                        format!("process {pid}: its main thread has exited while other threads run")
+                    } else {
+                        format!("process {pid} is still exiting")
+                    }));
+                };
+                std::thread::sleep(gap.min(left));
+                gap = (gap * 2).min(LOOK_GAP_MAX);
+            }
         }
     }
-    Err(std::io::Error::other(if ended {
-        format!("process {pid}: its main thread has exited while other threads run")
-    } else {
-        format!("process {pid} is still exiting")
-    }))
 }
 
 /// One look at `/proc/<pid>`: its descriptors, then whether it is a git

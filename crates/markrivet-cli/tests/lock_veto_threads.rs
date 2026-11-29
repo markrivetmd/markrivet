@@ -17,10 +17,12 @@ const LOCK: &str = ".git/index.lock";
 const DOCS: &str = "tracking/TRACKING_DOCS.md";
 
 /// `holding`: a worker holds the lock and the main thread exits at once.
-/// `on-signal`: the same, once `go` exists. `handoff`: each worker starts a
-/// successor and returns, so no thread found in one walk is sure to be there
-/// in the next. The main thread exits alone, by the system call. Each ends by
-/// itself after a minute, should the test be killed and leave it.
+/// `on-signal`: the same, once `go` exists. `lingering`: as `holding`, and
+/// the worker ends the whole process 0.6 s after `go` exists. `handoff`: each
+/// worker starts a successor and returns, so no thread found in one walk is
+/// sure to be there in the next. The main thread exits alone, by the system
+/// call. Each ends by itself after a minute, should the test be killed and
+/// leave it.
 const HOLDER: &str = r#"
 import ctypes, os, sys, threading, time
 lock, mode, sys_exit, go = sys.argv[1:]
@@ -33,7 +35,14 @@ def hand_over():
         os._exit(0)
     time.sleep(0.001)
     threading.Thread(target=hand_over).start()
-threading.Thread(target=hand_over if mode == "handoff" else stay).start()
+def linger():
+    while not os.path.exists(go):
+        if time.monotonic() > until:
+            os._exit(0)
+        time.sleep(0.005)
+    time.sleep(0.6)
+    os._exit(0)
+threading.Thread(target={"handoff": hand_over, "lingering": linger}.get(mode, stay)).start()
 print("ready", flush=True)
 while mode == "on-signal" and not os.path.exists(go):
     if time.monotonic() > until:
@@ -217,8 +226,37 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
     let request = s.locked();
     let holder = Holder::start(&s, "holding");
     holder.main_thread_exited();
+    let started = Instant::now();
     s.kept(&request, &holder, case);
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(2),
+        "{case}: refused after {waited:?}"
+    );
     clears(&s, holder, &request, case);
+
+    // Exiting for longer than a hundred looks a millisecond apart, the
+    // earlier bound, and less than the time limit: the clear waits it out.
+    let case = "process ends while it is looked at again";
+    let request = s.locked();
+    let holder = Holder::start(&s, "lingering");
+    holder.main_thread_exited();
+    let point: &'static str =
+        Box::leak(format!("lock_proc_look.{}", holder.0.id()).into_boxed_str());
+    let pause = Pause::new(Path::new(&s.root), point);
+    let clear = pause.wait_for(s.spawn("commit-pending", &request, &[pause.env()]));
+    std::fs::write(s.home.join("go"), "").unwrap();
+    let started = Instant::now();
+    pause.release();
+    let (code, out) = finish(clear);
+    let waited = started.elapsed();
+    assert_eq!(code, 0, "{case}: {out}");
+    assert!(!s.root.join(LOCK).exists(), "{case}");
+    assert!(
+        waited >= Duration::from_millis(500),
+        "{case}: cleared after {waited:?}"
+    );
+    drop(holder);
 
     let case = "main thread exits during the look";
     let request = s.locked();
