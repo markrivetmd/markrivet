@@ -54,11 +54,9 @@ fn transaction_loader_refuses_blockers_without_a_planner() {
         path: PATH,
         kind: Kind::Edit,
     };
-    let expected = Document::parse(source)
-        .unwrap()
-        .write_blocker
-        .unwrap()
-        .with_path(PATH);
+    let mut expected = Document::parse(source).unwrap().write_blocker.unwrap();
+    expected.apply_site(PATH);
+    assert_eq!((expected.line, expected.column), (Some(4), Some(1)));
     assert_eq!(tx.load().err().expect("loader must refuse"), expected);
     assert_eq!(std::fs::read_to_string(root.join(PATH)).unwrap(), source);
 }
