@@ -107,6 +107,38 @@ impl Drop for Reader {
     }
 }
 
+/// A live `update-ref --stdin` past `prepare`: it holds a ref lock and no
+/// descriptor on the lock under test.
+struct Writer(Child);
+
+impl Writer {
+    fn prepare(mut command: Command, branch: &str, head: &str) -> Writer {
+        let mut writer = Writer(command.spawn().unwrap());
+        let stdin = writer.0.stdin.as_mut().unwrap();
+        writeln!(stdin, "start\nupdate refs/heads/{branch} {head}\nprepare").unwrap();
+        stdin.flush().unwrap();
+        let mut out = BufReader::new(writer.0.stdout.as_mut().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        out.read_line(&mut line).unwrap();
+        assert!(line.contains("prepare"), "{branch}: {line}");
+        writer
+    }
+
+    /// Closing stdin aborts the transaction, so git removes its own lock.
+    fn finish(mut self) {
+        drop(self.0.stdin.take());
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Shell that waits for `$HOME_DIR/<file>`, giving up after a while so a
 /// failed test leaves nothing running.
 fn until(file: &str) -> String {
@@ -273,18 +305,10 @@ fn commit_clear_unowned_lock_vetoes_a_reader_holding_the_lock_or_beside_a_writer
 
     let _reader = Reader::batch(&s);
     let head = s.head();
-    let mut writer = plain_git(&s, &["update-ref", "--stdin"]).spawn().unwrap();
-    let mut stdin = writer.stdin.take().unwrap();
-    writeln!(stdin, "start\nupdate refs/heads/other {head}\nprepare").unwrap();
-    stdin.flush().unwrap();
-    let mut out = BufReader::new(writer.stdout.as_mut().unwrap());
-    let mut line = String::new();
-    out.read_line(&mut line).unwrap();
-    out.read_line(&mut line).unwrap();
-    assert!(line.contains("prepare"), "{line}");
+    let command = plain_git(&s, &["update-ref", "--stdin"]);
+    let writer = Writer::prepare(command, "other", &head);
     refused(&s, &request, &[], "live_git_process", "beside a writer");
-    drop(stdin);
-    writer.wait().unwrap();
+    writer.finish();
 }
 
 #[test]
@@ -423,25 +447,15 @@ fn commit_clear_unowned_lock_vetoes_a_writer_whose_binary_was_replaced() {
     let head = s.head();
     for how in ["removed", "upgraded"] {
         let binary = copied_git(&s, how);
-        let mut writer = plain(&s, &binary, &["update-ref", "--stdin"])
-            .spawn()
-            .unwrap();
-        let pid = writer.id();
-        let mut stdin = writer.stdin.take().unwrap();
-        writeln!(stdin, "start\nupdate refs/heads/{how} {head}\nprepare").unwrap();
-        stdin.flush().unwrap();
-        let mut out = BufReader::new(writer.stdout.as_mut().unwrap());
-        let mut line = String::new();
-        out.read_line(&mut line).unwrap();
-        out.read_line(&mut line).unwrap();
-        assert!(line.contains("prepare"), "{how}: {line}");
+        let command = plain(&s, &binary, &["update-ref", "--stdin"]);
+        let mut writer = Writer::prepare(command, how, &head);
+        let pid = writer.0.id();
         take_away(&binary, how, pid);
         let out = refused(&s, &request, &[], "live_git_process", how);
         let message = out["error"]["message"].as_str().unwrap();
         assert!(message.contains(&format!("git process {pid} ")), "{out}");
-        assert!(writer.try_wait().unwrap().is_none(), "{how}");
-        drop(stdin);
-        writer.wait().unwrap();
+        assert!(writer.0.try_wait().unwrap().is_none(), "{how}");
+        writer.finish();
     }
     cleared(&s, &request, "writers gone");
 }
