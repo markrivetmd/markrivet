@@ -3022,16 +3022,20 @@ and left for you to remove.
 
 The veto, which every lock removal applies, keeps a lock when a process holds
 the file open, when a `git` or `git-*` process works in the repository, or when
-`/proc` cannot be inspected. One git is passed over because it only serves
-objects: `git cat-file` with `--batch`, `--batch-check` or `--batch-command`
-that has never had a child process. Besides those it may carry only
+`/proc` cannot be inspected. A git whose binary was removed or replaced while
+it runs, as by an upgrade, still counts, although `/proc/<pid>/exe` then ends
+in ` (deleted)`. One git is passed over because it only serves objects:
+`git cat-file` with `--batch`, `--batch-check` or `--batch-command` that has
+never had a child process. Besides those it may carry only
 `--buffer`, `--follow-symlinks`, `--batch-all-objects`, `--unordered`, `-z` and
 `-Z`, and before `cat-file` only `--no-pager`, `--no-optional-locks`,
 `--no-replace-objects`, `--literal-pathspecs`, `-C`, `--git-dir` and
 `--work-tree`. It still keeps the lock if it runs under an alias, `-c`,
 `--filters`, `--textconv` or any other option, has a `GIT_CONFIG*` environment
 variable, ignores `SIGCHLD`, has or has had a child (an fsmonitor hook, a
-pager or a lazy fetch, say), holds the lock open, or cannot be read.
+pager or a lazy fetch, say), holds the lock open, runs a binary since removed
+or replaced, or cannot be read. After upgrading git, restart whatever holds
+such a reader open.
 
 The veto does not see a process whose open descriptors cannot be listed in
 these cases: it has exited; the kernel denies the list with `EACCES`, as for

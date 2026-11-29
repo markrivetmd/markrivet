@@ -2904,11 +2904,7 @@ fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String
             let Ok(exe) = std::fs::read_link(dir.join("exe")) else {
                 continue;
             };
-            let is_git = exe
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n == "git" || n.starts_with("git-"));
-            if is_git && targets(&dir, &root) && !batch_reader(&dir, &exe) {
+            if runs_git(&exe) && targets(&dir, &root) && !batch_reader(&dir, &exe) {
                 return Ok(Some((
                     LockClearReason::LiveGitProcess,
                     format!("git process {pid} is running in this repository"),
@@ -2922,6 +2918,17 @@ fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String
             LockClearReason::ProcessUnknown,
             format!("cannot inspect /proc for lock use: {error}"),
         ))
+    })
+}
+
+/// Whether a `/proc/<pid>/exe` link names `git` or a `git-*` program. The
+/// kernel appends ` (deleted)` to the link once the binary is removed or
+/// replaced, as an upgrade does under a running git.
+fn runs_git(exe: &std::path::Path) -> bool {
+    exe.file_name().is_some_and(|name| {
+        let name = name.as_bytes();
+        let name = name.strip_suffix(b" (deleted)").unwrap_or(name);
+        name == b"git" || name.starts_with(b"git-")
     })
 }
 
@@ -2975,7 +2982,8 @@ fn noaccess_mount(table: &str, device: &str) -> bool {
 /// A git process that only serves objects, so cannot hold one of the guarded
 /// locks: `git cat-file` in a batch mode with nothing unlisted on its command
 /// line, no `GIT_CONFIG*` variable, and no child process now or before. A
-/// fact that cannot be read means it is not one.
+/// fact that cannot be read means it is not one. Nor is a removed or replaced
+/// binary: `exe` is the link as read, suffix and all.
 fn batch_reader(dir: &std::path::Path, exe: &std::path::Path) -> bool {
     let read = |file: &str, point: &str| {
         crate::fs::fault(point).and_then(|()| std::fs::read(dir.join(file)))

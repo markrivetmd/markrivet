@@ -3,6 +3,7 @@
 //! whose state cannot be read and every failed inspection keeps the lock.
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 const LOCK: &str = ".git/index.lock";
@@ -12,7 +13,12 @@ const INDEXED: &str = ":tracking/TRACKING_WIDGETS.md";
 /// A `git` in the store, without the `-c` and `GIT_CONFIG_NOSYSTEM` of the
 /// fixtures' own git calls, which both keep the veto.
 fn plain_git(s: &Store, args: &[&str]) -> Command {
-    let mut cmd = Command::new("git");
+    plain(s, Path::new("git"), args)
+}
+
+/// [`plain_git`], running `program`.
+fn plain(s: &Store, program: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(&s.root)
         .env_clear()
@@ -375,4 +381,85 @@ fn commit_clear_unowned_lock_reports_a_failed_inspection_as_process_unknown() {
         );
     }
     cleared(&s, &request, "inspectable");
+}
+
+/// A private copy of the real git binary in `<home>/<dir>`, free to replace.
+/// `cp` writes it, so no fork of this process inherits a descriptor open for
+/// writing that would make running it `ETXTBSY`.
+fn copied_git(s: &Store, dir: &str) -> PathBuf {
+    let exec_path = s.git(&["--exec-path"]);
+    let bin = s.home.join(dir);
+    std::fs::create_dir(&bin).unwrap();
+    let copy = bin.join("git");
+    let status = Command::new("cp")
+        .arg(Path::new(exec_path.trim()).join("git"))
+        .arg(&copy)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    copy
+}
+
+/// Take the binary from under whatever runs it: `removed` unlinks it, and
+/// `upgraded` does as a package manager does, keeping the old file under a
+/// backup link and renaming a new one over the name.
+fn take_away(binary: &Path, how: &str, pid: u32) {
+    if how == "removed" {
+        std::fs::remove_file(binary).unwrap();
+    } else {
+        let new = binary.with_extension("new");
+        std::fs::hard_link(binary, binary.with_extension("old")).unwrap();
+        std::fs::write(&new, "the next release\n").unwrap();
+        std::fs::rename(&new, binary).unwrap();
+    }
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+    assert_eq!(exe.file_name().unwrap(), "git (deleted)", "{how}");
+}
+
+#[test]
+fn commit_clear_unowned_lock_vetoes_a_writer_whose_binary_was_replaced() {
+    let s = Store::new("veto-replaced-writer", "refuse");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let head = s.head();
+    for how in ["removed", "upgraded"] {
+        let binary = copied_git(&s, how);
+        let mut writer = plain(&s, &binary, &["update-ref", "--stdin"])
+            .spawn()
+            .unwrap();
+        let pid = writer.id();
+        let mut stdin = writer.stdin.take().unwrap();
+        writeln!(stdin, "start\nupdate refs/heads/{how} {head}\nprepare").unwrap();
+        stdin.flush().unwrap();
+        let mut out = BufReader::new(writer.stdout.as_mut().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        out.read_line(&mut line).unwrap();
+        assert!(line.contains("prepare"), "{how}: {line}");
+        take_away(&binary, how, pid);
+        let out = refused(&s, &request, &[], "live_git_process", how);
+        let message = out["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("git process {pid} ")), "{out}");
+        assert!(writer.try_wait().unwrap().is_none(), "{how}");
+        drop(stdin);
+        writer.wait().unwrap();
+    }
+    cleared(&s, &request, "writers gone");
+}
+
+#[test]
+fn commit_clear_unowned_lock_vetoes_a_reader_whose_binary_was_replaced() {
+    let s = Store::new("veto-replaced-reader", "refuse");
+    for how in ["removed", "upgraded"] {
+        let binary = copied_git(&s, how);
+        let command = plain(&s, &binary, &["cat-file", "--batch"]);
+        let mut reader = Reader::start(command, "--batch");
+        // The copy is passed over while its binary is in place.
+        cleared(&s, &unowned_lock_request(&s, LOCK, 31), how);
+        let request = unowned_lock_request(&s, LOCK, 31);
+        take_away(&binary, how, reader.child.id());
+        refused(&s, &request, &[], "live_git_process", how);
+        reader.answers("HEAD");
+        drop(reader);
+        cleared(&s, &request, how);
+    }
 }
