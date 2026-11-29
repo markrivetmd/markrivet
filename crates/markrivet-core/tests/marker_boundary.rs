@@ -1,4 +1,11 @@
 // Verify the dependency's actual boundary before adopting its runtime adapter.
+use markrivet_core::fs::Project;
+use markrivet_core::{Document, Request, execute};
+use serde_json::{Value, json};
+
+#[path = "../../test-support/mod.rs"]
+mod test_support;
+
 #[test]
 fn child_markers_never_become_container_ids() {
     for source in [
@@ -21,4 +28,237 @@ fn unknown_keys_and_invalid_child_evidence_survive_scanning() {
     assert_eq!(markers[0].raw, raw);
     assert!(markers[0].has_subhash);
     assert!(!markers[0].is_block_stay());
+}
+
+/// The refusal `map` gives for `source`, read from a file of its own.
+fn refusal(name: &str, source: &str) -> Value {
+    let dir = test_support::scratch(&format!("split-{name}"));
+    std::fs::create_dir_all(dir.join(".rivet")).unwrap();
+    std::fs::write(dir.join("a.md"), source).unwrap();
+    let project = Project::discover(&dir).unwrap();
+    let request: Request = serde_json::from_value(json!({"op": "map", "path": "a.md"})).unwrap();
+    let response = execute(Some(&project), request);
+    assert_eq!(response.exit, 2, "{name}: {}", response.body);
+    response.body["error"].clone()
+}
+
+/// `source` is `before`, the broken comment `split` and `after`; with `joined`
+/// in its place the marker is on one line. `line` and `column` are where the
+/// broken comment opens.
+struct Split {
+    name: &'static str,
+    before: &'static str,
+    split: &'static str,
+    joined: &'static str,
+    after: &'static str,
+    line: usize,
+    column: usize,
+}
+
+impl Split {
+    #[allow(clippy::too_many_arguments)]
+    const fn new(
+        name: &'static str,
+        before: &'static str,
+        split: &'static str,
+        joined: &'static str,
+        after: &'static str,
+        line: usize,
+        column: usize,
+    ) -> Split {
+        Split {
+            name,
+            before,
+            split,
+            joined,
+            after,
+            line,
+            column,
+        }
+    }
+}
+
+const BLOCK: &str = "<!-- stay:Split001 -->";
+const CLOSER: &str = "<!-- stay:Split001\n-->";
+const CHILD: &str = "<!-- stay:Split001 subhash=sha256:abcd -->";
+const CHILD_CLOSER: &str = "<!-- stay:Split001 subhash=sha256:abcd\n-->";
+
+/// §4 allows no line break between a marker's tokens, so markstay reads each of
+/// these as an ordinary comment and reports the edit that made it as a dropped
+/// stay. Rivet refuses the file and says where.
+#[test]
+fn a_stay_marker_split_by_a_line_break_is_refused() {
+    let cases = [
+        Split::new("closer", "Para.\n", CLOSER, BLOCK, "\n", 2, 1),
+        Split::new(
+            "attributes",
+            "Para.\n",
+            "<!-- stay:Split001\nhash=sha256:abcd -->",
+            "<!-- stay:Split001 hash=sha256:abcd -->",
+            "\n",
+            2,
+            1,
+        ),
+        Split::new(
+            "opener",
+            "Para.\n",
+            "<!--\nstay:Split001 -->",
+            BLOCK,
+            "\n",
+            2,
+            1,
+        ),
+        Split::new(
+            "crlf",
+            "Para.\r\n",
+            "<!-- stay:Split001\r\n-->",
+            BLOCK,
+            "\r\n",
+            2,
+            1,
+        ),
+        Split::new(
+            "item",
+            "- [ ] one\n  more ",
+            "<!-- stay:Split001 subhash=sha256:abcd\n  -->",
+            CHILD,
+            "\n",
+            2,
+            8,
+        ),
+        Split::new("lazy", "- one ", CHILD_CLOSER, CHILD, "\n", 1, 7),
+        Split::new(
+            "quote-inline",
+            "> text ",
+            "<!-- stay:Split001\n> -->",
+            BLOCK,
+            "\n",
+            1,
+            8,
+        ),
+        Split::new(
+            "quote-block",
+            "> Para.\n>\n> ",
+            "<!-- stay:Split001\n> -->",
+            BLOCK,
+            "\n",
+            3,
+            3,
+        ),
+        Split::new(
+            "in-a-comment",
+            "Para.\n<!-- note ",
+            CLOSER,
+            BLOCK,
+            "\n",
+            2,
+            11,
+        ),
+        Split::new(
+            "frontmatter",
+            "---\nk: v\n---\nPara.\n",
+            CLOSER,
+            BLOCK,
+            "\n",
+            5,
+            1,
+        ),
+        // The parser reports inline positions a line early after a link
+        // reference definition, so neither they nor the first matching text
+        // say where the live comment is.
+        Split::new("refdef", "[r]: /u\nText [r] ", CLOSER, BLOCK, "\n", 2, 10),
+        Split::new(
+            "refdef-and-code-span",
+            "[r]: /u\n`<!-- stay:Split001\n-->` text [r] ",
+            CLOSER,
+            BLOCK,
+            "\n",
+            3,
+            15,
+        ),
+        Split::new(
+            "after-code-blocks",
+            "```\n<!-- stay:Split001\n-->\n```\n\n    <!-- stay:Split001\n    -->\n\nText ",
+            CLOSER,
+            BLOCK,
+            "\n",
+            9,
+            6,
+        ),
+        Split::new(
+            "two",
+            "Para.\n\n",
+            CLOSER,
+            BLOCK,
+            "\n\nMore.\n<!-- stay:Split002\n-->\n",
+            3,
+            1,
+        ),
+    ];
+    for case in cases {
+        let Split {
+            name,
+            before,
+            split,
+            joined,
+            after,
+            line,
+            column,
+        } = case;
+        let source = format!("{before}{split}{after}");
+        assert!(
+            markstay::find_markers(&source, 0)
+                .iter()
+                .all(|m| m.id.as_deref() != Some("Split001")),
+            "{name}: markstay reads a marker"
+        );
+        let code = if joined.contains("subhash=") {
+            "DROPPED_CHILD_ID"
+        } else {
+            "DROPPED_ID"
+        };
+        let findings = markstay::lint::lint_diff(&format!("{before}{joined}{after}"), &source);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.code == code && f.id.as_deref() == Some("Split001")),
+            "{name}: {:?}",
+            findings.iter().map(|f| (f.code, &f.id)).collect::<Vec<_>>()
+        );
+
+        let parsed = Document::parse(&source).map(|_| ()).expect_err(name);
+        assert_eq!(parsed.message, "multi-line stay markers are unsupported");
+        let error = refusal(name, &source);
+        assert_eq!(error["code"], "unsupported_syntax", "{name}: {error}");
+        assert_eq!(error["message"], parsed.message, "{name}: {error}");
+        assert_eq!(error["line"], line, "{name}: {error}");
+        assert_eq!(error["column"], column, "{name}: {error}");
+        assert_eq!(
+            error["supported_form"], "keep the whole stay marker on one line",
+            "{name}: {error}"
+        );
+    }
+}
+
+/// The same shapes where the parser reads no HTML comment, and comments that
+/// are no marker even on one line, leave the file readable.
+#[test]
+fn a_split_shape_that_is_no_live_marker_is_content() {
+    for (name, source) in [
+        ("fence", "```\n<!-- stay:Split001\n-->\n```\n"),
+        ("indented-code", "    <!-- stay:Split001\n    -->\n"),
+        ("code-span", "a `<!-- stay:Split001\n-->` b\n"),
+        ("escaped", "a \\<!-- stay:Split001\n--> b\n"),
+        ("blank-line", "a <!-- stay:Split001\n\n--> b\n"),
+        ("prose-after-colon", "<!--\nstay: notes for later\n-->\n"),
+        ("prose-after-id", "<!-- stay:Split001 and some words\n-->\n"),
+        ("attribute", "x <b t=\"<!-- stay:Split001\n-->\">y</b>\n"),
+        ("mdx", "{/* stay:Split001\n*/}\n"),
+        ("frontmatter", "---\nk: v\n<!-- stay:Split001\n-->\n---\n"),
+    ] {
+        let source = format!("{source}\nKept. <!-- stay:Keep0001 -->\n");
+        let doc = Document::parse(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(doc.ids.contains_key("Keep0001"), "{name}");
+        assert!(!doc.ids.contains_key("Split001"), "{name}");
+    }
 }

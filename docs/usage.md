@@ -2193,6 +2193,17 @@ tools read the same ids:
 - A document with a multi-line or overlapping marker cannot be read or
   written; one with a live MDX-form marker can be read but not written.
   Rivet refuses rather than guessing what such a marker binds to.
+- A multi-line marker includes one that a hand edit or a reflow broke where it
+  takes a space, leaving `-->` or the `stay:` text on a line of its own.
+  markstay reads that as an ordinary comment, so its id would be silently gone;
+  Rivet refuses the file, at the line and column where the comment opens. Put
+  the marker back on one line by hand: no operation repairs it. The same text in
+  code, and a comment that would be no marker on one line either, are content;
+  so is a break inside the id, a key or a value written without quotes, which
+  is not reported. Other files' operations that scan the broken one are refused
+  too: `move` while an archive file holds it, a list delete while any file in
+  its citation scope does, and `archive-copy` while another file in the
+  destination's archive namespace does.
 
 ## Write safety
 

@@ -328,6 +328,49 @@ fn extent<'a>(source: &str, lines: &[usize], node: &'a AstNode<'a>) -> (usize, u
     (first, last)
 }
 
+/// The markers a line break split that `node` holds, live by the rule of a
+/// one-line marker: an inline HTML node that is exactly the comment, or any
+/// comment inside an HTML block.
+fn split_live(node: &NodeValue) -> usize {
+    match node {
+        NodeValue::HtmlBlock(block) => markers::split_markers(&block.literal).len(),
+        NodeValue::HtmlInline(literal) => markers::split_markers(literal)
+            .iter()
+            .filter(|s| s.start == 0 && s.end == literal.len())
+            .count(),
+        _ => 0,
+    }
+}
+
+fn split_count(body: &str) -> usize {
+    let arena = Arena::new();
+    let options = crate::markdown::options(crate::markdown::ParseMode::Document);
+    parse_document(&arena, body, &options)
+        .descendants()
+        .map(|node| split_live(&node.data.borrow().value))
+        .sum()
+}
+
+/// Where the first live split marker of `body` opens. The parser's positions
+/// do not say: after a link reference definition its inline lines are early,
+/// and code can quote the same text. So ask it which opener it depends on:
+/// `Stay:` in place of `stay:` keeps every length and all Markdown structure
+/// and is no marker, and renaming the openers up to the first live split one
+/// is what first lowers the count. Only a refused file pays for the parses.
+fn locate_split(body: &str) -> Option<usize> {
+    let openers = markers::split_openers(body);
+    let total = split_count(body);
+    let first = openers.partition_point(|&(_, last)| {
+        let mut renamed = body.as_bytes().to_vec();
+        for &(_, s) in openers.iter().take_while(|&&(_, s)| s <= last) {
+            renamed[s] = b'S';
+        }
+        let renamed = String::from_utf8(renamed).expect("one ASCII byte replaces another");
+        split_count(&renamed) == total
+    });
+    openers.get(first).map(|&(at, _)| at)
+}
+
 struct Node {
     first: usize,
     last: usize,
@@ -424,8 +467,10 @@ impl Document {
         let mut html_blocks = vec![];
         let mut html_inline = vec![];
         let mut code = vec![];
+        let mut split = false;
         for node in root.descendants().skip(1) {
             let data = node.data.borrow();
+            split = split || split_live(&data.value) > 0;
             let p = data.sourcepos;
             let lines = || {
                 let (first, last) = extent(&doc.source, &doc.lines, node);
@@ -445,6 +490,20 @@ impl Document {
                 NodeValue::Code(_) => code.push(exact()),
                 _ => {}
             }
+        }
+        // markstay reads a marker broken between its tokens as an ordinary
+        // comment, so its id would be silently gone and a stamp would mint a
+        // second one beside it.
+        if split {
+            let mut d = markers::multi_line();
+            if let Some(at) = locate_split(body).map(|at| body_start + at) {
+                d = d.with_line(doc.file_line(at)).with_site(
+                    source.as_bytes(),
+                    at,
+                    SyntaxCause::MultiLineMarker,
+                );
+            }
+            return Err(d);
         }
         // §3.2 asks readers to recognise MDX-form markers; Rivet targets
         // CommonMark files and refuses to write rather than misread one.

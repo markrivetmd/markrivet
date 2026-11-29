@@ -23,6 +23,14 @@ pub struct Lexical {
     pub subhash_value: Option<Span>,
 }
 
+/// The refusal over a marker that is not on one line.
+pub(crate) fn multi_line() -> Diagnostic {
+    Diagnostic::new(
+        ErrorCode::UnsupportedSyntax,
+        "multi-line stay markers are unsupported",
+    )
+}
+
 pub(crate) fn line_starts(source: &str) -> Vec<usize> {
     let mut starts = vec![0];
     starts.extend(source.match_indices('\n').map(|(i, _)| i + 1));
@@ -42,7 +50,7 @@ pub fn scan(source: &str) -> Result<Vec<Lexical>, Diagnostic> {
             _ => line_start,
         });
         if marker.raw.contains(['\n', '\r']) {
-            let mut d = fail("multi-line stay markers are unsupported").with_line(marker.line);
+            let mut d = multi_line().with_line(marker.line);
             if let Some(at) = from.and_then(|from| Some(from + source[from..].find(&marker.raw)?)) {
                 d = d.with_site(source.as_bytes(), at, SyntaxCause::MultiLineMarker);
             }
@@ -130,6 +138,77 @@ pub fn scan(source: &str) -> Result<Vec<Lexical>, Diagnostic> {
         found.push(lexical);
     }
     Ok(found)
+}
+
+/// Stay openers before one closer that [`split_markers`] reads: those nearest it.
+const SPLIT_OPENERS: usize = 8;
+
+/// Whether `stay:` is what follows a `<!--`, past any of `skip`.
+fn stay_follows<const N: usize>(rest: &str, skip: [char; N]) -> bool {
+    rest.trim_start_matches(skip).starts_with("stay:")
+}
+
+/// The copy of an HTML node's literal that the crate reads for split markers,
+/// byte for byte: line endings as spaces, and no MDX opener, which the crate
+/// would also scan and this check has no use for.
+fn joined(literal: &str) -> String {
+    literal.replace(['\r', '\n'], " ").replace("{/*", "(/*")
+}
+
+/// The markers a line break split in one HTML node: comments the markstay crate
+/// reads as markers only once their line endings are spaces, which §4 allows
+/// inside a quoted value alone. `literal` is the node's text as the parser
+/// holds it, container prefixes removed, and the spans index it.
+///
+/// The crate copies each marker it finds, and every nested opener before one
+/// closer can be a marker once the lines are joined, so it reads one slice per
+/// closer, from at most [`SPLIT_OPENERS`] openers back, and the whole stays
+/// linear. A marker holding that many openers in its own values is missed.
+pub(crate) fn split_markers(literal: &str) -> Vec<Span> {
+    let mut found = vec![];
+    // A block's literal ends with its own line ending.
+    if !literal.trim_end().contains(['\n', '\r']) {
+        return found;
+    }
+    let copy = joined(literal);
+    let mut from = 0;
+    for (close, closer) in copy.match_indices("-->") {
+        let end = close + closer.len();
+        let first = copy[from..close]
+            .rmatch_indices("<!--")
+            .map(|(i, opener)| (from + i, from + i + opener.len()))
+            .filter(|&(_, body)| stay_follows(&copy[body..], [' ', '\t']))
+            .take(SPLIT_OPENERS)
+            .last();
+        from = end;
+        let Some((first, _)) = first else { continue };
+        for marker in markstay::find_markers(&copy[first..end], 0) {
+            if marker.malformed || marker.syntax != markstay::Syntax::Html {
+                continue;
+            }
+            // A marker cannot hold its closer, so each one ends at the slice's.
+            let span = Span {
+                start: end - marker.raw.len(),
+                end,
+            };
+            if literal[span.start..span.end].contains(['\n', '\r']) {
+                found.push(span);
+            }
+        }
+    }
+    found
+}
+
+/// Every `<!--` of `body` that a split marker could open at, `stay:` next past
+/// whitespace, line endings and quote markers, with the offset of that `s`.
+pub(crate) fn split_openers(body: &str) -> Vec<(usize, usize)> {
+    const SKIP: [char; 5] = [' ', '\t', '\r', '\n', '>'];
+    body.match_indices("<!--")
+        .filter_map(|(at, opener)| {
+            let rest = &body[at + opener.len()..];
+            stay_follows(rest, SKIP).then(|| (at, body.len() - rest.trim_start_matches(SKIP).len()))
+        })
+        .collect()
 }
 
 struct Attribute {
@@ -288,4 +367,27 @@ pub fn mask_plain(text: &str, markers: &[Span]) -> String {
         }
     }
     String::from_utf8(bytes).expect("masking replaces whole markers with ASCII")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{joined, split_markers};
+    use crate::Span;
+
+    #[test]
+    fn nested_openers_before_one_closer_are_read_eight_deep() {
+        let literal = format!("{}z\n-->\n", "<!--stay:x a=".repeat(1000));
+        assert_eq!(split_markers(&literal).len(), 8);
+    }
+
+    #[test]
+    fn the_split_copy_holds_no_mdx_opener() {
+        let literal = "<!-- stay:x a={/*b\n-->\n";
+        assert!(!joined(literal).contains("{/*"));
+        let span = Span {
+            start: 0,
+            end: literal.len() - 1,
+        };
+        assert_eq!(split_markers(literal), [span]);
+    }
 }

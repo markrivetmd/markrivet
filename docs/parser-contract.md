@@ -267,6 +267,16 @@ children:
   Python reference, including its prefix rule and tab stops.
 - Multi-line or overlapping markers make the document unreadable; a live
   MDX-form marker makes it read-only.
+- Multi-line includes a split marker: a comment the markstay crate reads as a
+  marker only once its line endings are spaces, which §4 does not allow between
+  tokens, so markstay reads no marker there and Rivet refuses. The check takes
+  each HTML node's text by the liveness rule above and gives the crate a
+  same-length copy with line endings as spaces and `{/*` blanked, one slice per
+  `-->` from at most eight stay openers back, which keeps it linear; a marker
+  whose own values hold that many openers is not seen. comrak reports inline
+  positions early in a paragraph after a link reference definition, so the
+  refusal is not located from them: the parser is asked again with `Stay:` in
+  place of `stay:` until the count of split markers drops.
 
 `crates/markrivet-core/tests/markstay_conformance.rs` checks this profile against
 markstay's tree-tier vectors, its §8 hash vectors, and child vectors generated

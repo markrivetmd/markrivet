@@ -4961,6 +4961,14 @@ fn a_file_blocked_by_its_own_syntax_says_where_and_what_to_write() {
             Everything,
         ),
         (
+            "split-marker",
+            "# T\n\n\u{e9}t\u{e9}. <!-- stay:aaaa0001\n-->\n".as_bytes(),
+            3,
+            6,
+            "keep the whole stay marker on one line",
+            Everything,
+        ),
+        (
             "overlapping-markers",
             b"# T\n\n<!-- stay:x= <!-- stay:bbbb0002 -->\n",
             3,
@@ -5290,6 +5298,137 @@ fn a_block_in_a_scanned_archive_names_the_file_without_a_position() {
             assert_eq!(std::fs::read(s.root.join(OTHER)).unwrap(), blocker);
         }
     }
+}
+
+/// A section stay a hand edit broke reads as no stay, so a stamp would mint a
+/// second id above it and orphan every citation of the first.
+#[test]
+fn a_stamp_does_not_mint_beside_a_split_stay() {
+    let root = project("split-stay-stamp");
+    let path = "tracking/TRACKING_WIDGETS.md";
+    let document = || {
+        let (code, map) = rivet(&root, "map", serde_json::json!({"path": path}));
+        assert_eq!(code, 0, "{map}");
+        serde_json::json!({"path": path, "guard": map["revision"],
+            "select": {"kind": "document"}})
+    };
+    let (code, out) = rivet(&root, "stamp", document());
+    assert_eq!(code, 0, "{out}");
+    let stale = document();
+    let stamped = read(&root, path);
+    let (head, rest) = stamped.split_once("## Log\n<!-- stay:").unwrap();
+    let (marker, tail) = rest.split_once(" -->").unwrap();
+    let broken = format!("{head}## Log\n<!-- stay:{marker}\n-->{tail}");
+    std::fs::write(root.join(path), &broken).unwrap();
+    let line = head.matches('\n').count() + 2;
+    let form = "keep the whole stay marker on one line";
+
+    let (code, out) = rivet(&root, "stamp", stale);
+    assert_eq!(code, 2, "{out}");
+    assert_located(&out["error"], path, line, 1, form);
+    assert_eq!(read(&root, path), broken);
+
+    let (code, doctor) = rivet(
+        &root,
+        "doctor",
+        serde_json::json!({"collection": "actions", "paths": [path]}),
+    );
+    assert_eq!(code, 2, "{doctor}");
+    let finding = &doctor["diagnostics"][0];
+    assert_eq!(finding["code"], "file_read_or_parse", "{doctor}");
+    assert_eq!(finding["path"], path, "{doctor}");
+    assert_eq!(finding["line"], line, "{doctor}");
+    assert_eq!(finding["column"], 1, "{doctor}");
+    assert_eq!(finding["supported_form"], form, "{doctor}");
+}
+
+/// The content check looked for `<!-- stay:` and let a marker whose `<!--` has
+/// a line of its own through.
+#[test]
+fn content_holding_a_split_marker_is_refused() {
+    let root = project("split-stay-content");
+    let path = "notes.md";
+    let source = "# T\n\nbody\n";
+    std::fs::write(root.join(path), source).unwrap();
+    let select = serde_json::json!({"kind": "heading_path", "path": ["T"]});
+    let (_, got) = rivet(
+        &root,
+        "get",
+        serde_json::json!({"path": path, "select": select}),
+    );
+    let set = |content: &str| {
+        serde_json::json!({"path": path, "select": select, "part": "body",
+            "guard": got["revision"], "content": content})
+    };
+    let split = "Text.\n<!--\nstay:aaaa0001 -->";
+    for (cmd, request) in [
+        ("set", set(split)),
+        (
+            "create",
+            serde_json::json!({"path": "new.md", "content": format!("# T\n\n{split}\n")}),
+        ),
+    ] {
+        let (code, out) = rivet(&root, cmd, request);
+        assert_eq!(code, 2, "{cmd}: {out}");
+        assert_eq!(out["error"]["code"], "invalid_content", "{cmd}: {out}");
+    }
+    assert_eq!(read(&root, path), source);
+    assert!(!root.join("new.md").exists());
+    let (code, out) = rivet(&root, "set", set(&format!("```\n{split}\n```")));
+    assert_eq!(code, 0, "{out}");
+}
+
+/// Scans read files an operation does not target, so one split marker there
+/// stops it.
+#[test]
+fn a_split_marker_in_a_scanned_file_stops_moves_list_deletes_and_archive_copies() {
+    use move_fixture::{A, ID};
+    let broken = "# Other\n\n<!-- stay:splt0001\n-->\n";
+    let message = "multi-line stay markers are unsupported";
+    for cmd in ["move", "archive-copy"] {
+        let s = archiving("tight");
+        let request = if cmd == "move" {
+            s.request()
+        } else {
+            serde_json::json!({"source": A, "id": ID, "guard": item_guard(&s.root, A, ID),
+                "path": ARCHIVE, "select": {"kind": "heading_path", "path": ["Closed"]},
+                "destination_guard": format!("rivet:v1:section:{}", "0".repeat(32))})
+        };
+        s.put(OTHER, broken);
+        let before = (s.snapshot(), s.read(ARCHIVE));
+        let (code, out) = s.run(cmd, request, &[]);
+        assert_eq!(code, 2, "{cmd}: {out}");
+        assert_eq!(out["error"]["code"], "unsupported_syntax", "{cmd}: {out}");
+        assert_eq!(out["error"]["message"], message, "{cmd}: {out}");
+        assert_eq!((s.snapshot(), s.read(ARCHIVE)), before, "{cmd}");
+    }
+
+    let s = archiving("tight");
+    let sole = "tracking/C.md";
+    s.put(
+        sole,
+        "# Sole\n\n## Action\n\n- [x] **Closed.**\n\n## Log\n\nSuffix.\n",
+    );
+    s.commit();
+    s.stamp(sole);
+    s.commit();
+    let doc = markrivet_core::Document::parse(&s.read(sole)).unwrap();
+    let item = markrivet_core::document::Target::Item { list: 0, item: 0 };
+    let list = markrivet_core::document::Target::Block(doc.lists[0].block);
+    let request = serde_json::json!({"path": sole,
+        "select": {"kind": "id", "id": doc.target_ids(item)[0]},
+        "guard": doc.target_revision(item),
+        "list": {"guard": doc.target_revision(list)}});
+    let other = "tracking/D.md";
+    s.put(other, broken);
+    s.commit();
+    let before = (s.snapshot(), s.read(sole), s.read(other));
+    let (code, out) = s.run("delete", request, &[]);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "list_citation_refused", "{out}");
+    assert_eq!(out["error"]["path"], other, "{out}");
+    assert!(out["error"]["message"].as_str().unwrap().contains(message));
+    assert_eq!((s.snapshot(), s.read(sole), s.read(other)), before);
 }
 
 #[test]
