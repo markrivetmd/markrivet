@@ -303,7 +303,12 @@ struct Unreadable {
 /// starts. The refusal does not depend on it: the reader does not say which
 /// construct failed, so one further down gets the general hint.
 fn field_cause(line: &str) -> SyntaxCause {
-    if line.starts_with("<<") {
+    // The merge key is `<<` exactly: `<<name` is an ordinary key.
+    let separates = |after: &str| after.is_empty() || after.starts_with([' ', '\t']);
+    if line.strip_prefix("<<").is_some_and(|rest| {
+        let rest = rest.trim_start_matches([' ', '\t']);
+        rest.strip_prefix(':').is_some_and(separates)
+    }) {
         return SyntaxCause::AnchorAliasTag;
     }
     let key_end = if line.starts_with(['\'', '"']) {
@@ -315,7 +320,7 @@ fn field_cause(line: &str) -> SyntaxCause {
     let value = rest
         .match_indices(':')
         .map(|(i, _)| &rest[i + 1..])
-        .find(|after| after.is_empty() || after.starts_with([' ', '\t']))
+        .find(|after| separates(after))
         .and_then(|after| after.trim_start_matches([' ', '\t']).chars().next());
     match value {
         Some('|' | '>') => SyntaxCause::BlockScalar,

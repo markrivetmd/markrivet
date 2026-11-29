@@ -5033,6 +5033,22 @@ fn a_file_blocked_by_its_own_syntax_says_where_and_what_to_write() {
             Keys,
         ),
         (
+            "merge-spaced",
+            b"---\n<< :\n  - *a\n---\n# T\n",
+            2,
+            1,
+            ANCHOR_FORM,
+            Keys,
+        ),
+        (
+            "key-starting-like-merge",
+            b"---\n<<name: |\n  y\n---\n# T\n",
+            2,
+            1,
+            "write the value as one quoted line",
+            Keys,
+        ),
+        (
             "duplicate",
             b"---\ntitle: a\ntitle: b\n---\n# T\n",
             3,
