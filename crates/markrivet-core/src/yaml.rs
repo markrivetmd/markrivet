@@ -961,8 +961,9 @@ fn quoted_end(s: &str) -> Option<usize> {
     None
 }
 
-/// Render a JSON scalar as a YAML value for `key`, keeping the old quoting
-/// style when it still decodes to the same value. The result is re-parsed;
+/// Render a JSON scalar as a YAML value for `key`, preserving quoted styles
+/// when they decode to the same value; plain candidates must also preserve
+/// the JSON type in YAML 1.1. The result is re-parsed;
 /// anything that does not round-trip exactly is refused.
 pub fn render_scalar(key_line: &str, old: Span, style: &str, value: &Value) -> Option<String> {
     render_scalar_with(style, value, |text| {
@@ -1000,8 +1001,9 @@ pub(crate) fn render_mapping_field(
 }
 
 /// A flat flow sequence of strings, `[a, b]`: each element rendered by the
-/// candidates `set` tries (plain where it reads back inside the brackets,
-/// else quoted), and the whole token read back through `raw_token`.
+/// candidates `set` tries (plain only when it preserves the string type in
+/// YAML 1.1 and inside the brackets, else quoted), and the whole token read
+/// back through `raw_token`.
 pub(crate) fn render_flow_list(items: &[Value]) -> Option<String> {
     let rendered = items
         .iter()
@@ -1241,7 +1243,8 @@ fn item_styles(tokens: &[Token]) -> Vec<(String, Option<String>)> {
 /// order of `styles` (the previous item's keys) and then the item's own. Each
 /// value is rendered by the same candidates and mapping-context check as
 /// `set_key_field`, in a one-field mapping of the item's own form, keeping
-/// the previous item's quote style for its key where that still reads back.
+/// the previous item's quoted style where that still reads back. Plain
+/// candidates must also preserve the JSON type in YAML 1.1.
 pub(crate) fn render_item(
     item: &Map<String, Value>,
     styles: &[(String, Option<String>)],

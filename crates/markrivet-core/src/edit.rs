@@ -309,8 +309,8 @@ pub(crate) fn new_key_site(doc: &Document, key: &str) -> Result<Span, Diagnostic
     Ok(payload)
 }
 
-/// Key `k`'s single-line scalar token rewritten to `value`, keeping its
-/// quote style where that still reads back. `set` and record writes share it.
+/// Key `k`'s single-line scalar token rewritten to `value`, using the shared
+/// YAML 1.1-compatible value encoding. `set` and record writes share it.
 pub(crate) fn scalar_token(doc: &Document, k: usize, value: &Value) -> Result<Splice, Diagnostic> {
     let scalar = writable_scalar(doc, k)?;
     let line = &doc.source[scalar.line.start..scalar.line.end];

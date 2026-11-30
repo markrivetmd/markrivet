@@ -1158,8 +1158,10 @@ def test_orientation_subset() -> None:
     # Historical archive blob refusals also name the copy commit; these are
     # diagnostic guarantees for the same operations, not navigation pointers.
     # None sends an agent to a command the cut leaves out.
-    reviewed = {"engine": "514962444e10b005", "minimal": "9d4fc9cea438d1e8",
-                "minimal-find": "6895b193ce5e3ed3"}
+    # The value-encoding link updates the record table wording; native ops
+    # remain comparisons in its As column, not new next-step commands.
+    reviewed = {"engine": "646f7fc3fe3c2c70", "minimal": "a3fcd674e5a100fe",
+                "minimal-find": "f12c63d8fcc900f2"}
     saved = pilot.FULL_GUIDE
     try:
         pilot.FULL_GUIDE = ("## A\nUse `append` or `commit-pending` next.\n"

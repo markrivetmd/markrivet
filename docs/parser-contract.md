@@ -41,8 +41,9 @@ local lexical scan supplies exact value spans. Keys are unique and top level.
 **Writable**: single-line scalars, being plain or quoted strings, lowercase
 JSON booleans and null, JSON numbers with arbitrary precision, and a calendar
 date, which reads as its own text and writes back quoted. A key write
-renders one scalar, keeps the old quoting when it decodes to the same value,
-and re-parses the line. String values matching YAML 1.1 boolean spellings
+renders one scalar, preserves existing quoted styles when they decode to the
+same value, and re-parses the line. Plain candidates must also preserve the
+JSON type in YAML 1.1. String values matching YAML 1.1 boolean spellings
 (`y`, `n`, `yes`, `no`, `on`, `off`, `true`, `false`) or null spellings (`~`,
 `null`, or empty), in any capitalization, render quoted. This applies to
 both setting a key and inserting one, mapping fields, appended entries and
@@ -120,8 +121,9 @@ item repeats that line's prefix and
 goes at the end of the field's lines less trailing standalone comments, the
 same extent `delete_key` removes. Field values are rendered by
 `render_mapping_field`, the renderer `set_key_field` uses, in a one-field
-mapping of the item's own flow or block form, with the last item's quote style
-for the same key; item keys share `add_key`'s name rule and are written plain,
+mapping of the item's own flow or block form, with the last item's quoted
+style for the same key where it still reads back. Plain candidates must also
+preserve the JSON type in YAML 1.1; item keys share `add_key`'s name rule and are written plain,
 so they must decode as text. An absent key is added with `add_key`'s site and
 rules as one `key: [{...}]` line. Before planning, the candidate payload is read
 again by the unchanged reader and must give the same keys in the same order,

@@ -893,7 +893,7 @@ answers with, among its other fields:
 | section, `part: "title"` | one line | the ATX heading title only (setext titles are refused) |
 | section, `part: "body"` | Markdown | everything after the heading's marker lines, subsections included |
 | other block | Markdown | the block; its own stay stays attached |
-| frontmatter key | a JSON string, number, boolean or null | the value, keeping its quoting where it still means the same thing (read-only keys are refused) |
+| frontmatter key | a JSON string, number, boolean or null | the value, using [value encoding](#supported-syntax-and-limits) (read-only keys are refused) |
 
 Item text is relative to the item's content column: `get` strips exactly the
 item's width from each continuation line, and a new line is written back at
@@ -1700,10 +1700,11 @@ its value must be one of:
 
 The new item's fields come in the last item's key order (a field with an empty
 value keeps its place), then the remaining keys in sorted order (JSON objects
-carry no order through the CLI). Each value is rendered as `set_key_field`
-renders one, in the item's own flow or block context: plain where it reads back
-the same, and keeping the last item's quote style for that key when one does,
-so a single-quoted `at` stays single-quoted. A string reading as a YAML 1.1
+carry no order through the CLI). Each value uses `set_key_field`'s
+[value encoding](#supported-syntax-and-limits), in the item's own flow or block
+context. Existing quoted styles are preserved when they still read back, so a
+single-quoted `at` stays single-quoted. Plain candidates must preserve the
+JSON type in YAML 1.1. A string reading as a YAML 1.1
 boolean, null or timestamp, or the special tokens `=` and `<<`, is quoted.
 A value holding a line break or control character is refused with
 `unsupported_syntax`.
@@ -2139,9 +2140,9 @@ writes it:
 
 | Field state | `set` value | Bytes written | As |
 | --- | --- | --- | --- |
-| key holds a single-line scalar | a scalar | the value token, quote style kept where it still reads back | `set` |
+| key holds a single-line scalar | a scalar | the value token, using [value encoding](#supported-syntax-and-limits) | `set` |
 | key absent | a scalar or a list | a new `key: value` line | `add_key`, `add_key_yaml` |
-| key holds a single-line flow list (`list`) | an array of strings | the token, as `[a, b]` with each element plain where it reads back and quoted otherwise | `set_key_yaml` |
+| key holds a single-line flow list (`list`) | an array of strings | the token, as `[a, b]` with [value encoding](#supported-syntax-and-limits) for each string | `set_key_yaml` |
 | key holds a block list (`list`) | an array | refused `unsupported_syntax` | |
 | key holds an empty value (scalar types) | a scalar | refused `unsupported_syntax` | `set` |
 | `field` source, parent and field present | a scalar | the field's token; sibling fields of one key are one edit of its lines | `set_key_field` |
@@ -2155,7 +2156,8 @@ writes it:
 An appended entry is written as `append_key_item` writes it (§
 `append_key_item`): into a single-line flow sequence after its last entry, or
 as a new entry after a block sequence's last line, in the form, key order and
-quote style of the entry before it; or, when the key is absent, as a new
+quoted styles of the entry before it, subject to [value encoding](#supported-syntax-and-limits);
+or, when the key is absent, as a new
 `key: [{...}]` line among the added keys. Its item rules and refusals are that
 op's: a nonempty mapping of scalars with plain key names (`invalid_request`
 otherwise), values that render on one line, and a sequence `append_key_item`
