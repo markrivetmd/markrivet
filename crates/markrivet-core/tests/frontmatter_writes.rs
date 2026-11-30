@@ -1081,7 +1081,7 @@ fn append_key_item_inserts_one_item_in_each_form_and_keeps_every_other_byte() {
             "verified: [{by: a, at: \"1\"},{by: b, at: \"2\"}]",
             "verified: [{by: a, at: \"1\"},{by: b, at: \"2\"},{by: claude/b, at: \"2026-11-21T10:00:00+13:00\"}]",
         ),
-        // Flow, an empty list: no previous style, so plain where it reads back.
+        // Flow, an empty list: no previous style; timestamps still need quotes for YAML 1.1.
         (
             "verified: []",
             "verified: [{at: '2026-11-21T10:00:00+13:00', by: claude/b}]",
