@@ -4316,7 +4316,7 @@ fn adopt_and_the_new_ops_are_single_commands() {
         json!({"path": WIDGETS, "key": "reviewed", "value": "2026-10-10", "guard": doc}),
     );
     assert_eq!(code, 0, "{out}");
-    assert!(read(&root, WIDGETS).contains("\nreviewed: 2026-10-10\n---\n"));
+    assert!(read(&root, WIDGETS).contains("\nreviewed: '2026-10-10'\n---\n"));
     let select = json!({"kind": "heading_path", "path": ["Notes"]});
     let (_, got) = rivet(&root, "get", json!({"path": WIDGETS, "select": select}));
     let (code, out) = rivet(

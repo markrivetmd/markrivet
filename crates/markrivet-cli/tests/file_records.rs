@@ -1159,12 +1159,12 @@ fn a_record_write_changes_exactly_its_keys() {
     let after = read(&root, RICH);
     let want = before
         .replace("'status': 'draft'", "'status': 'current'")
-        .replace("at: 2026-10-01T00:00:00Z", "at: 2026-12-01T00:00:00Z")
+        .replace("at: 2026-10-01T00:00:00Z", "at: '2026-12-01T00:00:00Z'")
         .replace("rank: 4\r\n", "")
         .replace("tags: [finance] # kept", "tags: [finance, 'a, b'] # kept")
         .replace(
-            "  at: 2026-12-01T00:00:00Z\r\n---",
-            "  at: 2026-12-01T00:00:00Z\r\nstale_after: 2027-01-01T00:00:00Z\r\n---",
+            "  at: '2026-12-01T00:00:00Z'\r\n---",
+            "  at: '2026-12-01T00:00:00Z'\r\nstale_after: '2027-01-01T00:00:00Z'\r\n---",
         );
     assert_eq!(after, want);
     let body = |s: &str| s[s.find("# Rich").unwrap()..].to_string();
@@ -1242,7 +1242,7 @@ fn record_writes_compose_their_key_edits_exactly() {
             "---\ngenerated: {by: agent, at: 2026-10-01T00:00:00Z} # g\nowner: sam\n---\n# A\n",
             json!({"generated_by": "human:kim", "generated_at": "2026-12-01T00:00:00+13:00"}),
             Some(
-                "---\ngenerated: {by: human:kim, at: 2026-12-01T00:00:00+13:00} # g\nowner: sam\n---\n# A\n",
+                "---\ngenerated: {by: human:kim, at: '2026-12-01T00:00:00+13:00'} # g\nowner: sam\n---\n# A\n",
             ),
         ),
         // ... and on a block mapping, with standalone comments at the end.
@@ -1250,13 +1250,13 @@ fn record_writes_compose_their_key_edits_exactly() {
             "---\nowner: sam\ngenerated:\n  by: agent\n  # between\n  at: 2026-10-01T00:00:00Z\n# trailing\n---\n# A\n",
             json!({"generated_by": "kim", "generated_at": "2026-12-01T00:00:00Z", "due": "2027-01-01"}),
             Some(
-                "---\nowner: sam\ngenerated:\n  by: kim\n  # between\n  at: 2026-12-01T00:00:00Z\n# trailing\ndue: 2027-01-01\n---\n# A\n",
+                "---\nowner: sam\ngenerated:\n  by: kim\n  # between\n  at: '2026-12-01T00:00:00Z'\n# trailing\ndue: '2027-01-01'\n---\n# A\n",
             ),
         ),
         (
             "---\nowner: sam\ngenerated:\n  by: agent\n  at: 2026-10-01T00:00:00Z\n---\n# A\n",
             json!({"generated_by": "kim", "generated_at": "2026-12-01T00:00:00Z", "owner": null}),
-            Some("---\ngenerated:\n  by: kim\n  at: 2026-12-01T00:00:00Z\n---\n# A\n"),
+            Some("---\ngenerated:\n  by: kim\n  at: '2026-12-01T00:00:00Z'\n---\n# A\n"),
         ),
         // `null` removes a key that is present but empty or `null`; on an
         // absent key it is no edit.
@@ -1591,7 +1591,7 @@ fn the_documented_record_write_lands() {
             .replace("status: current", "status: retired")
             .replace(
                 "stale_after: 2026-12-31T00:00:00Z",
-                "stale_after: 2027-06-30T00:00:00Z"
+                "stale_after: '2027-06-30T00:00:00Z'"
             )
     );
 }
@@ -1616,7 +1616,7 @@ fn appended(root: &Path, path: &str, set: Value, append: Value) -> Value {
     out
 }
 
-const ENTRY: &str = "{by: \"human:kim\", at: 2026-12-01T00:00:00Z}";
+const ENTRY: &str = "{by: \"human:kim\", at: '2026-12-01T00:00:00Z'}";
 
 /// Into a flow and a block `verified` and onto an absent key, each beside a
 /// `set`: exact bytes, the body byte-exact and every stay still attached.
@@ -1634,13 +1634,13 @@ fn an_append_lands_in_each_form_beside_a_set() {
         (
             flow,
             json!({"status": "current"}),
-            "---\ntype: Metric\nverified: [{by: agent, at: 2026-10-01T00:00:00Z}, {by: human:kim, at: 2026-12-01T00:00:00Z}] # v\nstatus: current\n---\n# Flow\n\n- [ ] one\n- [ ] two\n".to_string(),
+            "---\ntype: Metric\nverified: [{by: agent, at: 2026-10-01T00:00:00Z}, {by: human:kim, at: '2026-12-01T00:00:00Z'}] # v\nstatus: current\n---\n# Flow\n\n- [ ] one\n- [ ] two\n".to_string(),
         ),
         (
             MARGIN,
             json!({"stale_after": "2027-06-30T00:00:00Z"}),
             MARGIN_TEXT
-                .replace("2026-12-31T00:00:00Z", "2027-06-30T00:00:00Z")
+                .replace("2026-12-31T00:00:00Z", "'2027-06-30T00:00:00Z'")
                 .replace(
                     "10:00:00Z}\n---",
                     &format!("10:00:00Z}}\n  - {ENTRY}\n---"),
@@ -1650,7 +1650,7 @@ fn an_append_lands_in_each_form_beside_a_set() {
         (
             AOV,
             json!({"stale_after": "2027-01-01T00:00:00Z", "pinned": true}),
-            "---\ntype: Metric\nstatus: retired\npinned: true\nstale_after: 2027-01-01T00:00:00Z\nverified: [{at: 2026-12-01T00:00:00Z, by: human:kim}]\n---\n# Average order value\n".to_string(),
+            "---\ntype: Metric\nstatus: retired\npinned: true\nstale_after: '2027-01-01T00:00:00Z'\nverified: [{at: '2026-12-01T00:00:00Z', by: human:kim}]\n---\n# Average order value\n".to_string(),
         ),
     ];
     for (path, set, want) in cases {
@@ -1710,15 +1710,15 @@ fn adding_a_key_while_appending_puts_the_entry_first() {
     for (n, (text, want)) in [
         (
             "---\ntype: Metric\nverified:\n  - by: agent\n    at: 2026-10-01T00:00:00Z\n---\n# A\n",
-            "---\ntype: Metric\nverified:\n  - by: agent\n    at: 2026-10-01T00:00:00Z\n  - by: human:kim\n    at: 2026-12-01T00:00:00Z\nstatus: draft\n---\n# A\n",
+            "---\ntype: Metric\nverified:\n  - by: agent\n    at: 2026-10-01T00:00:00Z\n  - by: human:kim\n    at: '2026-12-01T00:00:00Z'\nstatus: draft\n---\n# A\n",
         ),
         (
             "---\ntype: Metric\nverified:\n  - by: agent\n    at: 2026-10-01T00:00:00Z\n# trailing\n# comments\n---\n# A\n",
-            "---\ntype: Metric\nverified:\n  - by: agent\n    at: 2026-10-01T00:00:00Z\n  - by: human:kim\n    at: 2026-12-01T00:00:00Z\n# trailing\n# comments\nstatus: draft\n---\n# A\n",
+            "---\ntype: Metric\nverified:\n  - by: agent\n    at: 2026-10-01T00:00:00Z\n  - by: human:kim\n    at: '2026-12-01T00:00:00Z'\n# trailing\n# comments\nstatus: draft\n---\n# A\n",
         ),
         (
             "---\r\ntype: Metric\r\nverified:\r\n- {by: agent, at: 2026-10-01T00:00:00Z}\r\n---\r\n# A",
-            "---\r\ntype: Metric\r\nverified:\r\n- {by: agent, at: 2026-10-01T00:00:00Z}\r\n- {by: human:kim, at: 2026-12-01T00:00:00Z}\r\nstatus: draft\r\n---\r\n# A",
+            "---\r\ntype: Metric\r\nverified:\r\n- {by: agent, at: 2026-10-01T00:00:00Z}\r\n- {by: human:kim, at: '2026-12-01T00:00:00Z'}\r\nstatus: draft\r\n---\r\n# A",
         ),
     ]
     .into_iter()
@@ -1747,19 +1747,19 @@ fn deleting_the_key_after_a_block_sequence_while_appending_to_it() {
         (
             "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\nrank: 1\n# kept\nstatus: draft\n---\n# A\n",
             json!({"rank": null}),
-            "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\n  - {by: human:kim, at: 2026-12-01T00:00:00Z}\n# kept\nstatus: draft\n---\n# A\n",
+            "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\n  - {by: human:kim, at: '2026-12-01T00:00:00Z'}\n# kept\nstatus: draft\n---\n# A\n",
         ),
         // The removed key is the last: the entry, then the added keys.
         (
             "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\nrank: 1\n---\n# A\n",
             json!({"rank": null, "status": "draft", "pinned": false}),
-            "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\n  - {by: human:kim, at: 2026-12-01T00:00:00Z}\npinned: false\nstatus: draft\n---\n# A\n",
+            "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\n  - {by: human:kim, at: '2026-12-01T00:00:00Z'}\npinned: false\nstatus: draft\n---\n# A\n",
         ),
         // ... with comments of its own after it, which stay.
         (
             "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\nrank: 1 # r\n# trailing\n---\n# A\n",
             json!({"rank": null, "status": "draft"}),
-            "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\n  - {by: human:kim, at: 2026-12-01T00:00:00Z}\n# trailing\nstatus: draft\n---\n# A\n",
+            "---\ntype: Metric\nverified:\n  - {by: agent, at: 2026-10-01T00:00:00Z}\n  - {by: human:kim, at: '2026-12-01T00:00:00Z'}\n# trailing\nstatus: draft\n---\n# A\n",
         ),
     ]
     .into_iter()
@@ -1964,10 +1964,10 @@ fn the_documented_record_append_lands() {
     assert_eq!(
         read(&root, MARGIN),
         MARGIN_TEXT
-            .replace("2026-12-31T00:00:00Z", "2027-06-30T00:00:00Z")
+            .replace("2026-12-31T00:00:00Z", "'2027-06-30T00:00:00Z'")
             .replace(
                 "10:00:00Z}\n---",
-                "10:00:00Z}\n  - {by: \"human:sam\", at: 2026-11-22T10:00:00Z}\n---"
+                "10:00:00Z}\n  - {by: \"human:sam\", at: '2026-11-22T10:00:00Z'}\n---"
             )
     );
 }

@@ -73,6 +73,173 @@ fn same_stays(before: &str, after: &str) {
 }
 
 #[test]
+fn generated_scalar_values_quote_yaml11_ambiguities_in_every_shared_context() {
+    let original = stamped(
+        "---\nvalue: old # kept\ngenerated: {at: old, other: kept}\nverified: [] # entries\nstatus: active\n---\n# Widgets\n\n- [ ] Synthetic action.\n",
+    );
+    for source in yaml_variants(&original).into_iter().map(|(s, _)| s) {
+        for text in [
+            "2026-02-30",
+            "2026-11-30",
+            "2026-13-45",
+            "2026-11-30T10:00:00+13:00",
+            "2026-1-2 3:04:05",
+            "=",
+            "<<",
+            "1e+3",
+            "yes",
+            "YES",
+            "n",
+            "off",
+            "null",
+            "~",
+        ] {
+            let value = json!(text);
+            let quoted = format!("'{text}'");
+            let ops = [
+                (
+                    Op::Set {
+                        select: Selector::FrontmatterKey {
+                            key: "value".into(),
+                        },
+                        content: value.clone(),
+                        guard: guard(&source, "value"),
+                        part: None,
+                        collection: None,
+                        typed_guard: None,
+                        allow_drop: false,
+                    },
+                    source.replacen("value: old", &format!("value: {quoted}"), 1),
+                ),
+                (
+                    Op::AddKey {
+                        key: "added".into(),
+                        value: value.clone(),
+                        guard: doc_guard(&source),
+                    },
+                    source.replace(
+                        "status: active",
+                        &format!(
+                            "status: active{}added: {quoted}",
+                            if source.contains("\r\n") {
+                                "\r\n"
+                            } else {
+                                "\n"
+                            }
+                        ),
+                    ),
+                ),
+                (
+                    Op::SetKeyField {
+                        key_path: vec!["generated".into(), "at".into()],
+                        value: value.clone(),
+                        guard: guard(&source, "generated"),
+                    },
+                    source.replace("at: old", &format!("at: {quoted}")),
+                ),
+                (
+                    Op::AppendKeyItem {
+                        key: "verified".into(),
+                        item: json!({"at": text}).as_object().unwrap().clone(),
+                        guard: guard(&source, "verified"),
+                    },
+                    source.replace("verified: []", &format!("verified: [{{at: {quoted}}}]")),
+                ),
+            ];
+            for (op, expected) in ops {
+                let out = run(&source, op).unwrap();
+                assert_eq!(out.candidate, expected, "{text}");
+                same_stays(&source, &out.candidate);
+            }
+        }
+    }
+}
+
+#[test]
+fn existing_yaml11_ambiguous_values_keep_their_read_semantics() {
+    for (token, value) in [
+        ("2026-02-30", json!("2026-02-30")),
+        ("=", json!("=")),
+        ("yes", json!("yes")),
+        ("1e+3", serde_json::from_str("1e+3").unwrap()),
+        ("2026-11-30", json!("2026-11-30")),
+        (
+            "2026-11-30T10:00:00+13:00",
+            json!("2026-11-30T10:00:00+13:00"),
+        ),
+    ] {
+        let source = format!("---\nvalue: {token}\n---\n# Widgets\n");
+        assert_eq!(value_of(&source, "value"), value, "{token}");
+    }
+}
+
+#[test]
+fn record_flow_list_values_share_yaml11_string_encoding() {
+    let source = stamped(
+        "---\nstatus: active\ntags: [old] # kept\n---\n# Widgets\n\n- [ ] Synthetic action.\n",
+    );
+    let values = json!([
+        "2026-02-30",
+        "2026-11-30T10:00:00+13:00",
+        "=",
+        "<<",
+        "yes",
+        "1e+3"
+    ]);
+    let doc = Document::parse(&source).unwrap();
+    let change = plan_record(&doc, &json!({"tags": values})).unwrap();
+    let out = edit::plan(&doc, vec![change]).unwrap();
+    assert_eq!(
+        out.candidate,
+        source.replace(
+            "[old]",
+            "['2026-02-30', '2026-11-30T10:00:00+13:00', '=', '<<', 'yes', '1e+3']"
+        )
+    );
+    assert_eq!(value_of(&out.candidate, "tags"), values);
+    same_stays(&source, &out.candidate);
+}
+
+#[test]
+fn exponent_numbers_require_yaml11_compatible_spelling_without_coercion() {
+    let source = "---\nvalue: old\ngenerated: {at: old}\n---\n# Widgets\n";
+    for number in ["1e+3", "1e3", "1e-3", "-2E+30", "1e9999"] {
+        let value: Value = serde_json::from_str(number).unwrap();
+        let result = run(
+            source,
+            Op::AddKey {
+                key: "added".into(),
+                value: value.clone(),
+                guard: doc_guard(source),
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().code,
+            ErrorCode::UnsupportedSyntax,
+            "{number}"
+        );
+        assert_eq!(
+            set(source, "at", value).unwrap_err().code,
+            ErrorCode::UnsupportedSyntax
+        );
+    }
+    for number in [
+        "1.0e+3",
+        "-2.5E-30",
+        "123456789012345678901234567890",
+        "0.001",
+    ] {
+        let value: Value = serde_json::from_str(number).unwrap();
+        let out = set(source, "at", value.clone()).unwrap();
+        assert_eq!(
+            value_of(&out.candidate, "generated")["at"],
+            value,
+            "{number}"
+        );
+    }
+}
+
+#[test]
 fn mapping_field_splices_only_its_scalar_in_flow_and_block_renderings() {
     for mapping in [
         "generated: {by: 'process:synthetic', at: 'old', keep: old} # tail",
@@ -381,7 +548,7 @@ const YAML_TOKENS: &[(&str, &str)] = &[
     ("[]", "[]"),
     ("[ a ,b ]", r#"["a", "b"]"#),
     (
-        "[a, 1, 1.5, true, null, 'q', \"d\", 2026-11-13,]",
+        "[a, 1, 1.5, true, null, 'q', \"d\", '2026-11-13',]",
         r#"["a", 1, 1.5, true, null, "q", "d", "2026-11-13"]"#,
     ),
     (
@@ -393,7 +560,7 @@ const YAML_TOKENS: &[(&str, &str)] = &[
     ("plain text", r#""plain text""#),
     ("42", "42"),
     ("12345678901234567890.0001", "12345678901234567890.0001"),
-    ("2026-11-13", r#""2026-11-13""#),
+    ("'2026-11-13'", r#""2026-11-13""#),
     ("''", r#""""#),
     ("\"\"", r#""""#),
     ("'ünï 😀 # not a comment'", r#""ünï 😀 # not a comment""#),
@@ -572,6 +739,20 @@ fn yaml_unsupported_tokens_targets_and_guards_are_refused() {
         "[~]",
         "#c",
         "[a]#c",
+        "2026-02-30",
+        "2026-11-30",
+        "2026-11-30T10:00:00+13:00",
+        "=",
+        "yes",
+        "1e+3",
+        "1.0e3",
+        "[2026-02-30]",
+        "[=]",
+        "<<",
+        "[<<]",
+        "[yes]",
+        "[1e+3]",
+        "[safe, 2026-11-30]",
     ] {
         for key in ["scope", "lenses"] {
             for replace_line in [false, true] {
@@ -901,7 +1082,7 @@ fn append_key_item_inserts_one_item_in_each_form_and_keeps_every_other_byte() {
         // Flow, an empty list: no previous style, so plain where it reads back.
         (
             "verified: []",
-            "verified: [{at: 2026-11-21T10:00:00+13:00, by: claude/b}]",
+            "verified: [{at: '2026-11-21T10:00:00+13:00', by: claude/b}]",
         ),
         // Block entries of flow mappings, indented, before a trailing comment.
         (
@@ -964,12 +1145,11 @@ fn append_key_item_quotes_values_by_set_key_field_rules() {
         "{}",
         out.candidate
     );
-    // `:` and `+` in a timestamp: plain in a block mapping item with no
-    // previous style, and it reads back as the same text.
+    // A timestamp stays text in YAML 1.1 even with no previous quote style.
     let source = tracker("verified:\n- by: a\n  at: b", "\n");
     let out = append_verified(&source, json!({"by": "c", "at": AT})).unwrap();
     assert!(
-        out.candidate.contains(&format!("- by: c\n  at: {AT}\n")),
+        out.candidate.contains(&format!("- by: c\n  at: '{AT}'\n")),
         "{}",
         out.candidate
     );
@@ -1009,7 +1189,7 @@ fn append_key_item_adds_an_absent_key_under_the_document_guard() {
         let fence = format!("status: active{nl}---");
         let want = source.replacen(
             &fence,
-            &format!("status: active{nl}verified: [{{at: {AT}, by: claude/b}}]{nl}---"),
+            &format!("status: active{nl}verified: [{{at: '{AT}', by: claude/b}}]{nl}---"),
             1,
         );
         assert_eq!(out.candidate, want);
@@ -1022,7 +1202,7 @@ fn append_key_item_adds_an_absent_key_under_the_document_guard() {
         // The added key then takes appends of its own.
         let again = append_verified(&out.candidate, json!({"by": "c", "at": "d"})).unwrap();
         assert!(again.candidate.contains(&format!(
-            "verified: [{{at: {AT}, by: claude/b}}, {{at: d, by: c}}]"
+            "verified: [{{at: '{AT}', by: claude/b}}, {{at: 'd', by: c}}]"
         )));
     }
 }
@@ -1377,7 +1557,10 @@ fn native_key_ops_plan_what_record_writes_share() {
     let field = set(source, "at", json!("2026-12-01T00:00:00Z"))
         .unwrap()
         .candidate;
-    assert_eq!(field, source.replace("2026-10-01", "2026-12-01"));
+    assert_eq!(
+        field,
+        source.replace("2026-10-01T00:00:00Z", "'2026-12-01T00:00:00Z'")
+    );
     let removed = delete(source, "rank").unwrap().candidate;
     assert_eq!(removed, source.replace("rank: 1\n", ""));
     // The record write makes those same three edits in one change.
@@ -1386,7 +1569,7 @@ fn native_key_ops_plan_what_record_writes_share() {
         out,
         source
             .replace("'old'", "'new'")
-            .replace("2026-10-01", "2026-12-01")
+            .replace("2026-10-01T00:00:00Z", "'2026-12-01T00:00:00Z'")
             .replace("rank: 1\n", "")
     );
 }
@@ -1409,9 +1592,9 @@ fn a_forged_combined_append_is_refused_by_the_intent_gate() {
         landed,
         source
             .replace("status: old", "status: new")
-            .replace("rank: 1\n", "  - {by: kim, at: 2026-12-01T00:00:00Z}\n")
+            .replace("rank: 1\n", "  - {by: kim, at: '2026-12-01T00:00:00Z'}\n")
     );
-    let entry = "  - {by: kim, at: 2026-12-01T00:00:00Z}\n";
+    let entry = "  - {by: kim, at: '2026-12-01T00:00:00Z'}\n";
     let rank = span_of(source, "rank: 1\n");
     let coalesced = move |splices: &mut Vec<edit::Splice>| -> usize {
         splices.iter().position(|s| s.span == rank).unwrap()
@@ -1423,7 +1606,7 @@ fn a_forged_combined_append_is_refused_by_the_intent_gate() {
             "spacing",
             Box::new(move |splices| {
                 let i = coalesced(splices);
-                splices[i].text = "  - { by: kim, at: 2026-12-01T00:00:00Z }\n".into();
+                splices[i].text = "  - { by: kim, at: '2026-12-01T00:00:00Z' }\n".into();
             }),
         ),
         // The existing entry's comment dropped by widening the splice.

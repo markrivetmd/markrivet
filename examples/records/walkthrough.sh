@@ -57,8 +57,10 @@ echo "$result" | expect '.status == "applied" and (.ops[0].revision | startswith
 next=$(echo "$result" | jq -r '.ops[0].revision')
 old_entry='  - {by: "human:wren", at: 2026-11-02T10:00:00Z}'
 want=${before/$'\n'status: draft$'\n'/$'\n'status: current$'\n'}
-want=${want/$'\n'stale_after: 2026-12-31T00:00:00Z$'\n'/$'\n'stale_after: 2027-06-30T00:00:00Z$'\n'}
-want=${want/$'\n'$old_entry$'\n'/$'\n'$old_entry$'\n''  - {by: "human:wren", at: 2026-11-28T09:00:00Z}'$'\n'}
+new_stale_after="stale_after: '2027-06-30T00:00:00Z'"
+want=${want/$'\n'stale_after: 2026-12-31T00:00:00Z$'\n'/$'\n'$new_stale_after$'\n'}
+new_entry="  - {by: \"human:wren\", at: '2026-11-28T09:00:00Z'}"
+want=${want/$'\n'$old_entry$'\n'/$'\n'$old_entry$'\n'$new_entry$'\n'}
 printf '%s' "$want" > "$work/want.md"
 cmp -s "$work/want.md" "$C" || { echo "the write changed other bytes" >&2; diff "$work/want.md" "$C" >&2; exit 1; }
 cmp -s <(body "$work/before.md") <(body "$C") || { echo "the body changed" >&2; exit 1; }

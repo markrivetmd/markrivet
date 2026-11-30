@@ -16,6 +16,65 @@ fn key_guard(root: &Path, key: &str) -> Value {
 }
 
 #[test]
+fn yaml11_scalar_encoding_preserves_file_bytes_and_refused_writes() {
+    let root = project("yaml11-scalar-encoding");
+    for nl in ["\n", "\r\n"] {
+        let source =
+            "---\nvalue: old # kept\nstatus: active\n---\n# Widgets\n\n- [ ] Synthetic action.\n"
+                .replace('\n', nl);
+        std::fs::write(root.join(FILE), source).unwrap();
+        stamp(&root, FILE);
+        let before = read(&root, FILE);
+        for text in [
+            "2026-02-30",
+            "2026-11-30",
+            "2026-11-30T10:00:00+13:00",
+            "=",
+            "1e+3",
+            "yes",
+        ] {
+            std::fs::write(root.join(FILE), &before).unwrap();
+            let request = json!({
+                "path": FILE, "select": {"kind": "frontmatter_key", "key": "value"},
+                "content": text, "guard": key_guard(&root, "value")
+            });
+            let (code, out) = rivet(&root, "set", request.clone());
+            assert_eq!(code, 0, "{out}");
+            let after = before.replacen("value: old", &format!("value: '{text}'"), 1);
+            assert_eq!(read(&root, FILE), after);
+            let (code, out) = rivet(&root, "set", request);
+            assert_eq!(code, 2, "{out}");
+            assert_eq!(out["error"]["code"], "guard_conflict");
+            assert_eq!(read(&root, FILE), after);
+        }
+        std::fs::write(root.join(FILE), &before).unwrap();
+        let files = snapshot(&root);
+        for spelling in ["1e+3", "1e-3", "1e9999"] {
+            let value: Value = serde_json::from_str(spelling).unwrap();
+            for preview in [true, false] {
+                let (code, out) = rivet(
+                    &root,
+                    "set",
+                    json!({
+                        "path": FILE, "select": {"kind": "frontmatter_key", "key": "value"},
+                        "content": value, "guard": key_guard(&root, "value"), "preview": preview
+                    }),
+                );
+                assert_eq!(code, 2, "{out}");
+                assert_eq!(out["error"]["code"], "unsupported_syntax");
+                assert!(
+                    out["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("exponent")
+                );
+                assert_eq!(snapshot(&root), files);
+            }
+        }
+    }
+}
+
+#[test]
 fn documented_mapping_and_delete_commands_preserve_bytes_and_check_their_own_guards() {
     let root = project("frontmatter-write-commands");
     for mapping in [
@@ -427,7 +486,28 @@ fn yaml_invalid_shapes_exit_1_and_refusals_leave_the_project_untouched() {
         ));
     }
     for token in [
-        "", " a", "a # c", "[a] x", "{}", "[[a]]", "&x a", "a\nb", "~", "0x10",
+        "",
+        " a",
+        "a # c",
+        "[a] x",
+        "{}",
+        "[[a]]",
+        "&x a",
+        "a\nb",
+        "~",
+        "0x10",
+        "2026-02-30",
+        "2026-11-30",
+        "=",
+        "yes",
+        "1e+3",
+        "1.0e3",
+        "[2026-02-30]",
+        "[=]",
+        "[yes]",
+        "[1e+3]",
+        "<<",
+        "[<<]",
     ] {
         refused.push((
             json!({"op": "set_key_yaml", "key": "scope", "yaml": token, "guard": scope}),

@@ -277,6 +277,17 @@ pub(crate) fn raw_token(raw: &str) -> Option<Value> {
     }
     let line = format!("k: {raw}");
     let read = key_line_token(&line)?;
+    // Raw writes preserve the supplied bytes, so refuse ambiguous plain
+    // tokens instead of silently adding quotes. Scan values inside lists too.
+    let mut scanner = Scanner::new(raw.chars());
+    while let Some(token) = scanner.next_token().ok()? {
+        if let TokenType::Scalar(TScalarStyle::Plain, text) = token.1 {
+            let value = plain_value(&text)?;
+            if !portable_plain_scalar(&text, &value) {
+                return None;
+            }
+        }
+    }
     (read.token
         == Span {
             start: 3,
@@ -1264,6 +1275,52 @@ pub(crate) fn render_item(
         .collect()
 }
 
+/// Whether a plain value keeps its JSON type in YAML 1.1 as well as Rivet.
+/// Dates are checked lexically: even an impossible date can get a timestamp
+/// tag and make a YAML loader fail. This is a write rule, never a read rule.
+fn portable_plain_scalar(text: &str, value: &Value) -> bool {
+    match value {
+        Value::String(_) => {
+            let mut date = text.splitn(3, '-');
+            let year = date.next().unwrap_or("");
+            let month = date.next().unwrap_or("");
+            let day = date.next().unwrap_or("");
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            let date_like = year.len() == 4
+                && digits(year)
+                && (1..=2).contains(&month.len())
+                && digits(month)
+                && day.starts_with(|c: char| c.is_ascii_digit());
+            !text.is_empty()
+                && !date_like
+                && !matches!(
+                    text.to_ascii_lowercase().as_str(),
+                    "y" | "n"
+                        | "yes"
+                        | "no"
+                        | "on"
+                        | "off"
+                        | "true"
+                        | "false"
+                        | "null"
+                        | "~"
+                        | "="
+                        | "<<"
+                )
+        }
+        Value::Number(_) => {
+            // YAML 1.1 floats need a decimal point and an explicit exponent
+            // sign. Do not rewrite arbitrary-precision JSON number spellings.
+            text.split_once(['e', 'E'])
+                .is_none_or(|(mantissa, exponent)| {
+                    mantissa.contains('.') && exponent.starts_with(['+', '-'])
+                })
+        }
+        Value::Bool(_) | Value::Null => true,
+        _ => false,
+    }
+}
+
 fn render_scalar_with(
     style: &str,
     value: &Value,
@@ -1281,18 +1338,17 @@ fn render_scalar_with(
             match style {
                 "SingleQuoted" => vec![single, double],
                 "DoubleQuoted" => vec![double, single],
-                _ if s.is_empty()
-                    || matches!(
-                        s.to_ascii_lowercase().as_str(),
-                        "y" | "n" | "yes" | "no" | "on" | "off" | "true" | "false" | "null" | "~"
-                    ) =>
-                {
-                    vec![single, double]
-                }
+                _ if !portable_plain_scalar(s, value) => vec![single, double],
                 _ => vec![s.clone(), single, double],
             }
         }
-        Value::Bool(_) | Value::Null | Value::Number(_) => vec![value.to_string()],
+        Value::Bool(_) | Value::Null | Value::Number(_) => {
+            let text = value.to_string();
+            if !portable_plain_scalar(&text, value) {
+                return None;
+            }
+            vec![text]
+        }
         _ => return None,
     };
     candidates.into_iter().find(|text| accepts(text))

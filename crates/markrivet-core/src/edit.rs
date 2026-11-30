@@ -434,7 +434,8 @@ pub(crate) fn keys_remain(left: usize) -> Result<(), Diagnostic> {
 fn unrenderable() -> Diagnostic {
     err(
         ErrorCode::UnsupportedSyntax,
-        "value cannot be written as a single-line JSON-compatible YAML scalar",
+        "value cannot be written as a single-line YAML 1.1-compatible JSON scalar; \
+         exponent numbers need a decimal point and an explicit exponent sign",
     )
 }
 
@@ -647,7 +648,9 @@ fn unsupported_token(raw: &str) -> Diagnostic {
         ErrorCode::UnsupportedSyntax,
         format!(
             "yaml {raw:?} is not one single-line JSON-compatible YAML scalar or flat flow \
-             sequence of them, with nothing around it"
+             sequence of them, with nothing around it; quote strings ambiguous in YAML 1.1 \
+             (dates, timestamps, booleans, = and <<); exponent numbers need a decimal point \
+             and an explicit exponent sign"
         ),
     )
 }

@@ -8562,7 +8562,7 @@ fn yaml_sibling_write_survives() {
         let b = spawn(
             &root,
             "write",
-            &yaml_set(target, "[x, y]", &guard, false),
+            &yaml_set(target, "[x, 'y']", &guard, false),
             &[b_pause.env()],
         );
         wait_for_writer_lock(&root, &b);
@@ -8574,7 +8574,11 @@ fn yaml_sibling_write_survives() {
         yaml_applied(b);
         assert_eq!(
             read(&root, WIDGETS),
-            after_a.replacen(&format!("{target}: {old}"), &format!("{target}: [x, y]"), 1),
+            after_a.replacen(
+                &format!("{target}: {old}"),
+                &format!("{target}: [x, 'y']"),
+                1
+            ),
             "{name}: B re-read under the lock and kept A's bytes"
         );
         assert_eq!(yaml_stays(&root), stays, "{name}");

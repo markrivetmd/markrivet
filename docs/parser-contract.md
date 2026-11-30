@@ -40,12 +40,18 @@ local lexical scan supplies exact value spans. Keys are unique and top level.
 
 **Writable**: single-line scalars, being plain or quoted strings, lowercase
 JSON booleans and null, JSON numbers with arbitrary precision, and a calendar
-date, which reads as its own text and writes back unquoted. A key write
+date, which reads as its own text and writes back quoted. A key write
 renders one scalar, keeps the old quoting when it decodes to the same value,
 and re-parses the line. String values matching YAML 1.1 boolean spellings
 (`y`, `n`, `yes`, `no`, `on`, `off`, `true`, `false`) or null spellings (`~`,
 `null`, or empty), in any capitalization, render quoted. This applies to
-both setting a key and inserting one.
+both setting a key and inserting one, mapping fields, appended entries and
+rendered flow-list elements. The same shared write-only predicate quotes `=`,
+`<<` and date-like strings, including invalid dates and timestamps, so YAML 1.1
+readers neither construct date objects nor fail while constructing them.
+Numbers retain their arbitrary-precision JSON spelling; a number with an
+exponent is refused unless its mantissa has a decimal point and its exponent
+has an explicit sign, as required for a YAML 1.1 float. The reader is unchanged.
 
 **Readable collections and empty values**: an empty value, and flow and block sequences and mappings at either indentation, nested to a bounded depth,
 read by recursive descent over the scanner's tokens. A `key: scalar` line is a
@@ -68,8 +74,12 @@ through `Scalar::writable`, which keeps describing `set`. The token is read as
 the value of a synthetic `k: TOKEN` line by `key_line_token`, which must
 consume it exactly: a scalar through the same line parser as a writable key, a
 flow sequence through the same recursive reader, flat and on one line. The
-read spans are not reused for the target, because a flow collection's read
-extent runs to the field's end and can take in a comment, later comment lines
+write-only portability check scans every plain value token, including list
+elements, and refuses strings or number spellings ambiguous in YAML 1.1.
+Callers must supply quoted text or a compatible number spelling; raw writes
+never silently re-encode their tokens. This check does not affect existing
+file reads. The read spans are not reused for the target, because a flow
+collection's read extent runs to the field's end and can take in a comment, later comment lines
 or more value lines. Instead `key_line_token` reads the key's first line alone
 and returns the token's exact span; for a sequence that is the scanner's own
 `[` and `]` tokens, whose columns count characters and are converted to byte

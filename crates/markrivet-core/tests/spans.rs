@@ -442,7 +442,7 @@ fn plain_scalars_that_start_like_numbers() {
 }
 
 /// A calendar date is a YAML timestamp with no JSON type. It reads as its own
-/// text and writes back unquoted, so `updated:` keeps the shape the file had.
+/// text and stays writable; the value emitter quotes it on subsequent writes.
 #[test]
 fn a_bare_date_reads_as_text_and_stays_writable() {
     let source = "---\nupdated: 2026-09-06\n---\nbody\n";

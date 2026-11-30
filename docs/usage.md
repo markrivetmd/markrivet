@@ -1611,8 +1611,9 @@ no `new` or `allow_drop` field and returns the section revision.
 
 Adds a top-level frontmatter key the document does not have, as one
 `key: value` line after the last field (after a block list's items, too).
-The value is a JSON string, number, boolean or null, written plain where it
-reads back the same and quoted otherwise. The guard is the document's
+The value is a JSON string, number, boolean or null. Strings are written plain
+where they keep their type in Rivet and YAML 1.1 readers, and quoted otherwise
+([value encoding](#supported-syntax-and-limits)). The guard is the document's
 revision. An existing key is refused with `already_exists` (change it with
 `set` and its own guard); a document with no frontmatter is refused with
 `unsupported_syntax`; a key must be ASCII letters, digits, `_`, `-` or `.`,
@@ -1703,14 +1704,15 @@ carry no order through the CLI). Each value is rendered as `set_key_field`
 renders one, in the item's own flow or block context: plain where it reads back
 the same, and keeping the last item's quote style for that key when one does,
 so a single-quoted `at` stays single-quoted. A string reading as a YAML 1.1
-boolean or null is quoted, and one holding a line break or control character is
-refused with `unsupported_syntax`.
+boolean, null or timestamp, or the special tokens `=` and `<<`, is quoted.
+A value holding a line break or control character is refused with
+`unsupported_syntax`.
 
 When the key is absent, the guard is the document revision and the key is
 added as one `key: [{...}]` line after the last field, under `add_key`'s rules
 (`unsupported_syntax` without frontmatter, `invalid_request` for a bad key
-name). With no previous item, values follow plain rendering, so a timestamp
-with `:` and `+` is written unquoted, which Rivet reads back as text. A guard
+name). With no previous item, the shared value encoding still quotes dates
+and timestamps so YAML 1.1 readers keep them as text. A guard
 of the other kind is stale either way: an absent key's guard after someone else
 adds it, or a key revision after the key is deleted, returns `guard_conflict`.
 
@@ -1749,14 +1751,18 @@ on the line after the first.
 Write the caller's exact YAML value token to a top-level key. `yaml` is a
 string holding one physical line: a JSON-compatible scalar or a flat flow
 sequence of them, such as `[]`, `[a, 'b c', 1, true, null]` (an optional
-trailing comma is accepted), `'it''s'`, `"x"` or `2026-11-13`. The token is
+trailing comma is accepted), `'it''s'`, `"x"` or `'2026-11-13'`. The token is
 copied byte for byte, so its quote choice, escaping and spacing are kept, and a
 list reads back from `get` as a JSON array, never as a bracketed string. Tokens
 follow the reader's own rules ([§ Supported syntax and
 limits](#supported-syntax-and-limits)): a YAML-only number or keyword (`0x10`,
-`~`) is refused, a calendar date reads as a string, and a quoted `#`, `]` or
-`,` belongs to its string. No quoting or rendering is applied, so a token that
-means the same value with different quotes still changes the bytes.
+`~`) is refused, and a quoted `#`, `]` or `,` belongs to its string. Raw writes
+also refuse plain tokens whose type differs in YAML 1.1, including dates,
+timestamps, `=`, `<<`, `yes` and exponent numbers without a decimal point or
+explicit exponent sign (`1e+3`, `1.0e3`). Quote text, including these tokens inside lists;
+write numbers with a compatible spelling such as `1.0e+3`. These write checks
+do not change how existing files read. No quoting or rendering is applied, so a
+token that means the same value with different quotes still changes the bytes.
 
 Refused with `unsupported_syntax`: an empty token, whitespace around it, a
 comment or anything else after it, a raw control character or line break,
@@ -3493,12 +3499,17 @@ new engine before adding one.
   - **Read and written**: single-line scalars, being strings, JSON numbers,
     `true`/`false`/`null`, and a calendar date (`updated: 2026-09-06`, a YAML
     timestamp rather than a JSON type). A date reads as its own text and
-    writes back unquoted, so `updated` keeps the shape the file had. A
-    timestamp (`2026-12-31T00:00:00Z`) reads as its own text too.
+    writes back quoted. A timestamp (`2026-12-31T00:00:00Z`) reads as its own
+    text too.
     Strings matching YAML 1.1 booleans (`y`, `n`, `yes`, `no`, `on`, `off`,
     `true`, `false`, in any capitalization) or null spellings (`~`, `null`,
     in any capitalization, or an empty string) are quoted when written, so
-    other YAML readers preserve their string type.
+    other YAML readers preserve their string type. The same rule quotes dates,
+    timestamps (including invalid date-like strings such as `2026-02-30`),
+    `=` and `<<`. Numbers keep their JSON spelling; exponent numbers that would
+    read as text in YAML 1.1 are refused with `unsupported_syntax`. Use a decimal point
+    and an explicit exponent sign, as in `1.0e+3`. Existing file reads keep
+    accepting JSON number spellings such as `1e+3` and unquoted dates as before.
   - **Read, with limited writes**: an empty value, and collections of those same scalars:
     flow or block lists and mappings, at either indentation and nested
     (`aliases: [a, b]`, a `generated:` mapping of `by` and `at`, `verified` as

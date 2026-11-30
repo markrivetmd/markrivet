@@ -195,7 +195,7 @@ fn add_key(src: &str, key: &str, value: Value) -> Result<Outcome, Diagnostic> {
 fn add_key_writes_one_line_before_the_closing_fence() {
     let at = DOC.find("---\n\n# Widgets").unwrap();
     for (value, line) in [
-        (json!("2026-10-10"), "updated: 2026-10-10\n"),
+        (json!("2026-10-10"), "updated: '2026-10-10'\n"),
         (json!("a: b"), "updated: 'a: b'\n"),
         (json!(3), "updated: 3\n"),
         (json!(true), "updated: true\n"),
