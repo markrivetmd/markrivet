@@ -4115,6 +4115,73 @@ fn marker_shaped_text_in_a_code_span_is_content() {
     }
 }
 
+#[test]
+fn a_stay_after_a_reference_definition_never_silently_disappears() {
+    let root = project("reference-definition-stay");
+    let source = "# Tasks\n\n## Action\n\n[r]: /u\nText [r]. <!-- stay:Refdef01 -->\n";
+    std::fs::write(root.join(WIDGETS), source).unwrap();
+    for (command, request) in [
+        (
+            "get",
+            json!({"path": WIDGETS, "select": {"kind": "id", "id": "Refdef01"}}),
+        ),
+        ("map", json!({"path": WIDGETS})),
+        (
+            "stamp",
+            json!({"path": WIDGETS, "select": {"kind": "document"},
+            "guard": format!("rivet:v1:document:{}", "0".repeat(32))}),
+        ),
+        (
+            "set",
+            json!({"path": WIDGETS, "select": {"kind": "id", "id": "Refdef01"},
+            "guard": format!("rivet:v1:block:{}", "0".repeat(32)), "content": "Changed."}),
+        ),
+    ] {
+        let (code, out) = rivet(&root, command, request);
+        assert_eq!(code, 2, "{command}: {out}");
+        assert_eq!(
+            out["error"]["code"], "unsupported_syntax",
+            "{command}: {out}"
+        );
+        assert_eq!(out["error"]["path"], WIDGETS, "{command}: {out}");
+        assert_eq!(out["error"]["line"], 6, "{command}: {out}");
+        assert_eq!(read(&root, WIDGETS), source, "{command}");
+    }
+    let (code, out) = rivet(&root, "doctor", json!({"paths": [WIDGETS]}));
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["complete"], false, "{out}");
+    assert!(
+        out["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["path"] == WIDGETS
+                && d["line"] == 6
+                && d["code"] == "file_read_or_parse"
+                && d["message"].as_str().unwrap().contains("inline position")),
+        "{out}"
+    );
+    assert_eq!(read(&root, WIDGETS), source);
+
+    // The suggested blank line keeps the same authored stay and makes it
+    // resolvable. A refused write has neither duplicated nor moved its bytes.
+    let repaired = source.replace("[r]: /u\nText", "[r]: /u\n\nText");
+    std::fs::write(root.join(WIDGETS), &repaired).unwrap();
+    let (code, out) = rivet(
+        &root,
+        "get",
+        json!({"path": WIDGETS, "select": {"kind": "id", "id": "Refdef01"}}),
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["target"]["id"], "Refdef01");
+    assert!(
+        out["text"]
+            .as_str()
+            .unwrap()
+            .contains("<!-- stay:Refdef01 -->")
+    );
+}
+
 mod analytics_cases;
 
 #[test]

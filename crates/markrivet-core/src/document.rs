@@ -351,6 +351,51 @@ fn split_count(body: &str) -> usize {
         .sum()
 }
 
+/// A one-line marker node whose reported bytes are not its literal. Refuse
+/// instead of silently treating a real comment as content.
+fn misplaced_inline<'a>(node: &'a AstNode<'a>, span: Span, source: &str) -> bool {
+    let data = node.data.borrow();
+    let NodeValue::HtmlInline(literal) = &data.value else {
+        return false;
+    };
+    // A definition's title can quote the same bytes at the erroneous inline
+    // position. Check the paragraph's physical end as well: its last inline
+    // still ends early even when that byte comparison happens to match.
+    let early = node.ancestors().skip(1).any(|parent| {
+        let data = parent.data.borrow();
+        matches!(data.value, NodeValue::Paragraph)
+            && parent.last_child().is_some_and(|last| {
+                last_line(last.data.borrow().sourcepos) < last_line(data.sourcepos)
+            })
+    });
+    (early || source.get(span.start..span.end) != Some(literal.as_str()))
+        && !literal.contains(['\n', '\r'])
+        && markstay::find_markers(literal, 0)
+            .iter()
+            .any(|m| m.syntax == markstay::Syntax::Html && m.raw == *literal)
+}
+
+fn misplaced_count(body: &str) -> usize {
+    let arena = Arena::new();
+    let options = crate::markdown::options(crate::markdown::ParseMode::Document);
+    let lines = markers::line_starts(body);
+    parse_document(&arena, body, &options)
+        .descendants()
+        .filter(|node| {
+            let data = node.data.borrow();
+            if !matches!(data.value, NodeValue::HtmlInline(_)) {
+                return false;
+            }
+            let p = data.sourcepos;
+            let span = Span {
+                start: lines[p.start.line - 1] + p.start.column - 1,
+                end: lines[p.end.line - 1] + p.end.column,
+            };
+            misplaced_inline(node, span, body)
+        })
+        .count()
+}
+
 /// Where the first live split marker of `body` opens. The parser's positions
 /// do not say: after a link reference definition its inline lines are early,
 /// and code can quote the same text. So ask it which opener it depends on:
@@ -358,15 +403,22 @@ fn split_count(body: &str) -> usize {
 /// and is no marker, and renaming the openers up to the first live split one
 /// is what first lowers the count. Only a refused file pays for the parses.
 fn locate_split(body: &str) -> Option<usize> {
+    locate_marker(body, split_count)
+}
+
+/// Rename opener prefixes without changing Markdown structure; the first
+/// prefix that lowers the count locates the real comment, even beside code
+/// quoting identical marker text. Only a refused file pays for these parses.
+fn locate_marker(body: &str, count: impl Fn(&str) -> usize) -> Option<usize> {
     let openers = markers::split_openers(body);
-    let total = split_count(body);
+    let total = count(body);
     let first = openers.partition_point(|&(_, last)| {
         let mut renamed = body.as_bytes().to_vec();
         for &(_, s) in openers.iter().take_while(|&&(_, s)| s <= last) {
             renamed[s] = b'S';
         }
         let renamed = String::from_utf8(renamed).expect("one ASCII byte replaces another");
-        split_count(&renamed) == total
+        count(&renamed) == total
     });
     openers.get(first).map(|&(at, _)| at)
 }
@@ -468,6 +520,7 @@ impl Document {
         let mut html_inline = vec![];
         let mut code = vec![];
         let mut split = false;
+        let mut misplaced = false;
         for node in root.descendants().skip(1) {
             let data = node.data.borrow();
             split = split || split_live(&data.value) > 0;
@@ -485,7 +538,11 @@ impl Document {
             };
             match data.value {
                 NodeValue::HtmlBlock(_) => html_blocks.push(lines()),
-                NodeValue::HtmlInline(_) => html_inline.push(exact()),
+                NodeValue::HtmlInline(_) => {
+                    let span = exact();
+                    misplaced = misplaced || misplaced_inline(node, span, source);
+                    html_inline.push(span);
+                }
                 NodeValue::CodeBlock(_) => code.push(lines()),
                 NodeValue::Code(_) => code.push(exact()),
                 _ => {}
@@ -502,6 +559,16 @@ impl Document {
                     at,
                     SyntaxCause::MultiLineMarker,
                 );
+            }
+            return Err(d);
+        }
+        if misplaced {
+            let mut d = Diagnostic::new(
+                ErrorCode::UnsupportedSyntax,
+                "stay marker inline position disagrees with source; separate the reference definition from its paragraph with a blank line",
+            );
+            if let Some(at) = locate_marker(body, misplaced_count) {
+                d = d.with_line(doc.file_line(body_start + at));
             }
             return Err(d);
         }

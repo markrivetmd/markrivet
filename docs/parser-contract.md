@@ -251,6 +251,15 @@ children:
   follows the tree adapter's reading (§5.4 leaves the non-fence cases to the
   tool). Inside an HTML block recognition is lexical, as it is for every
   markstay reader, so a marker-shaped attribute value there is a live marker.
+- An inline HTML marker whose reported source bytes differ from its literal,
+  or whose paragraph's last inline ends before the paragraph's physical end,
+  makes the document unreadable with `unsupported_syntax` and its physical
+  line (no column or `supported_form`). comrak 0.55 reports inline positions
+  early after a link reference definition in the same paragraph. Rivet
+  refuses this shape rather than silently dropping a marker the pinned
+  markstay grammar reads. A blank line between definition and paragraph
+  avoids the limitation. Location uses the same opener-renaming count as
+  split markers below, so code quoting identical text does not mislocate it.
 - Top-level CommonMark nodes are blocks. An HTML block holding only markers
   binds its markers to the preceding content block, across blank lines, or is
   an orphan. Markers inside a block without `subhash` bind to that block.

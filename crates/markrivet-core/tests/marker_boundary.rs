@@ -30,6 +30,97 @@ fn unknown_keys_and_invalid_child_evidence_survive_scanning() {
     assert!(!markers[0].is_block_stay());
 }
 
+#[test]
+fn one_line_stays_after_reference_definitions_are_read_or_located_refusals() {
+    let reference = "[r]: /u\nText [r]. <!-- stay:Refdef01 -->\n";
+    assert!(
+        markstay::build_anchors(reference)
+            .iter()
+            .any(|a| a.id == "Refdef01")
+    );
+    let cases = [
+        (
+            "title-decoy-at-reported-position",
+            "[r]: /u \"<!-- stay:Refdef01 -->\"\n123456789<!-- stay:Refdef01 -->\n",
+            2,
+        ),
+        ("simple", "[r]: /u\nText [r]. <!-- stay:Refdef01 -->\n", 2),
+        (
+            "two-definitions",
+            "[r]: /u\n[s]: /v\nText [s]. <!-- stay:Refdef01 -->\n",
+            3,
+        ),
+        (
+            "title",
+            "[r]: /u\n  \"title\"\nText [r]. <!-- stay:Refdef01 -->\n",
+            3,
+        ),
+        (
+            "quote",
+            "> [r]: /u\n> Text [r]. <!-- stay:Refdef01 -->\n",
+            2,
+        ),
+        ("item", "- [r]: /u\n  Text [r]. <!-- stay:Refdef01 -->\n", 2),
+        (
+            "child",
+            "- [r]: /u\n  Text [r]. <!-- stay:Refdef01 subhash=sha256:1234 -->\n",
+            2,
+        ),
+        (
+            "frontmatter",
+            "\u{feff}---\r\nk: v\r\n---\r\n[r]: /u\r\nText [r]. <!-- stay:Refdef01 -->\r\n",
+            5,
+        ),
+        (
+            "no-final-newline",
+            "[r]: /u\nText [r]. <!-- stay:Refdef01 -->",
+            2,
+        ),
+        (
+            "code-decoy",
+            "`<!-- stay:Refdef01 -->`\n\n[r]: /u\nText [r]. <!-- stay:Refdef01 -->\n",
+            4,
+        ),
+        (
+            "inline-decoy",
+            "[r]: /u\n`<!-- stay:Refdef01 -->` then <!-- stay:Refdef01 -->\n",
+            2,
+        ),
+        (
+            "malformed",
+            "[r]: /u\nText [r]. <!-- stay:hash=sha256:1234 -->\n",
+            2,
+        ),
+    ];
+    for (name, source, line) in cases {
+        // The pinned grammar reads the marker. Rivet's refusal is an explicit
+        // tree-position limitation, not a different marker grammar.
+        assert!(!markstay::find_markers(source, 0).is_empty(), "{name}");
+        let error = refusal(name, source);
+        assert_eq!(error["code"], "unsupported_syntax", "{name}: {error}");
+        assert_eq!(error["path"], "a.md", "{name}: {error}");
+        assert_eq!(error["line"], line, "{name}: {error}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("inline position"),
+            "{name}: {error}"
+        );
+    }
+    for source in [
+        "[r]: /u\n\nText [r]. <!-- stay:Refdef01 -->\n",
+        "[r]: /u\n`<!-- stay:Refdef01 -->`\n",
+        "[r]: /u\nText <i title=\"<!-- stay:Refdef01 -->\">x</i>\n",
+        "[r]: /u\nText <!-- ordinary comment -->\n",
+        "[r]: /u\n\n```\n<!-- stay:Refdef01 -->\n```\n",
+    ] {
+        let doc = Document::parse(source).unwrap();
+        let expected = usize::from(source.contains("\n\nText"));
+        assert_eq!(doc.markers.len(), expected, "{source}");
+    }
+}
+
 /// The refusal `map` gives for `source`, read from a file of its own.
 fn refusal(name: &str, source: &str) -> Value {
     let dir = test_support::scratch(&format!("split-{name}"));
