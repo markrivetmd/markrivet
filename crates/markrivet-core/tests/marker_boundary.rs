@@ -40,6 +40,21 @@ fn one_line_stays_after_reference_definitions_are_read_or_located_refusals() {
     );
     let cases = [
         (
+            "setext",
+            "[r]: /u\nHeading <!-- stay:Refdef01 -->\n===\n",
+            2,
+        ),
+        (
+            "setext-title-decoy",
+            "[r]: /u \"<!-- stay:Refdef01 -->\"\n123456789<!-- stay:Refdef01 -->\n===\n",
+            2,
+        ),
+        (
+            "setext-level-two",
+            "[r]: /u \"<!-- stay:Refdef01 -->\"\n123456789<!-- stay:Refdef01 -->\n---\n",
+            2,
+        ),
+        (
             "title-decoy-at-reported-position",
             "[r]: /u \"<!-- stay:Refdef01 -->\"\n123456789<!-- stay:Refdef01 -->\n",
             2,
@@ -109,6 +124,7 @@ fn one_line_stays_after_reference_definitions_are_read_or_located_refusals() {
         );
     }
     for source in [
+        "[r]: /u\n\nHeading <!-- stay:Refdef01 -->\n===\n",
         "[r]: /u\n\nText [r]. <!-- stay:Refdef01 -->\n",
         "[r]: /u\n`<!-- stay:Refdef01 -->`\n",
         "[r]: /u\nText <i title=\"<!-- stay:Refdef01 -->\">x</i>\n",
@@ -116,7 +132,7 @@ fn one_line_stays_after_reference_definitions_are_read_or_located_refusals() {
         "[r]: /u\n\n```\n<!-- stay:Refdef01 -->\n```\n",
     ] {
         let doc = Document::parse(source).unwrap();
-        let expected = usize::from(source.contains("\n\nText"));
+        let expected = usize::from(source.contains("\n\nText") || source.contains("\n\nHeading"));
         assert_eq!(doc.markers.len(), expected, "{source}");
     }
 }

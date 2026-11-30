@@ -2198,11 +2198,11 @@ tools read the same ids:
 - A document with a multi-line or overlapping marker cannot be read or
   written; one with a live MDX-form marker can be read but not written.
   Rivet refuses rather than guessing what such a marker binds to.
-- A one-line marker in a paragraph immediately after a link reference
-  definition is refused with `unsupported_syntax` and the marker's physical
-  line when the parser reports its inline position early. This refusal has
-  no column or `supported_form`. Separate the definition from the paragraph
-  with a blank line, keeping the marker and its id in place. Marker text
+- A one-line marker in a paragraph or setext heading immediately after a link
+  reference definition is refused with `unsupported_syntax` and the marker's
+  physical line when the parser reports its inline position early. This refusal has
+  no column or `supported_form`. Separate the definition from the following
+  block with a blank line, keeping the marker and its id in place. Marker text
   quoted in code remains content.
 - A multi-line marker includes one that a hand edit or a reflow broke where it
   takes a space: after `<!--`, before an attribute or before `-->`. markstay

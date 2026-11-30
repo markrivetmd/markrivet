@@ -359,14 +359,18 @@ fn misplaced_inline<'a>(node: &'a AstNode<'a>, span: Span, source: &str) -> bool
         return false;
     };
     // A definition's title can quote the same bytes at the erroneous inline
-    // position. Check the paragraph's physical end as well: its last inline
-    // still ends early even when that byte comparison happens to match.
+    // position. Check the block's content end as well (before a setext
+    // underline): its last inline still ends early when those bytes match.
     let early = node.ancestors().skip(1).any(|parent| {
         let data = parent.data.borrow();
-        matches!(data.value, NodeValue::Paragraph)
-            && parent.last_child().is_some_and(|last| {
-                last_line(last.data.borrow().sourcepos) < last_line(data.sourcepos)
-            })
+        let content_end = match data.value {
+            NodeValue::Paragraph => last_line(data.sourcepos),
+            NodeValue::Heading(h) if h.setext => last_line(data.sourcepos).saturating_sub(1),
+            _ => return false,
+        };
+        parent
+            .last_child()
+            .is_some_and(|last| last_line(last.data.borrow().sourcepos) < content_end)
     });
     (early || source.get(span.start..span.end) != Some(literal.as_str()))
         && !literal.contains(['\n', '\r'])
@@ -565,7 +569,7 @@ impl Document {
         if misplaced {
             let mut d = Diagnostic::new(
                 ErrorCode::UnsupportedSyntax,
-                "stay marker inline position disagrees with source; separate the reference definition from its paragraph with a blank line",
+                "stay marker inline position disagrees with source; separate the reference definition from the following block with a blank line",
             );
             if let Some(at) = locate_marker(body, misplaced_count) {
                 d = d.with_line(doc.file_line(body_start + at));
