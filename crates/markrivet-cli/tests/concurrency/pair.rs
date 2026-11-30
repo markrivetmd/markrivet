@@ -1753,7 +1753,7 @@ fn pair_unparseable_archive_is_named_at_the_fenced_recheck_and_in_recovery() {
         );
         if recovery {
             let out = s.recover(json!({}), &[]);
-            assert_eq!(out["records"][0]["reason"], "archived_id", "{out}");
+            assert_eq!(out["records"][0]["reason"], "archive_unparsable", "{out}");
             assert_eq!(out["records"][0]["detail"], NAMED, "{out}");
             fence(&s);
         } else {
@@ -1762,7 +1762,10 @@ fn pair_unparseable_archive_is_named_at_the_fenced_recheck_and_in_recovery() {
             assert_eq!(out["error"]["code"], "commit_refused", "{out}");
             assert_eq!(out["error"]["path"], A, "{out}");
             let message = out["error"]["message"].as_str().unwrap();
-            assert!(message.contains(&format!("archived_id: {NAMED}")), "{out}");
+            assert!(
+                message.contains(&format!("archive_unparsable: {NAMED}")),
+                "{out}"
+            );
             assert!(s.records().is_empty());
             assert!(!s.root.join(".git/index.lock").exists());
         }

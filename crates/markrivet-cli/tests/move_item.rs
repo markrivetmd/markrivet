@@ -464,6 +464,23 @@ fn archived_ids_refuse_after_real_collection_and_section_history_copies() {
 }
 
 #[test]
+fn unreadable_or_unparsable_archives_have_their_own_move_reason_and_path() {
+    for blocked in ["# Archive\r", "Text <!-- stay:abcdefgh a=\"b\nc\" -->\n"] {
+        let s = MoveStore::new("tight", false);
+        let mut config = s.config();
+        config["collections"]["actions"]["archive"] = json!(["archive/*.md"]);
+        s.set_config(config);
+        s.commit();
+        std::fs::create_dir(s.root.join("archive")).unwrap();
+        s.put("archive/blocked.md", blocked);
+        let out = s.refuses(s.request(), "move_refused", Some("archive_unparsable"));
+        assert_eq!(out["error"]["path"], "archive/blocked.md", "{out}");
+        assert!(out["error"].get("column").is_none(), "{out}");
+        assert_eq!(s.read("archive/blocked.md"), blocked);
+    }
+}
+
+#[test]
 fn replay_current_state_and_entire_retry_key() {
     let s = MoveStore::new("tight", false);
     let request = s.request();

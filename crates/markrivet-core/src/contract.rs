@@ -194,6 +194,7 @@ pub enum MoveReason {
     ReferenceDefinition,
     DestinationCarriesId,
     ArchivedId,
+    ArchiveUnparsable,
     NewlineMismatch,
     ListShape,
     UnitMatches,
@@ -638,5 +639,24 @@ mod diagnostic_tests {
             .with_path("archive/month")
             .with_path("");
         assert!(reset.path.is_none());
+    }
+
+    #[test]
+    fn move_reasons_round_trip_the_shared_contract() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/request-contract.json")).unwrap();
+        let reasons = cases
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["command"] == "move")
+            .unwrap()["move_reasons"]
+            .as_array()
+            .unwrap();
+        for reason in reasons {
+            let decoded: MoveReason = serde_json::from_value(reason.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), *reason);
+        }
+        assert!(serde_json::from_value::<MoveReason>(serde_json::json!("unknown_reason")).is_err());
     }
 }

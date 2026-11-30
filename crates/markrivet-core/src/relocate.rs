@@ -227,13 +227,7 @@ fn plan_move(
             "destination already carries a unit id",
         ));
     }
-    archive_absent_in(project, config, &ids).map_err(|e| {
-        if e.code == ErrorCode::InvalidRequest {
-            refused(R::ArchivedId, e.message)
-        } else {
-            e
-        }
-    })?;
+    archive_absent_in(project, config, &ids)?;
     let delete = Op::Delete {
         select,
         guard: request.guard.clone(),
@@ -1048,7 +1042,14 @@ impl MoveReceipt {
                 "move bindings or namespaces changed".into(),
             ));
         }
-        archive_absent_in(project, &config, &self.ids).map_err(|e| ("archived_id", e.detail()))
+        archive_absent_in(project, &config, &self.ids).map_err(|e| {
+            let reason = if e.move_reason == Some(crate::MoveReason::ArchiveUnparsable) {
+                "archive_unparsable"
+            } else {
+                "archived_id"
+            };
+            (reason, e.detail())
+        })
     }
 }
 
@@ -1112,17 +1113,23 @@ fn archive_absent_in(
     config: &crate::schema::ProjectConfig,
     ids: &[String],
 ) -> Result<(), Diagnostic> {
+    use crate::MoveReason;
+    let unparsable = |mut e: Diagnostic| {
+        e.code = ErrorCode::MoveRefused;
+        e.with_move_reason(MoveReason::ArchiveUnparsable)
+    };
     let (paths, errors) = crate::schema::files(project, &config.archive_patterns());
     if let Some(e) = errors.into_iter().next() {
-        return Err(e);
+        return Err(unparsable(e));
     }
     for path in paths {
-        let doc = crate::archive::read_archive(project, &path)?;
+        let doc = crate::archive::read_archive(project, &path).map_err(unparsable)?;
         if crate::citations::carries_any(&doc, ids) {
-            return Err(Diagnostic::new(
-                ErrorCode::InvalidRequest,
+            return Err(refused(
+                MoveReason::ArchivedId,
                 format!("archive {path} carries a move id"),
-            ));
+            )
+            .with_path(path));
         }
     }
     Ok(())

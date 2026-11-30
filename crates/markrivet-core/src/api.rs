@@ -1382,7 +1382,10 @@ pub(crate) fn landed(mut body: Value, durable: bool) -> Response {
 pub(crate) fn commit_refused(e: Diagnostic, path: &str, pending: Option<String>) -> Response {
     let e = if matches!(
         e.code,
-        ErrorCode::PolicyConflict | ErrorCode::ListCitationRefused | ErrorCode::UnsupportedSyntax
+        ErrorCode::PolicyConflict
+            | ErrorCode::ListCitationRefused
+            | ErrorCode::UnsupportedSyntax
+            | ErrorCode::ArchiveCopyRefused
     ) && e.path.is_some()
     {
         e
@@ -1766,19 +1769,26 @@ mod request_contract_tests {
     use super::*;
 
     #[test]
-    fn policy_refusals_use_the_source_when_the_root_event_path_is_empty() {
-        for (location, expected) in [
-            (None, "source.md"),
-            (Some(""), "source.md"),
-            (Some("archive/month"), "archive/month"),
+    fn archive_and_policy_refusals_use_the_source_only_when_no_path_is_recorded() {
+        for code in [
+            ErrorCode::PolicyConflict,
+            ErrorCode::ArchiveCopyRefused,
+            ErrorCode::ListCitationRefused,
+            ErrorCode::UnsupportedSyntax,
         ] {
-            let mut error = Diagnostic::new(ErrorCode::PolicyConflict, "synthetic traversal event");
-            if let Some(path) = location {
-                error = error.with_path(path);
+            for (location, expected) in [
+                (None, "source.md"),
+                (Some(""), "source.md"),
+                (Some("archive/month"), "archive/month"),
+            ] {
+                let mut error = Diagnostic::new(code, "synthetic refusal");
+                if let Some(path) = location {
+                    error = error.with_path(path);
+                }
+                let response = commit_refused(error, "source.md", None);
+                assert_eq!(response.body["error"]["path"], expected);
+                assert_eq!(response.exit, 2);
             }
-            let response = commit_refused(error, "source.md", None);
-            assert_eq!(response.body["error"]["path"], expected);
-            assert_eq!(response.exit, 2);
         }
     }
 

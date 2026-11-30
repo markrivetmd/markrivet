@@ -5291,7 +5291,12 @@ fn a_block_in_a_scanned_archive_names_the_file_without_a_position() {
             let before = (s.read(A), s.read(B), s.read(ARCHIVE));
             let (code, out) = s.run(cmd, request, &[]);
             assert_eq!(code, 2, "{cmd}: {out}");
-            assert_eq!(out["error"]["code"], "unsupported_syntax", "{cmd}: {out}");
+            if cmd == "move" {
+                assert_eq!(out["error"]["code"], "move_refused", "{out}");
+                assert_eq!(out["error"]["move_reason"], "archive_unparsable", "{out}");
+            } else {
+                assert_eq!(out["error"]["code"], "unsupported_syntax", "{out}");
+            }
             assert_eq!(out["error"]["path"], OTHER, "{cmd}: {out}");
             assert_unlocated(&out["error"]);
             assert_eq!((s.read(A), s.read(B), s.read(ARCHIVE)), before);
@@ -5398,7 +5403,12 @@ fn a_split_marker_in_a_scanned_file_stops_moves_list_deletes_and_archive_copies(
         let before = (s.snapshot(), s.read(ARCHIVE));
         let (code, out) = s.run(cmd, request, &[]);
         assert_eq!(code, 2, "{cmd}: {out}");
-        assert_eq!(out["error"]["code"], "unsupported_syntax", "{cmd}: {out}");
+        if cmd == "move" {
+            assert_eq!(out["error"]["code"], "move_refused", "{out}");
+            assert_eq!(out["error"]["move_reason"], "archive_unparsable", "{out}");
+        } else {
+            assert_eq!(out["error"]["code"], "unsupported_syntax", "{out}");
+        }
         assert_eq!(out["error"]["message"], message, "{cmd}: {out}");
         assert_eq!((s.snapshot(), s.read(ARCHIVE)), before, "{cmd}");
     }

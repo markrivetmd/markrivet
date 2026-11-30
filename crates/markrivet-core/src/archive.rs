@@ -627,15 +627,17 @@ pub(crate) fn read_archive(project: &Project, path: &str) -> Result<Document, Di
 fn clean(project: &Project, path: &str) -> Result<(), Diagnostic> {
     let repo = Repo::inspect(project);
     let pf = git::preflight(&repo, path, &FileState::read(project, path), false);
-    if let Some(i) = pf.ineligible {
-        return Err(refused(format!("{path}: {}: {}", i.reason, i.detail)));
+    let message = if let Some(i) = pf.ineligible {
+        Some(format!("{path}: {}: {}", i.reason, i.detail))
+    } else if pf.base != git::Base::KnownClean {
+        Some(format!("{path}: HEAD, index and worktree must agree"))
+    } else {
+        None
+    };
+    match message {
+        Some(message) => Err(refused(message).with_path(path)),
+        None => Ok(()),
     }
-    if pf.base != git::Base::KnownClean {
-        return Err(refused(format!(
-            "{path}: HEAD, index and worktree must agree"
-        )));
-    }
-    Ok(())
 }
 
 fn unit_matches(
@@ -677,6 +679,15 @@ fn blob(git: &Git, spec: &str) -> Result<String, Diagnostic> {
         return Err(refused("archive blob exceeds 8 MiB"));
     }
     String::from_utf8(out.stdout).map_err(|e| refused(e.to_string()))
+}
+
+fn committed_archive(git: &Git, sha: &str, path: &str) -> Result<Document, Diagnostic> {
+    blob(git, &format!("{sha}:{path}"))
+        .and_then(|text| Document::parse(&text))
+        .map_err(|mut e| {
+            e.message = format!("archive commit {sha}: {}", e.message);
+            e.with_path(path)
+        })
 }
 
 pub(crate) fn evidence(git: &Git, sha: &str) -> Result<CopyReceipt, Diagnostic> {
@@ -793,7 +804,7 @@ pub(crate) fn check_guard(
             "archive copy provenance does not describe this exact source item",
         ));
     }
-    let committed = Document::parse(&blob(&git, &format!("{}:{}", guard.commit, guard.path))?)?;
+    let committed = committed_archive(&git, &guard.commit, &guard.path)?;
     unit_matches(
         &committed,
         &receipt.copy,
@@ -903,7 +914,7 @@ fn existing(
         if let Ok(receipt) = evidence(&git, sha)
             && receipt.copy == *intent
         {
-            let committed = Document::parse(&blob(&git, &format!("{sha}:{}", intent.path))?)?;
+            let committed = committed_archive(&git, sha, &intent.path)?;
             unit_matches(&committed, intent, bytes, unit)?;
             return Ok(Some((receipt.op, sha.into())));
         }

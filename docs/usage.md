@@ -162,10 +162,11 @@ archive precondition and `item-log`'s restore eligibility. Neither do `status`,
 as a match crossing paragraphs or content with a lone CR. A §3.4 carrier
 refusal keeps its `blocker` instead.
 
-When `move`'s planning, `archive-copy` or the delete archive precondition finds
-an archive file in the working tree that is not UTF-8 or does not parse, `path`
-names that file all the same. `move`'s recheck under the index fence and
-`commit-pending` name it in their text instead.
+When `move`'s planning, `archive-copy` or the delete archive precondition cannot
+read or parse an archive file in the working tree, `path` names that file.
+`move`'s recheck under the index fence and `commit-pending` name it in their text
+instead. A refusal while reading or parsing an archive-copy commit's blob names
+the archive in `path` and the commit in its message.
 
 Error codes: `invalid_request`, `path_rejected`, `not_found`,
 `unsupported_syntax`, `invalid_content`, `missing_selector`,
@@ -1143,10 +1144,13 @@ pending move blocks unrelated writers too, including with commits off or
 unreadable configuration. `move_refused` carries a closed `move_reason`: `source_not_live`,
 `source_archive`, `destination_not_live`, `destination_archive`, `not_native`,
 `sole_item`, `reference_definition`, `destination_carries_id`, `archived_id`,
-`newline_mismatch`, `list_shape`, `unit_matches`, `fields_changed`,
+`archive_unparsable`, `newline_mismatch`, `list_shape`, `unit_matches`, `fields_changed`,
 `membership_changed`, `protected_unit`, `parent_level`, `sibling_title` or
-`fence_unsupported`. Dirty files and unsuitable commit
-policy use `commit_refused`; stale guards use `guard_conflict`; missing or
+`fence_unsupported`. `archived_id` means an archive carries a move id;
+`archive_unparsable` means an archive cannot be read or parsed, or its namespace
+cannot be scanned. The refusal names the blocking path when available. The
+fenced recheck and recovery use the same distinction in their reason and detail.
+Dirty files and unsuitable commit policy use `commit_refused`; stale guards use `guard_conflict`; missing or
 excluded collection members use `collection_conflict`; duplicate included
 member titles use `ambiguous_selector`. The filesystem must provide birth time
 and a no-replace rename for the record-owned durable Git index fence. A move
@@ -1266,8 +1270,9 @@ unit. A combined `policy_guard` still refuses any archive change or HEAD
 movement and requires a new snapshot and policy decision. Recovery repeats
 the check before attempting a new commit; a change that fails that check
 requires repair and leaves the source candidate and archived history intact.
-For an archive file in the working tree that is not UTF-8 or does not parse,
-`commit-pending`'s `detail` names it.
+When an archive precondition cannot read or parse the archive, its refusal names
+the archive path; a failure on the copy commit's blob also names that commit.
+`commit-pending` preserves these names in `detail`.
 
 ### `section_archives`
 

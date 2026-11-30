@@ -1845,6 +1845,93 @@ fn a_delete_precondition_over_an_unparseable_archive_names_it_not_the_source() {
 }
 
 #[test]
+fn archive_blob_refusals_name_the_commit_and_path_on_retry_and_delete() {
+    for retry in [false, true] {
+        for invalid_utf8 in [false, true] {
+            let s = Fixture::new("archive-blob-blocked", false);
+            let request = s.copy(1);
+            let (code, copy) = s.run("archive-copy", request.clone());
+            assert_eq!(code, 0, "{copy}");
+            let valid = std::fs::read(s.root.join(ARCHIVE)).unwrap();
+            let mut blocked = valid.clone();
+            blocked.push(if invalid_utf8 { 0xff } else { b'\r' });
+            std::fs::write(s.root.join(ARCHIVE), blocked).unwrap();
+            s.git(&["add", ARCHIVE]);
+            s.git(&["commit", "-q", "--amend", "--no-edit"]);
+            let amended = s.git(&["rev-parse", "HEAD"]).trim().to_string();
+            std::fs::write(s.root.join(ARCHIVE), valid).unwrap();
+            s.git(&["add", ARCHIVE]);
+            s.git(&["commit", "-qm", "restore synthetic archive"]);
+            let (cmd, request) = if retry {
+                ("archive-copy", request)
+            } else {
+                let mut request = s.delete(1);
+                request["archive"] =
+                    json!({"path":ARCHIVE,"commit":amended,"copy_op":copy["commit"]["copy_op"]});
+                ("delete", request)
+            };
+            let before = s.state();
+            let (code, out) = s.run(cmd, request);
+            assert_eq!(code, 2, "{out}");
+            assert_eq!(out["error"]["path"], ARCHIVE, "{out}");
+            assert!(
+                out["error"]["message"].as_str().unwrap().contains(&amended),
+                "{out}"
+            );
+            assert!(out["error"].get("column").is_none(), "{out}");
+            assert!(out["error"].get("line").is_none(), "{out}");
+            assert_eq!(s.state(), before);
+        }
+    }
+}
+
+#[test]
+fn unreadable_delete_archive_preconditions_keep_the_archive_path() {
+    for oversized in [false, true] {
+        let s = Fixture::new("archive-read-blocked", false);
+        let (code, copy) = s.run("archive-copy", s.copy(1));
+        assert_eq!(code, 0, "{copy}");
+        let blocked = if oversized {
+            vec![b'x'; 8 * 1024 * 1024 + 1]
+        } else {
+            vec![0xff]
+        };
+        std::fs::write(s.root.join(ARCHIVE), &blocked).unwrap();
+        s.git(&["add", ARCHIVE]);
+        s.git(&["commit", "-qm", "outside archive edit"]);
+        let mut request = s.delete(1);
+        request["archive"] = json!({"path":ARCHIVE,"commit":copy["commit"]["sha"],"copy_op":copy["commit"]["copy_op"]});
+        let before = (
+            read(&s.root, WIDGETS),
+            s.git(&["rev-parse", "HEAD"]),
+            std::fs::read(s.root.join(".git/index")).unwrap(),
+        );
+        let (code, out) = s.run("delete", request);
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(
+            out["error"]["code"],
+            if oversized {
+                "archive_copy_refused"
+            } else {
+                "unsupported_syntax"
+            },
+            "{out}"
+        );
+        assert_eq!(out["error"]["path"], ARCHIVE, "{out}");
+        assert!(out["error"].get("column").is_none(), "{out}");
+        assert_eq!(std::fs::read(s.root.join(ARCHIVE)).unwrap(), blocked);
+        assert_eq!(
+            (
+                read(&s.root, WIDGETS),
+                s.git(&["rev-parse", "HEAD"]),
+                std::fs::read(s.root.join(".git/index")).unwrap(),
+            ),
+            before
+        );
+    }
+}
+
+#[test]
 fn list_delete_archive_policy_collection_and_explicit_opt_in() {
     for collection in [false, true] {
         let s = Fixture::sole("list-archive-policy", false);

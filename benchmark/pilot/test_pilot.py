@@ -1155,9 +1155,11 @@ def test_orientation_subset() -> None:
     # lists. The protocol's list of which refusals are located names `move`,
     # `archive-copy`, `find` and `status` the same way, as does its note on
     # which refusals name an unparseable archive file, with `commit-pending`.
+    # Historical archive blob refusals also name the copy commit; these are
+    # diagnostic guarantees for the same operations, not navigation pointers.
     # None sends an agent to a command the cut leaves out.
-    reviewed = {"engine": "bbaab7833990a681", "minimal": "4dcd30fc45cf4d3d",
-                "minimal-find": "b67f54890d4d8e7f"}
+    reviewed = {"engine": "514962444e10b005", "minimal": "9d4fc9cea438d1e8",
+                "minimal-find": "6895b193ce5e3ed3"}
     saved = pilot.FULL_GUIDE
     try:
         pilot.FULL_GUIDE = ("## A\nUse `append` or `commit-pending` next.\n"
