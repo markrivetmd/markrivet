@@ -69,7 +69,13 @@ fn manifest(root: &Path) -> BTreeMap<String, (u32, Vec<u8>)> {
 }
 fn doctor(root: &Path, request: Value) -> (i32, Value) {
     let before = manifest(root);
-    let out = rivet(root, "doctor", request);
+    let home = root.with_extension("git-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let env = [
+        ("HOME", home.display().to_string()),
+        ("XDG_CONFIG_HOME", home.display().to_string()),
+    ];
+    let out = finish(spawn(root, "doctor", &request, &env));
     assert_eq!(
         manifest(root),
         before,
