@@ -550,6 +550,63 @@ fn paths_narrows_the_listing_not_the_resolution() {
 }
 
 #[test]
+fn ready_reports_binding_failures_in_resolution_only_files_once() {
+    for (name, code) in [
+        ("missing", "missing_binding"),
+        ("ambiguous", "ambiguous_selector"),
+    ] {
+        let (root, ids) = ready_project(
+            &format!("ready-resolution-binding-{name}"),
+            &["- [ ] **Assemble.** Needs parts."],
+            &["- [ ] **Order parts.** Still open."],
+            &[],
+            &[("Assemble", "item:{Order parts}")],
+        );
+        let beta = read(&root, BETA);
+        let beta = if name == "missing" {
+            beta.replace("## Action", "## Renamed")
+        } else {
+            format!("{beta}\n## Action\n\nNothing queued.\n")
+        };
+        std::fs::write(root.join(BETA), &beta).unwrap();
+        let alpha = read(&root, ALPHA);
+        let archive = read(&root, ARCHIVE);
+        // An ordinary narrowed query does not scan Beta.
+        let ordinary = ready(&root, json!({"collection": "actions", "paths": [ALPHA]}));
+        assert_eq!(ordinary["diagnostics"], json!([]), "{ordinary}");
+        for paths in [json!([ALPHA]), json!([ALPHA, BETA])] {
+            let out = ready(
+                &root,
+                json!({"collection": "actions", "paths": paths,
+                       "ready": {"field": "waits", "include": ALL}}),
+            );
+            let notes = out["diagnostics"].as_array().unwrap();
+            assert_eq!(notes.len(), 1, "{out}");
+            assert_eq!(notes[0]["code"], code, "{out}");
+            assert_eq!(notes[0]["path"], BETA, "{out}");
+            assert!(
+                notes[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("collection actions"),
+                "{out}"
+            );
+            assert_eq!(out["total"], 1, "{out}");
+            // The binding warning does not discard known task identities.
+            assert_eq!(out["items"][0]["wait"]["readiness"], "waiting", "{out}");
+            assert_eq!(out["items"][0]["wait"]["on"]["id"], ids["Order parts"]);
+            assert_eq!(
+                out["items"][0]["revision"],
+                ordinary["items"][0]["revision"]
+            );
+            assert_eq!(read(&root, ALPHA), alpha);
+            assert_eq!(read(&root, BETA), beta);
+            assert_eq!(read(&root, ARCHIVE), archive);
+        }
+    }
+}
+
+#[test]
 fn an_unparsable_archive_file_is_reported_and_still_guards_the_cursor() {
     let (root, _) = ready_project(
         "ready-unparsable",

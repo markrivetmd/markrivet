@@ -1639,6 +1639,11 @@ fn query(
                 }
             }
             if let Ok(doc) = &doc {
+                // Listed files report their binding below; resolution-only members
+                // need the same warnings, while archives have no bound section.
+                if member && !files.contains(path) {
+                    read_instance(doc, &bound, path, &mut diagnostics);
+                }
                 resolver.add(path, doc, member.then_some((&bound, r.field.as_str())));
             }
             if files.contains(path) {

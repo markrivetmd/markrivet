@@ -666,7 +666,11 @@ open items `where` and `paths` let through, and `resolved_from` is the number of
 files read and parsed only to resolve waits. Done items are never listed. A
 cursor goes stale when any scanned file changes, archive files included. A file
 read only to resolve waits that cannot be read, decoded or parsed is a
-diagnostic and resolves nothing. Invalid items and unreadable bound sections are
+diagnostic and resolves nothing. A collection file with a missing or ambiguous
+bound section reports `missing_binding` or `ambiguous_selector`, with its path
+and collection, even when read only to resolve waits. The read still succeeds
+and its stay ids still resolve task targets, but its member waits cannot be
+followed. Archive files need no bound section. Invalid items are
 reported for listed files only, as without `ready`; `doctor` reads archive files
 only for the stay ids its citation check resolves.
 
