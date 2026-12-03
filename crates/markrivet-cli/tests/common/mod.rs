@@ -87,7 +87,13 @@ pub fn finish(child: Child) -> (i32, Value) {
 }
 
 pub fn rivet(root: &Path, cmd: &str, request: Value) -> (i32, Value) {
-    finish(spawn(root, cmd, &request, &[]))
+    let home = root.with_extension("git-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let env = [
+        ("HOME", home.display().to_string()),
+        ("XDG_CONFIG_HOME", home.display().to_string()),
+    ];
+    finish(spawn(root, cmd, &request, &env))
 }
 
 pub fn read(root: &Path, rel: &str) -> String {
