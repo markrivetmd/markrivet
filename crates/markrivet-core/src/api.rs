@@ -64,6 +64,14 @@ fn present_expect<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<AdoptExpect>, D::Error> {
     AdoptExpect::deserialize(deserializer).map(Some)
 }
+/// Select one payload from a get response; its target and guards are retained.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GetRepresentation {
+    Text,
+    Content,
+    Typed,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -125,6 +133,8 @@ pub enum Request {
         select: Selector,
         #[serde(default)]
         max_bytes: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        representation: Option<GetRepresentation>,
     },
     /// Literal text search; one document, or every document a collection binds.
     Find {
@@ -240,6 +250,8 @@ pub enum Request {
         /// Open items only, each with its wait resolved across the collection.
         #[serde(default)]
         ready: Option<crate::ready::ReadyRequest>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compact: Option<bool>,
     },
 }
 
@@ -360,7 +372,8 @@ pub fn execute(project: Option<&Project>, request: Request) -> Response {
             path,
             select,
             max_bytes,
-        } => need(project).and_then(|p| get(&p, &path, &select, max_bytes)),
+            representation,
+        } => need(project).and_then(|p| get(&p, &path, &select, max_bytes, representation)),
         Request::Find {
             text,
             path,
@@ -490,6 +503,7 @@ pub fn execute(project: Option<&Project>, request: Request) -> Response {
             limit,
             cursor,
             ready,
+            compact,
         } => need(project).and_then(|p| {
             query(
                 &p,
@@ -500,6 +514,7 @@ pub fn execute(project: Option<&Project>, request: Request) -> Response {
                 limit,
                 cursor,
                 ready,
+                compact.unwrap_or(false),
             )
         }),
     };
@@ -841,6 +856,7 @@ fn get(
     path: &str,
     select: &Selector,
     max_bytes: Option<usize>,
+    representation: Option<GetRepresentation>,
 ) -> Result<Value, Diagnostic> {
     schema::validate_path_bindings(&schema::load_config(project)?, path)?;
     let doc = load(project, path)?;
@@ -910,6 +926,25 @@ fn get(
             body["value"] = doc.scalars()[k].value.clone();
         }
         _ => {}
+    }
+    if let Some(representation) = representation {
+        let key = match representation {
+            GetRepresentation::Text => "text",
+            GetRepresentation::Content => "content",
+            GetRepresentation::Typed => "typed",
+        };
+        if body.get(key).is_none() {
+            return Err(Diagnostic::new(
+                ErrorCode::InvalidRequest,
+                format!("the selected target has no {key} representation"),
+            ));
+        }
+        let object = body.as_object_mut().expect("get response");
+        for other in ["text", "content", "typed", "body", "value", "checked"] {
+            if other != key {
+                object.remove(other);
+            }
+        }
     }
     Ok(body)
 }
@@ -1537,6 +1572,50 @@ fn adopt(
     )
 }
 
+/// Format an already paged result, preserving membership, guards and cursors.
+fn compact_query(page: Vec<Value>, file_records: bool) -> Value {
+    let mut groups: Vec<Value> = vec![];
+    let mut has_details = false;
+    for mut entry in page {
+        let item = entry.as_object_mut().expect("query entry");
+        let path = item.remove("path").expect("query path");
+        let revision = item.remove("revision").expect("query revision");
+        let fields = item.remove("fields").expect("query fields");
+        let row = if file_records {
+            json!([revision, fields])
+        } else {
+            let id = item.remove("id").expect("item id");
+            item.remove("line");
+            if item.get("addressing").is_some_and(|value| value == "id") {
+                item.remove("select");
+                item.remove("addressing");
+            }
+            has_details |= !item.is_empty();
+            json!([id, revision, fields, item])
+        };
+        if groups.last().is_none_or(|group| group["path"] != path) {
+            groups.push(json!({"path": path, "rows": []}));
+        }
+        groups.last_mut().expect("query group")["rows"]
+            .as_array_mut()
+            .expect("group rows")
+            .push(row);
+    }
+    let columns = if file_records {
+        json!(["revision", "fields"])
+    } else if has_details {
+        json!(["id", "revision", "fields", "details"])
+    } else {
+        for group in &mut groups {
+            for row in group["rows"].as_array_mut().expect("group rows") {
+                row.as_array_mut().expect("item row").pop();
+            }
+        }
+        json!(["id", "revision", "fields"])
+    };
+    json!({"columns": columns, "groups": groups})
+}
+
 #[allow(clippy::too_many_arguments)]
 fn query(
     project: &Project,
@@ -1547,6 +1626,7 @@ fn query(
     limit: Option<usize>,
     cursor: Option<String>,
     ready: Option<crate::ready::ReadyRequest>,
+    compact: bool,
 ) -> Result<Value, Diagnostic> {
     let bound = schema::bind(project, collection)?;
     for clause in clauses {
@@ -1791,6 +1871,22 @@ fn query(
         "next_cursor": next,
         "diagnostics": diagnostics,
     });
+    if compact {
+        let Value::Array(page) = body
+            .as_object_mut()
+            .expect("query response")
+            .remove("items")
+            .expect("query page")
+        else {
+            unreachable!("query items are an array");
+        };
+        let Value::Object(compacted) = compact_query(page, bound.is_file()) else {
+            unreachable!("compact query response is an object");
+        };
+        body.as_object_mut()
+            .expect("query response")
+            .extend(compacted);
+    }
     if bound.is_file() {
         body["item"] = json!("file");
     }

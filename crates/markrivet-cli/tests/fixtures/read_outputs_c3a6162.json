@@ -1,0 +1,62 @@
+[
+  {
+    "command": "get",
+    "request": {
+      "path": "tracking/TRACKING_WIDGETS.md",
+      "select": {
+        "kind": "document"
+      }
+    },
+    "stdout": "{\"ok\":true,\"path\":\"tracking/TRACKING_WIDGETS.md\",\"revision\":\"rivet:v1:document:1968b69fe692569260e333d1e51b954e\",\"status\":\"read\",\"target\":{\"end_line\":43,\"id\":null,\"kind\":\"document\",\"line\":1,\"revision_kind\":\"document\"},\"text\":\"---\\nstatus: active\\nentity: widgets\\nowner: owner\\n---\\n\\n# Widgets\\n\\n> State for the widget rollout. The design lives elsewhere; this file keeps\\n> the queue and the log.\\n\\n## Action\\n\\n- [ ] **Ship the widget. (2026-09-01)** The release branch is cut; the\\n      changelog still needs the migration note.\\n      **Gate**: `make release-check` passes.\\n\\n- [ ] `agent` **Refresh the fixtures. (2026-09-03)** Regenerate from the\\n      seeded corpus.\\n      **Gate**: the fixture diff is empty.\\n\\n- [x] `human:sam` **Confirm the pilot customer. (2026-08-28)**\\n      **Gate**: reply on the thread.\\n\\n## Notes\\n\\nBackground a session needs, not a queue. Nothing addresses these items, so a\\ndefault stamp leaves them alone; `select: {\\\"kind\\\": \\\"document\\\"}` stamps them.\\n\\n- The rollout is gated on the migration note, not on the build.\\n- `widget-cli release --to <channel>` is the only supported publish path.\\n\\n## Log\\n\\nNewest first, one entry per event.\\n\\n### 2026-09-03: fixtures drifted\\n\\nThe seeded corpus changed shape; the fixtures need regenerating.\\n\\n### 2026-08-28: pilot confirmed\\n\\nSam confirmed the pilot customer.\\n\"}\n"
+  },
+  {
+    "command": "get",
+    "request": {
+      "path": "tracking/TRACKING_WIDGETS.md",
+      "select": {
+        "kind": "heading_path",
+        "path": [
+          "Action"
+        ]
+      }
+    },
+    "stdout": "{\"body\":\"\\n- [ ] **Ship the widget. (2026-09-01)** The release branch is cut; the\\n      changelog still needs the migration note.\\n      **Gate**: `make release-check` passes.\\n\\n- [ ] `agent` **Refresh the fixtures. (2026-09-03)** Regenerate from the\\n      seeded corpus.\\n      **Gate**: the fixture diff is empty.\\n\\n- [x] `human:sam` **Confirm the pilot customer. (2026-08-28)**\\n      **Gate**: reply on the thread.\\n\\n\",\"level\":2,\"ok\":true,\"path\":\"tracking/TRACKING_WIDGETS.md\",\"revision\":\"rivet:v1:section:26ee42e2a755415d49789e683d66180e\",\"status\":\"read\",\"target\":{\"end_line\":24,\"id\":null,\"kind\":\"section\",\"line\":12,\"revision_kind\":\"section\"},\"text\":\"## Action\\n\\n- [ ] **Ship the widget. (2026-09-01)** The release branch is cut; the\\n      changelog still needs the migration note.\\n      **Gate**: `make release-check` passes.\\n\\n- [ ] `agent` **Refresh the fixtures. (2026-09-03)** Regenerate from the\\n      seeded corpus.\\n      **Gate**: the fixture diff is empty.\\n\\n- [x] `human:sam` **Confirm the pilot customer. (2026-08-28)**\\n      **Gate**: reply on the thread.\\n\\n\",\"title\":\"Action\"}\n"
+  },
+  {
+    "command": "get",
+    "request": {
+      "path": "tracking/TRACKING_WIDGETS.md",
+      "select": {
+        "kind": "position",
+        "heading_path": [
+          "Action"
+        ],
+        "index": 1
+      }
+    },
+    "stdout": "{\"checked\":false,\"content\":\"[ ] `agent` **Refresh the fixtures. (2026-09-03)** Regenerate from the\\n    seeded corpus.\\n    **Gate**: the fixture diff is empty.\",\"ok\":true,\"path\":\"tracking/TRACKING_WIDGETS.md\",\"revision\":\"rivet:v1:item:5b983c70dcec521a3dd31a8ab7c066c8\",\"status\":\"read\",\"target\":{\"addressing\":\"position\",\"checked\":false,\"end_line\":20,\"id\":null,\"kind\":\"item\",\"line\":18,\"revision\":\"rivet:v1:item:5b983c70dcec521a3dd31a8ab7c066c8\",\"revision_kind\":\"item\",\"select\":{\"heading_path\":[\"Widgets\",\"Action\"],\"index\":1,\"kind\":\"position\"}},\"text\":\"- [ ] `agent` **Refresh the fixtures. (2026-09-03)** Regenerate from the\\n      seeded corpus.\\n      **Gate**: the fixture diff is empty.\",\"typed\":{\"actions\":{\"errors\":null,\"fields\":{\"actor\":\"agent\",\"context\":\"Regenerate from the\\nseeded corpus.\",\"date\":\"2026-09-03\",\"done\":false,\"gate\":\"the fixture diff is empty.\",\"title\":\"Refresh the fixtures.\"},\"revision\":\"rivet:v1:action:0e54b5a7c610c2653c940089075d86ea\",\"schema\":\"tracker-action@1\"}}}\n"
+  },
+  {
+    "command": "get",
+    "request": {
+      "path": "tracking/TRACKING_WIDGETS.md",
+      "select": {
+        "kind": "frontmatter_key",
+        "key": "status"
+      }
+    },
+    "stdout": "{\"ok\":true,\"path\":\"tracking/TRACKING_WIDGETS.md\",\"revision\":\"rivet:v1:frontmatter:993190e674b55cc9862fae5ec80de147\",\"status\":\"read\",\"target\":{\"end_line\":2,\"id\":null,\"kind\":\"frontmatter_key\",\"line\":2,\"revision_kind\":\"frontmatter\"},\"text\":\"status: active\",\"value\":\"active\"}\n"
+  },
+  {
+    "command": "query",
+    "request": {
+      "collection": "actions",
+      "fields": [
+        "title",
+        "gate"
+      ],
+      "limit": 2
+    },
+    "stdout": "{\"collection\":\"actions\",\"consistency\":\"per_file\",\"diagnostics\":[],\"files\":2,\"items\":[{\"addressing\":\"position\",\"fields\":{\"gate\":\"every example in the guide runs.\",\"title\":\"Write the usage guide.\"},\"id\":null,\"line\":11,\"path\":\"tracking/TRACKING_DOCS.md\",\"revision\":\"rivet:v1:action:3e2614e8fecf31ba2a3867c330e288e3\",\"select\":{\"heading_path\":[\"Documentation\",\"Action\"],\"index\":0,\"kind\":\"position\"}},{\"addressing\":\"position\",\"fields\":{\"gate\":\"decision recorded in the log.\",\"title\":\"Decide the licence.\"},\"id\":null,\"line\":14,\"path\":\"tracking/TRACKING_DOCS.md\",\"revision\":\"rivet:v1:action:52422a31b82dd6e01f82d336a29c84d3\",\"select\":{\"heading_path\":[\"Documentation\",\"Action\"],\"index\":1,\"kind\":\"position\"}}],\"next_cursor\":\"a1102cb362d90eb877141ad2924bcb18b2859bdf7b10211f3df7f570f6f35560:2\",\"ok\":true,\"schema\":\"tracker-action@1\",\"status\":\"read\",\"total\":5,\"truncated\":true}\n"
+  }
+]

@@ -571,6 +571,16 @@ with the path, collection and code `missing_binding` or `ambiguous_selector`.
 Its content and native guard remain usable; `typed` includes only resolved
 collections. Complete item reads omit `diagnostics`.
 
+To read one representation, add `"representation": "text"`, `"content"` or
+`"typed"`. The response keeps the selected payload, `path`, `target`, guards
+and any diagnostics, and omits `checked` and the other payloads (including a
+section's `body` or a frontmatter key's `value`). `text` works for every
+target; `content` needs an item, and `typed` needs an item in at least one
+resolved collection. An
+unavailable representation is refused with `invalid_request`. `max_bytes`
+still limits the selected source unit. Omitting `representation`, or passing
+`null`, keeps the full response above.
+
 ### `query`: typed items across files
 
 ```json
@@ -607,6 +617,22 @@ position `select` is not a diagnostic. A file without the bound section reports
 `query_path_missing` (or the existing discovery diagnostic for that path).
 These warnings keep `status: "read"` and exit 0; complete files still contribute
 results. Each warning names its path and collection.
+
+Add `"compact": true` to replace the flat `items` array with `groups`, one
+`{"path": "tracking/TRACKING_WIDGETS.md", "rows": [...]}` per file represented
+on the page. `columns: ["id", "revision", "fields"]` names the values in each
+row: the id, full typed guard and projected fields object. If any match on
+the page has additional metadata, `"details"` is appended to `columns` and
+every row carries a fourth value, a details object. Details carries
+`subsection` and `wait` when applicable, and is otherwise empty for a stamped
+item. An item without unique id addressing also keeps `select` and
+`addressing` in details, including a null selector
+when no position can name it alone. Lines are omitted. File records use
+`columns: ["revision", "fields"]` and two values per row. All other response
+fields, including diagnostics and readiness counts, retain their meaning. Limits and
+cursors count matches, so a file can span pages; the same cursor works in
+either form. An empty page has `groups: []`. Omitting `compact`, passing
+`false` or passing `null`, keeps the flat response above.
 
 On a collection of file records (§ File records) each item is `{path,
 revision, fields}`, with `revision` the record guard and no `id`, `select`,
