@@ -163,6 +163,8 @@ jobs:
       COMMIT: ${{ needs.verify.outputs.commit }}
       RUSTUP_VERSION: 1.29.3
       RUSTUP_INIT_SHA256: ${{ matrix.rustup_init_sha256 }}
+      # Match the container's root account for rustup and every later build step.
+      HOME: /root
     steps:
       # git before checkout, so the checkout is a repository build.rs can read.
       - name: Build tools
@@ -354,9 +356,9 @@ jobs:
               base=@SERVER@/@REPO@/releases/download/@TAG@
               curl -fLO "$base/$asset"
               curl -fLO "$base/SHA256SUMS"
-              sha256sum -c --ignore-missing SHA256SUMS
+              grep "  $asset\$" SHA256SUMS | sha256sum -c
               tar -xzf "$asset"
-              markrivet-x86_64-unknown-linux-gnu/markrivet --version
+              "${asset%.tar.gz}/markrivet" --version
 
           Check the build provenance:
 
