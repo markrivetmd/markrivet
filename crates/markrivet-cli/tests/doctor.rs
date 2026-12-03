@@ -1033,6 +1033,223 @@ fn receipt_log_warning_precedes_the_status_cap_and_metadata_errors_are_explicit(
     assert_eq!(out["complete"], false);
 }
 
+fn repository_git(root: &Path, args: &[&str], input: &[u8]) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = git_command(root, root, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn repository_fixture(name: &str) -> PathBuf {
+    let root = fixture(name, "## Tasks\n\n- [ ] **First**\n");
+    stamp(&root, RECORD);
+    repository_git(&root, &["init", "-q"], b"");
+    repository_git(&root, &["add", RECORD], b"");
+    root
+}
+
+fn receipt(op: &str, outcome: &str, ms: u64) -> String {
+    format!(
+        "{}\n",
+        json!({"op":op,"seq":1,"path":RECORD,"outcome":outcome,
+        "applied":true,"git_ms":ms,"at":1})
+    )
+}
+
+#[test]
+fn repository_weight_uses_all_bindings_and_is_read_only_at_the_boundary() {
+    let root = repository_fixture("doctor-repository-weight");
+    let blob = repository_git(&root, &["hash-object", "-w", "--stdin"], b"synthetic\n");
+    let mut entries = String::new();
+    for i in 0..9998 {
+        entries.push_str(&format!("100644 {}\textra/{i:04}.txt\n", blob.trim()));
+    }
+    repository_git(&root, &["update-index", "--index-info"], entries.as_bytes());
+    let before = manifest(&root);
+    let (code, out) = doctor(&root, json!({}));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["repository"]["tracked_files"], 9999);
+    assert_eq!(out["repository"]["bound_documents"], 1);
+    assert!(!has(&out, "repository_index_weight"), "{out}");
+    assert_eq!(manifest(&root), before);
+    repository_git(
+        &root,
+        &["update-index", "--index-info"],
+        format!("100644 {}\textra/last.txt\n", blob.trim()).as_bytes(),
+    );
+    let before = manifest(&root);
+    let (code, out) = doctor(&root, json!({"paths":[RECORD],"strict":true}));
+    assert_eq!(code, 4, "{out}");
+    assert!(has(&out, "repository_index_weight"), "{out}");
+    assert_eq!(out["repository"]["tracked_files"], 10000);
+    assert_eq!(out["repository"]["bound_documents"], 1);
+    assert_eq!(
+        out["repository"]["index_bytes"],
+        std::fs::metadata(root.join(".git/index")).unwrap().len()
+    );
+    let finding = out["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "repository_index_weight")
+        .unwrap();
+    let message = finding["message"].as_str().unwrap();
+    for text in [
+        "10000 tracked files",
+        "index bytes",
+        "bound documents",
+        "loose objects",
+        "packs",
+        "stop tracking",
+    ] {
+        assert!(message.contains(text), "{message}");
+    }
+    assert_eq!(manifest(&root), before);
+    // A collection outside the selected doctor scope still contributes to
+    // repository-wide document share, including its exclude_files rule.
+    let mut c = config(&root);
+    c["collections"]["other"] = json!({"schema":"task@1", "files":["extra/0*.txt"],
+        "exclude_files":["extra/0000.txt"], "section":"Tasks", "level":2});
+    put_json(&root, ".rivet/project.json", c.clone());
+    let (_, out) = doctor(&root, json!({"collection":"tasks"}));
+    assert_eq!(out["repository"]["bound_documents"], 1000);
+    assert_eq!(out["repository"]["bound_document_share"], 0.1);
+    assert!(has(&out, "repository_index_weight"), "{out}");
+    c["collections"]["other"]["exclude_files"] = json!([]);
+    put_json(&root, ".rivet/project.json", c.clone());
+    let (_, out) = doctor(&root, json!({"collection":"tasks"}));
+    assert_eq!(out["repository"]["bound_documents"], 1001);
+    assert!(!has(&out, "repository_index_weight"), "{out}");
+    c["collections"]["other"] = json!({"schema":"task@1", "files":["extra/*.txt"],
+        "exclude_files":["extra/last.txt"], "section":"Tasks", "level":2});
+    put_json(&root, ".rivet/project.json", c);
+    let (code, out) = doctor(&root, json!({"collection":"tasks"}));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["repository"]["bound_documents"], 9999);
+    assert!(!has(&out, "repository_index_weight"), "{out}");
+}
+
+#[test]
+fn repository_index_bytes_warn_even_with_fewer_tracked_files() {
+    let root = repository_fixture("doctor-repository-index-bytes");
+    let blob = repository_git(&root, &["hash-object", "-w", "--stdin"], b"synthetic");
+    let mut entries = String::new();
+    for i in 0..4000 {
+        entries.push_str(&format!(
+            "100644 {}\textra/{}/{}/{i}.txt\n",
+            blob.trim(),
+            "x".repeat(150),
+            "y".repeat(150)
+        ));
+    }
+    repository_git(&root, &["update-index", "--index-info"], entries.as_bytes());
+    let before = manifest(&root);
+    let (code, out) = doctor(&root, json!({}));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["repository"]["tracked_files"], 4001);
+    assert!(out["repository"]["index_bytes"].as_u64().unwrap() >= 1024 * 1024);
+    assert!(has(&out, "repository_index_weight"), "{out}");
+    assert_eq!(manifest(&root), before);
+}
+
+#[test]
+fn repository_commit_percentiles_use_a_bounded_latest_event_tail() {
+    let root = repository_fixture("doctor-repository-timings");
+    let log = root.join(".rivet/commits.jsonl");
+    for (ms, warning) in [(249, false), (250, false), (251, true)] {
+        let mut lines = receipt("old", "committed", 9000);
+        for i in 0..998 {
+            lines.push_str(&receipt(&format!("op-{i}"), "committed", ms));
+        }
+        lines.push_str(&receipt("same", "committed", 8000));
+        lines.push_str(&receipt("same", "failed", 9000));
+        lines.push_str("partial");
+        std::fs::write(&log, lines).unwrap();
+        let before = manifest(&root);
+        let (code, out) = doctor(&root, json!({}));
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out["repository"]["git_ms"]["scanned_lines"], 1000);
+        assert_eq!(out["repository"]["git_ms"]["samples"], 998);
+        for p in ["p50", "p95", "p99"] {
+            assert_eq!(out["repository"]["git_ms"][p], ms);
+        }
+        assert_eq!(has(&out, "repository_slow_commit"), warning, "{out}");
+        assert_eq!(manifest(&root), before);
+    }
+    std::fs::write(&log, "malformed\npartial").unwrap();
+    let (_, out) = doctor(&root, json!({}));
+    assert_eq!(out["repository"]["git_ms"]["samples"], 0);
+    assert_eq!(out["repository"]["git_ms"]["unreadable_lines"], 1);
+    assert!(out["repository"]["git_ms"]["p95"].is_null());
+}
+
+#[test]
+fn repository_gc_counts_respect_configured_limits_and_disabling_auto() {
+    let root = repository_fixture("doctor-repository-gc");
+    repository_git(&root, &["hash-object", "-w", "--stdin"], b"another object");
+    let (_, out) = doctor(&root, json!({}));
+    assert!(!has(&out, "repository_gc_due"), "{out}");
+    let count = out["repository"]["loose_objects"].as_u64().unwrap();
+    assert!(count > 0);
+    for (limit, warns) in [(count, false), (count - 1, count > 1), (0, false)] {
+        repository_git(&root, &["config", "gc.auto", &limit.to_string()], b"");
+        let (_, out) = doctor(&root, json!({}));
+        assert_eq!(has(&out, "repository_gc_due"), warns, "{out}");
+    }
+    // Two valid, tiny packs exercise pack thresholds without creating thousands of objects.
+    for text in ["first", "second"] {
+        let oid = repository_git(&root, &["hash-object", "-w", "--stdin"], text.as_bytes());
+        repository_git(
+            &root,
+            &["pack-objects", ".git/objects/pack/pack"],
+            oid.as_bytes(),
+        );
+    }
+    repository_git(&root, &["config", "gc.auto", "6700"], b"");
+    for (limit, warns) in [("2", false), ("1", true), ("0", false)] {
+        repository_git(&root, &["config", "gc.autoPackLimit", limit], b"");
+        let before = manifest(&root);
+        let (_, out) = doctor(&root, json!({}));
+        assert_eq!(out["repository"]["packs"], 2);
+        assert_eq!(has(&out, "repository_gc_due"), warns, "{out}");
+        assert_eq!(manifest(&root), before);
+    }
+    repository_git(&root, &["config", "gc.autoPackLimit", "1"], b"");
+    repository_git(&root, &["config", "gc.auto", "0"], b"");
+    let (_, out) = doctor(&root, json!({}));
+    assert!(!has(&out, "repository_gc_due"), "{out}");
+}
+
+#[test]
+fn repository_read_failures_are_explicit_and_nonrepositories_have_no_stats() {
+    let root = fixture(
+        "doctor-repository-unavailable",
+        "## Tasks\n\n- [ ] **First**\n",
+    );
+    let (_, out) = doctor(&root, json!({}));
+    assert!(out["repository"].is_null());
+    repository_git(&root, &["init", "-q"], b"");
+    std::os::unix::fs::symlink(root.join(RECORD), root.join(".git/index")).unwrap();
+    let before = manifest(&root);
+    let (code, out) = doctor(&root, json!({}));
+    assert_eq!(code, 2, "{out}");
+    assert!(!out["complete"].as_bool().unwrap());
+    assert!(has(&out, "repository_read"), "{out}");
+    assert_eq!(manifest(&root), before);
+}
+
 // Doctor answers every carrier through one index per
 // list. On each side of one mid-list offender sit an ordinary unstamped item,
 // items owning a stay, and an item with one digest-less hand-written stay;

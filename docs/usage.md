@@ -221,6 +221,7 @@ The report has these fields:
 | --- | --- |
 | `report_version`, `root`, `scope` | Version 1, project root and requested collection/path/strict selectors. |
 | `config_fingerprint`, `collections[].binding_fingerprint`, `collections[].schema_fingerprint` | SHA-256 fingerprints of config bytes, normalized binding JSON and schema bytes observed by this invocation; absent source has a null fingerprint. |
+| `repository` | Repository-wide tracked-file count, index bytes, tracked bound-document count and share (0 to 1, null for an empty index), loose objects, packs, GC thresholds and recent receipt `git_ms` percentiles. Omitted outside a repository or when repository inspection fails. These observations cover every binding, independent of collection and path selectors. |
 | `complete`, `ok`, `status`, `health`, `counts` | Complete diagnosis is `ok: true`, `status: "read"`, `counts: "exact"` and health `healthy`, `warning` or `unhealthy`. Incomplete diagnosis is `ok: false`, `status: "incomplete"`, health `unknown` and `counts: "lower_bound"`. |
 | `summary`, `collections[].coverage` | Unique-file coverage globally, per-collection coverage and membership item counts, including valid/invalid, missing/unresolvable ids, excluded/unselected items and diagnostic counts by severity as `errors`, `warnings` and `informational`. |
 | `unique_items` | Physical items keyed by path, list index and item index, independent of ids or overlapping membership; a file record counts once per path. |
@@ -230,6 +231,38 @@ The report has these fields:
 | `diagnostics` | Stable rule code, severity, collection, path, item id where available, source line/column, revision, message, next action and optional original-byte carrier blocker. A finding over the file's own unsupported syntax (`unsupported_syntax`, `unsupported_frontmatter`, and `file_read_or_parse` for bytes that are not UTF-8, a lone CR or a multi-line or overlapping stay marker) carries the `line`, `column` and `supported_form` a refused operation gives ([§ Protocol](#protocol)); the line and column are those of the construct, not of the start of a `span` around it. `supported_form` is omitted elsewhere. Archive files outside the selection are not located: one that does not read or parse is at most a `citation_scope` note with no position. A `stamp_blocked` finding carries the affected item's line and no column; a `carrier_blocked` finding carries the blocker's line and column and the affected marker's `id`. In both, `blocker` carries the blocker's own line, column and byte offset. |
 | `carrier_groups` | Carrier failures grouped by path and original byte offset, with affected membership and physical-item counts. |
 | `omitted_detail` | The report limit that stops detail retention and further scanning, or null. |
+
+Repository statistics require a normal Git repository at the project root.
+`repository_read` makes the report incomplete when a present repository cannot
+be inspected, including an unsupported layout, unreadable index, invalid GC
+configuration, bounded Git output overflow or unreadable receipt log. Git
+inspection uses optional locks off, a 16 MiB per-call output ceiling and a
+32 MiB aggregate read budget. Doctor never runs Git maintenance.
+
+`repository.git_ms` samples committed outcomes among the last 1,000 complete
+receipt lines, newest first, taking only each operation's latest event in that
+tail. It reports `scanned_lines`, `sample_limit`, `samples`, `unreadable_lines`
+and nearest-rank `p50`, `p95`, `p99` in milliseconds. Malformed complete lines
+are counted and skipped; an incomplete last line is ignored. Percentiles are
+null without samples. These are observed receipt timings, including accumulated
+Git time across retries, rather than a benchmark or a whole-history summary.
+
+Repository warnings carry the counts and a suggested fix:
+
+- `repository_index_weight`: at least 10,000 tracked files or 1 MiB of index
+  bytes, with at most 10% of tracked paths matching any live or archive document
+  binding. Move unrelated or generated files out of the tracked tree, or stop
+  tracking them and add ignore rules. Per-write commits rebuild the base tree's
+  private index, so unrelated tracked files still cost work.
+- `repository_slow_commit`: sampled committed `git_ms` p95 exceeds 250 ms.
+  Reduce unrelated tracked files and inspect host load.
+- `repository_gc_due`: loose objects exceed `gc.auto` (default 6,700) or packs
+  exceed `gc.autoPackLimit` (default 50). Doctor reads the underlying configured
+  values, excluding Rivet's command-scope maintenance override. Nonpositive
+  `gc.auto` disables both indicators; nonpositive `gc.autoPackLimit` disables
+  the pack indicator. These raw counts are maintenance indicators, not Git's
+  loose-object sampling or its count excluding kept packs. Schedule `git gc`
+  while writers are idle; Rivet's plumbing commits do not run `gc --auto`.
 
 `files_discovered` counts every file the checked bindings select (with
 `paths`, only bindings matching a requested path) before restricting to
@@ -2633,6 +2666,13 @@ write itself is certain; `commit` says what:
 "commit": {"op": "<op>", "status": "failed", "reason": "unverified", "published": "unknown", "pending": "<op>"}
 ```
 
+A committed response adds `commit.hint` when the record's accumulated `git_ms`
+exceeds 250 ms: `Commit Git work took <milliseconds> ms; run markrivet doctor to
+inspect repository weight, recent commit timings and Git maintenance needs.`
+The command is enclosed in backticks in the actual string. At or below 250 ms,
+the key is absent. This advice changes no status, exit code, receipt or commit
+semantics, and also accompanies a recovered commit returned as `committed`.
+
 Every `commit` object referring to a write record includes `op`, the
 operation id shared by its pending record and `.rivet/commits.jsonl` events,
 including `ineligible` writes. `pending` and `copy_op` keep their existing
@@ -2793,7 +2833,8 @@ partial last line is ignored, and truncated by the next writer.
 Full-history receipt reads for `status` (including ownership and write totals)
 are capped at 256 MiB; larger logs produce a `limit_exceeded` diagnostic.
 `doctor` warns with `receipt_log_size` at 128 MiB, using file metadata without
-loading the log. Its warning leaves time to plan retention before the status
+loading the whole log. Its repository timings read a bounded tail of complete
+lines. The warning leaves time to plan retention before the status
 cap is reached. The log is not rotated automatically: external readers may
 need its complete history and fixed filename.
 

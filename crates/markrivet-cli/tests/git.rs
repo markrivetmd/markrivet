@@ -725,3 +725,75 @@ fn a_record_write_commits_with_its_rivet_op_trailer() {
         "---\nstatus: done\n---\n# A\n"
     );
 }
+
+#[test]
+fn slow_commit_response_advises_doctor_and_preserves_the_edit() {
+    let r = Repo::new("git-slow-commit-hint");
+    let config = r.root.join(".rivet/project.json");
+    let mut c: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    c["git"] = json!({"commit":"per-write","on_dirty":"refuse"});
+    std::fs::write(&config, c.to_string()).unwrap();
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "enable commits"]);
+    let before = std::fs::read_to_string(r.root.join(WIDGETS)).unwrap();
+    let (code, query) = r.run("query", json!({"collection":"actions"}), &[]);
+    assert_eq!(code, 0, "{query}");
+    let item = query["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == WIDGETS)
+        .unwrap();
+    let script = r.script("slow-git", "for arg in \"$@\"; do\n  if [ \"$arg\" = write-tree ]; then sleep 0.3; fi\ndone\nexec git \"$@\"");
+    let (code, out) = r.run(
+        "update-item",
+        json!({"path":WIDGETS,"collection":"actions","select":{"kind":"id","id":item["id"]},
+               "guard":item["revision"],"set":{"title":"Changed title"}}),
+        &[("RIVET_TEST_GIT", script)],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["commit"]["status"], "committed", "{out}");
+    assert!(
+        out["commit"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("markrivet doctor")
+    );
+    let after = std::fs::read_to_string(r.root.join(WIDGETS)).unwrap();
+    let original = item["fields"]["title"].as_str().unwrap();
+    assert!(after.contains("**Changed title"));
+    assert!(!after.contains(original));
+    // The edited item and its enclosing list refresh their evidence. Every
+    // byte beyond that declared list edit, including attached section stays,
+    // remains identical.
+    assert_eq!(
+        after.split("## Notes").nth(1),
+        before.split("## Notes").nth(1)
+    );
+    assert_eq!(
+        after.split("- [ ] **").next(),
+        before.split("- [ ] **").next()
+    );
+    for marker in before.split("<!-- stay:").skip(1) {
+        let id = marker.split_whitespace().next().unwrap();
+        assert_eq!(after.matches(&format!("<!-- stay:{id} ")).count(), 1);
+    }
+    assert_eq!(r.git(&["show", &format!("HEAD:{WIDGETS}")]), after);
+    assert_eq!(r.git(&["status", "--porcelain", "--", WIDGETS]), "");
+    let index = std::fs::read(r.root.join(".git/index")).unwrap();
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let (code, refused) = r.run(
+        "update-item",
+        json!({"path":WIDGETS,"collection":"actions","select":{"kind":"id","id":item["id"]},
+               "guard":item["revision"],"set":{"title":"Stale update"}}),
+        &[],
+    );
+    assert_eq!(code, 2, "{refused}");
+    assert_eq!(refused["error"]["code"], "guard_conflict");
+    assert_eq!(
+        std::fs::read_to_string(r.root.join(WIDGETS)).unwrap(),
+        after
+    );
+    assert_eq!(std::fs::read(r.root.join(".git/index")).unwrap(), index);
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+}

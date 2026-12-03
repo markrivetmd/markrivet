@@ -26,6 +26,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The receipt log, under `.rivet/`.
 pub const RECEIPTS: &str = "commits.jsonl";
 const PENDING: &str = crate::fs::STAGING;
+/// Advisory threshold shared by write responses and doctor receipt percentiles.
+pub(crate) const SLOW_COMMIT_MS: u64 = 250;
+
 /// Further attempts to acquire a contended index lock.
 const INDEX_RETRIES: u32 = 3;
 /// How far back recovery walks first-parent history for a transaction.
@@ -1061,6 +1064,13 @@ pub struct Landed {
 pub(crate) fn with_op(op: &str, mut commit: Value) -> Value {
     commit["op"] = json!(op);
     commit
+}
+
+/// Response advice only: it cannot change publication, recovery or receipt state.
+fn slow_commit_hint(git_ms: u64) -> Option<String> {
+    (git_ms > SLOW_COMMIT_MS).then(|| format!(
+        "Commit Git work took {git_ms} ms; run `markrivet doctor` to inspect repository weight, recent commit timings and Git maintenance needs."
+    ))
 }
 
 /// A refusal, and the op of a record it left behind, if any.
@@ -2467,6 +2477,9 @@ fn committed(
         v["copy_op"] = json!(rec.op);
         v["archive_copy"] = json!(copy);
     }
+    if let Some(hint) = slow_commit_hint(rec.git_ms) {
+        v["hint"] = json!(hint);
+    }
     concluded.mark_left(&mut v);
     (with_op(&rec.op, v), concluded.receipt_failed())
 }
@@ -3714,5 +3727,15 @@ mod record_tests {
         let mut record: Record = serde_json::from_value(stored()).unwrap();
         record.guards.push(record.guards[0].clone());
         assert!(serde_json::to_value(record).is_err());
+    }
+
+    #[test]
+    fn slow_commit_advice_has_an_exact_boundary() {
+        assert!(slow_commit_hint(0).is_none());
+        assert!(slow_commit_hint(SLOW_COMMIT_MS - 1).is_none());
+        assert!(slow_commit_hint(SLOW_COMMIT_MS).is_none());
+        let hint = slow_commit_hint(SLOW_COMMIT_MS + 1).unwrap();
+        assert!(hint.contains("markrivet doctor"));
+        assert!(hint.contains("251 ms"));
     }
 }

@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod repository;
+
 pub const MAX_DIAGNOSTICS: usize = 10_000;
 /// Debug tests lower this bound without changing the release constant.
 fn max_diagnostics() -> usize {
@@ -162,6 +164,8 @@ pub struct Report {
     pub root: String,
     pub scope: Value,
     pub config_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<repository::Repository>,
     pub consistency: &'static str,
     pub complete: bool,
     pub health: &'static str,
@@ -249,6 +253,7 @@ impl Scan {
                 root,
                 scope,
                 config_fingerprint: None,
+                repository: None,
                 consistency: "per_file",
                 complete: true,
                 health: "unknown",
@@ -663,6 +668,10 @@ pub fn run_with(
         .is_some_and(|c| !config.collections.contains_key(c))
     {
         return invalid("unknown collection");
+    }
+    repository::diagnose(&mut scan, project, &config);
+    if scan.capped {
+        return scan.finish(strict);
     }
     // Citations resolve against every collection, not only the selected ones.
     let whole = config.clone();
