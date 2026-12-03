@@ -1558,6 +1558,97 @@ fn commit_n_writers_on_different_items_give_n_commits() {
     assert_eq!(s.receipts().len(), ids.len());
 }
 
+fn slow_git_commit(phase: &str) {
+    let s = Store::new(&format!("slow-git-{phase}"), "refuse");
+    let ids = s.items();
+    let before = read(&s.root, WIDGETS);
+    let docs = read(&s.root, DOCS);
+    let notes = read(&s.root, "notes.txt");
+    let base = s.head();
+    let seconds = if phase == "queued-writer" { 11 } else { 6 };
+    let body = if phase == "completion" {
+        r#"case "$*" in *" update-ref --stdin "*)
+git "$@"
+rc=$?
+echo $$ > "$HOME_DIR/slow.pid"
+sleep 6
+exit "$rc";;
+esac
+exec git "$@""#
+            .to_string()
+    } else {
+        format!(
+            r#"case "$*" in *" hash-object -w --no-filters --stdin")
+echo $$ > "$HOME_DIR/slow.pid"
+sleep {seconds};;
+esac
+exec git "$@""#
+        )
+    };
+    let slow = s.script("slow-git", &body);
+    let pause = Pause::new(&s.root, "before_ref_update");
+    let content = "# Slow Git\n\n## Action\n\n- [ ] Keep this item.\n";
+    let request = json!({"path": "tracking/SLOW.md", "content": content, "stamp": true});
+    // No deadline override: both six-second calls must outlive the old
+    // default. The eleven-second call also outlasts a writer's lock budget.
+    let child = pause.wait_for(s.spawn("create", &request, &[slow, pause.env()]));
+    let candidate = read(&s.root, "tracking/SLOW.md");
+    if phase == "queued-writer" {
+        let (code, refused) = s.set(&ids[0], "[x] A queued edit.", &[]);
+        assert_eq!(code, 2, "{refused}");
+        assert_eq!(refused["error"]["code"], "lock_timeout", "{refused}");
+        assert_eq!(read(&s.root, WIDGETS), before);
+    }
+    pause.release();
+    let (code, out) = finish(child);
+    assert_eq!(code, 0, "{phase}: {out}");
+    assert_eq!(out["commit"]["status"], "committed", "{phase}: {out}");
+    assert!(
+        s.home.join("slow.pid").exists(),
+        "{phase}: delay not reached"
+    );
+    assert_eq!(read(&s.root, "tracking/SLOW.md"), candidate);
+    assert_eq!(read(&s.root, WIDGETS), before);
+    assert_eq!(read(&s.root, DOCS), docs);
+    assert_eq!(read(&s.root, "notes.txt"), notes);
+    assert_eq!(s.items(), ids, "existing stays keep their attachment");
+    let minted = out["ops"][0]["minted"].as_array().unwrap();
+    let id = &minted.iter().find(|stay| stay["kind"] == "item").unwrap()["id"];
+    let (code, item) = rivet(
+        &s.root,
+        "get",
+        json!({"path": "tracking/SLOW.md", "select": {"kind": "id", "id": id}}),
+    );
+    assert_eq!(code, 0, "{item}");
+    assert!(item["text"].as_str().unwrap().contains("Keep this item."));
+    let commits = s.since(&base);
+    assert_eq!(commits.len(), 1);
+    assert_eq!(out["commit"]["sha"], commits[0]);
+    assert_eq!(s.changed(&commits[0]), ["tracking/SLOW.md"]);
+    let op = out["commit"]["op"].as_str().unwrap();
+    assert!(s.message(&commits[0]).contains(&format!("Rivet-Op: {op}")));
+    assert_eq!(s.receipts().len(), 1);
+    assert_eq!(s.events(op).len(), 1);
+    assert!(s.records().is_empty());
+    assert!(s.clean());
+    assert!(s.git(&["diff", "--cached", "--name-only"]).is_empty());
+}
+
+#[test]
+fn commit_slow_candidate_hash_keeps_the_default_budget() {
+    slow_git_commit("candidate");
+}
+
+#[test]
+fn commit_slow_ref_completion_keeps_the_default_budget() {
+    slow_git_commit("completion");
+}
+
+#[test]
+fn commit_slow_git_preserves_a_queued_writers_lock_timeout() {
+    slow_git_commit("queued-writer");
+}
+
 #[test]
 fn commit_a_lock_holding_committer_interleaves_with_rivet_writers() {
     let s = Store::new("commit-interleave", "skip");
@@ -5484,18 +5575,31 @@ fn crash_fixture_reports_a_git_deadline_before_the_pause() {
     let index = s.git(&["ls-files", "-s"]);
     let slow = s.script(
         "slow-candidate",
-        r#"case "$*" in *" hash-object -w --no-filters --stdin") sleep 6;; esac
+        r#"case "$*" in *" hash-object -w --no-filters --stdin")
+echo $$ > "$HOME_DIR/stalled.pid"
+while :; do sleep 1; done;;
+esac
 exec git "$@""#,
     );
+    let started = std::time::Instant::now();
     let panic = std::panic::catch_unwind(|| {
         s.kill_at(
             "after_rename",
             "delete",
             &receipted_request(&s, &ids[1]),
-            &[slow],
+            &[slow, ("RIVET_TEST_GIT_DEADLINE_MS", "4000".into())],
         );
     })
-    .expect_err("the five-second Git deadline must prevent publication");
+    .expect_err("the short Git deadline must prevent publication");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    let pid: u32 = wait_text(&s.home.join("stalled.pid"))
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "the stalled Git child must be killed and reaped"
+    );
     let message = panic.downcast_ref::<String>().unwrap();
     assert!(
         message.contains("writer exited before after_rename: exit 2"),

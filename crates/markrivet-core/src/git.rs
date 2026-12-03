@@ -21,8 +21,9 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How long one git child may run before its process group is killed.
-pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(5);
+/// Wall-clock budget for one Git child (or one ref-transaction phase).
+/// Allow scheduling and I/O delays on loaded hosts while still bounding a hang.
+pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
 /// `core.fsync`, set on every call, needs git 2.36.
 pub const MIN_VERSION: (u32, u32) = (2, 36);
 /// The argument that turns the `markrivet` binary into the launch helper.

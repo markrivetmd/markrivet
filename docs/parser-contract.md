@@ -679,7 +679,7 @@ entries and 8 MiB cumulative relative native-path bytes. Enumeration counts
 unselected entries and refuses before retaining beyond its budget. Snapshot Git
 operations all use one shared 64 MiB read budget: tree-list stdout is capped at
 1 MiB, blob-size stdout at 128 bytes and blob stdout at 8 MiB. Each child has
-a five-second deadline. A whole-tree listing can refuse on unrelated paths;
+a 30-second deadline. A whole-tree listing can refuse on unrelated paths;
 no whole-capture latency bound is promised. Partial results never authorize a
 write. Existing public strict-enumeration APIs retain their unbounded behavior.
 

@@ -1485,7 +1485,7 @@ Each document is capped at 8 MiB; aggregate raw inputs at 64 MiB. Discovery
 refuses beyond 50,000 encountered entries or 8 MiB of cumulative relative native
 path bytes, counting unselected entries too. Snapshot Git reads share a 64 MiB
 received-output budget, with 1 MiB for tree-list stdout, 128 bytes per blob-size
-probe and 8 MiB per blob. Each Git child has a five-second deadline. The tree
+probe and 8 MiB per blob. Each Git child has a 30-second deadline. The tree
 listing is scoped to the deduplicated literal directory prefixes of the archive
 globs, with literal Git matching and a directory boundary. If any archive glob
 has no literal directory prefix (for example, `*/closed/*.md` or `**/*.md`),
@@ -2372,9 +2372,9 @@ Every git child Rivet starts:
   `core.fsync=committed,index`, so git cannot call back into Rivet or reach
   the network. Git 2.36 or later is needed;
 - leads its own process group, gets `SIGKILL` if Rivet dies, and is killed
-  and reaped after 5 seconds, or on any early exit from Rivet. The one
+  and reaped after 30 seconds, or on any early exit from Rivet. The one
   exception is the ref transaction of a per-write commit (step 7 below),
-  which has three budgets of 5 seconds each and so may run up to their sum
+  which has three budgets of 30 seconds each and so may run up to their sum
   plus reaping. A child whose
   parent died before that signal was armed exits without running git. When
   git exits, anything left in its group is killed, and output a descendant
@@ -2447,7 +2447,7 @@ Limits per request are 10,000 inspected commits, 1,000 distinct document blobs,
 8 MiB per blob, 64 MiB decoded document bytes, 256 KiB per commit's metadata,
 64 MiB total received Git stdout/stderr, 64 MiB retained history details and
 64 MiB for the complete compact or pretty JSON response including its newline.
-Each Git child keeps its five-second deadline; stdout is capped for its
+Each Git child keeps its 30-second deadline; stdout is capped for its
 command and stderr at 64 KiB while receiving. Repeated cached content and JSON
 escaping count towards response limits. A cutoff reports
 `history_resource_limit` and the limiting budget. An envelope too large to
@@ -2627,7 +2627,7 @@ All of it runs under the project lock.
    `skipped: head_moved`. Acquisition
    of a just-taken index lock is retried three times; ref-lock failures stay
    pending as `git_error` for recovery after the lock is released.
-   The transaction child has three separate 5-second budgets: preparation
+   The transaction child has three separate 30-second budgets: preparation
    (from its recorded launch to Git's acknowledgment, including the input
    it is sent), the HEAD recheck (both of its reads share one budget) and
    completion (from just before `commit` is sent to Git's exit and output).
