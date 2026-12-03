@@ -137,12 +137,19 @@ fn unavailable_representations_and_invalid_options_are_refused() {
         "limit_exceeded"
     );
     std::fs::write(root.join("unbound.md"), "- [ ] **Unbound.**\n").unwrap();
-    let (code, out) = rivet(
-        &root,
-        "get",
-        json!({"path":"unbound.md","select":{"kind":"position","heading_path":[],"index":0},"representation":"typed"}),
-    );
+    let mut request =
+        json!({"path":"unbound.md","select":{"kind":"position","heading_path":null,"index":0}});
+    let plain = success(&root, "get", request.clone());
+    assert!(plain.get("typed").is_none());
+    request["representation"] = json!("typed");
+    let (code, out) = rivet(&root, "get", request);
     assert_eq!(code, 2, "{out}");
+    assert!(
+        out["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no typed representation")
+    );
     assert_eq!(out["error"]["code"], "invalid_request");
     assert_eq!(read(&root, WIDGETS), before);
 }
