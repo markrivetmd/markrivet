@@ -349,10 +349,14 @@ fn every_selector_field_is_accounted_for() {
     ];
     // Output only: a refusal's hint, never read from a request.
     let output = ["contract.rs Relocated.select"];
+    // Internal evidence, never decoded from requests. Positional conflicts
+    // carry no witness; Guard constructs only an id, heading, key or document.
+    let internal = ["conflict.rs Witness.select"];
     let mut known: Vec<String> = accepted
         .iter()
         .chain(&refused)
         .chain(&output)
+        .chain(&internal)
         .map(|s| s.to_string())
         .collect();
     known.sort();
