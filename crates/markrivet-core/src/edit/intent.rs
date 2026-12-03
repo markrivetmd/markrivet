@@ -391,12 +391,15 @@ impl Guard {
                 _ => return None,
             }
         };
+        let section_bytes =
+            matches!(select, Selector::HeadingPath { .. }).then(|| doc.target_span(target).0.len());
         Some(crate::conflict::Witness {
             select,
             collection,
             current: current.into(),
             document: doc.revision(),
             path: None,
+            section_bytes,
         })
     }
 

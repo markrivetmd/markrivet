@@ -19,6 +19,7 @@ pub(crate) struct Witness {
     pub current: String,
     pub document: String,
     pub path: Option<String>,
+    pub section_bytes: Option<usize>,
 }
 
 // Like a parser's recorded site, this is internal evidence, not diagnostic
@@ -233,6 +234,24 @@ impl Reader {
             }
             Err(_) => return Err(()),
         };
+        if let Some(len) = witness.section_bytes {
+            // A reused path may resolve to another child after an ancestor
+            // rename. A second identical section also makes continuity
+            // ambiguous. Equal-length section extents are disjoint, so the
+            // candidate hashes together cover at most one blob's bytes.
+            let matches = doc
+                .sections
+                .iter()
+                .enumerate()
+                .filter(|(_, section)| section.whole.len() == len)
+                .filter(|(s, _)| doc.target_revision(Target::Section(*s)) == witness.current)
+                .take(2)
+                .count();
+            let same = doc.target_revision(target) == witness.current;
+            if matches != usize::from(same) {
+                return Err(());
+            }
+        }
         // Document::revision and target_revision(Document) share the contract.
         Ok(Some(match target {
             Target::Document => doc.revision(),

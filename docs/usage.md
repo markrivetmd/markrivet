@@ -2317,8 +2317,9 @@ field is absent: the current `Rivet-Op` trailer records an operation id, not
 a writer session, and a creation Session field is not writer attribution.
 
 Attribution is absent outside commit mode and when it cannot be proven:
-uncommitted target changes, positional handles, unresolved historical heading
-paths, unreadable or incomplete history, or a lookup limit. The original refusal and `current` field keep
+uncommitted target changes, positional handles, unresolved or ambiguous
+historical heading continuity, unreadable or incomplete history, or a lookup
+limit. The original refusal and `current` field keep
 their meaning. The lookup runs under the writer lock, inspects at most 64
 first-parent commits, receives at most 32 MiB of Git output, caps each blob
 at 8 MiB and each commit at 1 MiB, and shares a two-second Git deadline.

@@ -262,37 +262,59 @@ fn attribution_cost_at_synthetic_store_size() {
 
 #[test]
 fn an_ancestor_rename_does_not_get_credit_for_an_unstamped_child_revision() {
-    let s = Store::new("conflict-ancestor-rename", "refuse");
-    std::fs::write(
-        s.root.join(WIDGETS),
-        "# Synthetic\n\n## Old\n\n### Tasks\n\nOriginal.\n",
-    )
-    .unwrap();
-    s.git(&["add", WIDGETS]);
-    s.git(&["commit", "-qm", "Unstamped section fixture"]);
-    let select = json!({"kind":"heading_path","path":["Tasks"]});
-    let (code, old) = s.run("get", json!({"path":WIDGETS,"select":select}), &[]);
-    assert_eq!(code, 0, "{old}");
-    let stale = json!({"path":WIDGETS,"select":select,"guard":old["revision"],"old":"Original.","new":"Changed."});
-    let (code, changed) = s.run("replace-in-section", stale.clone(), &[]);
-    assert_eq!(code, 0, "{changed}");
-    let (code, current) = s.run("get", json!({"path":WIDGETS,"select":select}), &[]);
-    assert_eq!(code, 0, "{current}");
-    let (code, parent) = s.run(
-        "get",
-        json!({"path":WIDGETS,"select":{"kind":"heading_path","path":["Old"]}}),
-        &[],
-    );
-    assert_eq!(code, 0, "{parent}");
-    let (code, renamed) = s.run("set", json!({"path":WIDGETS,"select":{"kind":"heading_path","path":["Old"]},"guard":parent["revision"],"part":"title","content":"New"}), &[]);
-    assert_eq!(code, 0, "{renamed}");
-    let before = read(&s.root, WIDGETS);
-    let (code, lost) = s.run("replace-in-section", stale, &[]);
-    assert_eq!(code, 2, "{lost}");
-    assert_eq!(lost["error"]["code"], "guard_conflict");
-    assert_eq!(lost["error"]["current"], current["revision"]);
-    assert!(lost["error"].get("current_writer").is_none(), "{lost}");
-    assert_eq!(read(&s.root, WIDGETS), before);
+    for other in [None, Some("Other."), Some("Changed.")] {
+        let s = Store::new("conflict-ancestor-rename", "refuse");
+        let reused = other
+            .map(|body| format!("## New\n\n### Tasks\n\n{body}\n\n"))
+            .unwrap_or_default();
+        std::fs::write(
+            s.root.join(WIDGETS),
+            format!("# Synthetic\n\n## Old\n\n### Tasks\n\nOriginal.\n\n{reused}"),
+        )
+        .unwrap();
+        s.git(&["add", WIDGETS]);
+        s.git(&["commit", "-qm", "Unstamped section fixture"]);
+        let select = json!({"kind":"heading_path","path":["Old","Tasks"]});
+        let (code, old) = s.run("get", json!({"path":WIDGETS,"select":select}), &[]);
+        assert_eq!(code, 0, "{old}");
+        let mut stale = json!({"path":WIDGETS,"select":select,"guard":old["revision"],"old":"Original.","new":"Changed."});
+        let (code, changed) = s.run("replace-in-section", stale.clone(), &[]);
+        assert_eq!(code, 0, "{changed}");
+        let (code, current) = s.run("get", json!({"path":WIDGETS,"select":select}), &[]);
+        assert_eq!(code, 0, "{current}");
+        let (code, lost) = s.run("replace-in-section", stale.clone(), &[]);
+        assert_eq!(code, 2, "{lost}");
+        if other == Some("Changed.") {
+            assert!(lost["error"].get("current_writer").is_none(), "{lost}");
+        } else {
+            assert_eq!(
+                lost["error"]["current_writer"],
+                expected_writer(&s, changed["commit"]["sha"].as_str().unwrap()),
+                "{lost}"
+            );
+        }
+        // C2 removes the previous occupant of New/Tasks, then renames Old
+        // to New. The selected child's exact revision is unchanged.
+        let mut text = read(&s.root, WIDGETS);
+        if !reused.is_empty() {
+            text = text.replace(&reused, "");
+        }
+        text = text.replacen("## Old\n", "## New\n", 1);
+        std::fs::write(s.root.join(WIDGETS), text).unwrap();
+        s.git(&["add", WIDGETS]);
+        s.git(&["commit", "-qm", "Rename ancestor and replace its old path"]);
+        stale["select"] = json!({"kind":"heading_path","path":["New","Tasks"]});
+        let before = read(&s.root, WIDGETS);
+        let (code, lost) = s.run("replace-in-section", stale, &[]);
+        assert_eq!(code, 2, "{lost}");
+        assert_eq!(lost["error"]["code"], "guard_conflict");
+        assert_eq!(lost["error"]["current"], current["revision"]);
+        assert!(
+            lost["error"].get("current_writer").is_none(),
+            "{other:?}: {lost}"
+        );
+        assert_eq!(read(&s.root, WIDGETS), before);
+    }
 }
 
 #[test]
