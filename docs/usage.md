@@ -171,7 +171,8 @@ the archive in `path` and the commit in its message.
 Error codes: `invalid_request`, `path_rejected`, `not_found`,
 `unsupported_syntax`, `invalid_content`, `missing_selector`,
 `ambiguous_selector`, `match_not_found`, `ambiguous_match`, `duplicate_id`,
-`guard_conflict`, `collection_conflict`, `invalid_schema`, `invalid_item`, `stamp_refused`,
+`guard_conflict`, `collection_conflict`, `invalid_schema`, `missing_binding`,
+`query_path_missing`, `invalid_item`, `stamp_refused`,
 `stale_cursor`, `lock_timeout`, `external_change`, `editor_lock`, `io`,
 `commit_uncertain`, `limit_exceeded`, `already_exists`, `internal`, and in
 commit mode `pending_unresolved`, `commit_refused` and `clear_lock_refused` (see
