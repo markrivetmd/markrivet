@@ -8,6 +8,7 @@ pub mod api;
 pub mod archive;
 pub mod citations;
 pub mod commit;
+mod conflict;
 pub mod contract;
 pub mod delete_receipt;
 pub mod doctor;

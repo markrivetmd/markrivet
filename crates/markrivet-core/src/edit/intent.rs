@@ -333,19 +333,70 @@ impl Guard {
     pub(crate) fn check(&self, doc: &Document) -> Result<(), Diagnostic> {
         super::check_write_blocker(doc)?;
         match self.check_revisions(doc) {
-            Err(mut e) if self.positional && e.code == ErrorCode::GuardConflict => {
-                e.current = None;
-                e.message = if e.message == STALE {
-                    "the item at this position changed since the guard was read (positional handle; re-read)"
-                        .to_string()
-                } else {
-                    format!("{} (positional handle; re-read)", e.message)
-                };
-                e.relocated = self.relocated(doc);
+            Err(mut e) if e.code == ErrorCode::GuardConflict => {
+                if self.positional {
+                    e.current = None;
+                    e.message = if e.message == STALE {
+                        "the item at this position changed since the guard was read (positional handle; re-read)"
+                            .to_string()
+                    } else {
+                        format!("{} (positional handle; re-read)", e.message)
+                    };
+                    e.relocated = self.relocated(doc);
+                } else if let Some(current) = e.current.as_deref() {
+                    e.conflict = crate::conflict::Evidence(self.conflict_witness(doc, current));
+                }
                 Err(e)
             }
             other => other,
         }
+    }
+
+    fn conflict_witness(&self, doc: &Document, current: &str) -> Option<crate::conflict::Witness> {
+        let mut collection = None;
+        let typed = matches!(
+            revision_kind(current),
+            Some("action" | "collection" | "record")
+        );
+        let target = match &self.subject {
+            GuardSubject::Native(target) => *target,
+            GuardSubject::Item { bound, locator }
+            | GuardSubject::BoundBody { bound, locator, .. } => {
+                let (list, item) = schema::guarded_item(doc, bound, locator).ok()?;
+                if typed {
+                    collection = Some(bound.name.clone());
+                }
+                Target::Item { list, item }
+            }
+            GuardSubject::Collection(bound)
+            | GuardSubject::CheckboxStamp { bound, .. }
+            | GuardSubject::Record { bound, .. } => {
+                if typed {
+                    collection = Some(bound.name.clone());
+                }
+                Target::Document
+            }
+        };
+        let select = if let Some(id) = doc.target_ids(target).first() {
+            Selector::Id { id: id.clone() }
+        } else {
+            match target {
+                Target::Document => Selector::Document,
+                Target::FrontmatterKey(k) => Selector::FrontmatterKey {
+                    key: doc.scalars()[k].key.clone(),
+                },
+                Target::Section(s) => Selector::HeadingPath {
+                    path: doc.sections[s].path.clone(),
+                },
+                _ => return None,
+            }
+        };
+        Some(crate::conflict::Witness {
+            select,
+            collection,
+            current: current.into(),
+            document: doc.revision(),
+        })
     }
 
     /// The one direct item in this read that still has every guarded

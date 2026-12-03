@@ -29,6 +29,9 @@ mod refresh;
 #[path = "concurrency/lock_veto.rs"]
 mod lock_veto;
 
+#[path = "concurrency/conflict_attribution.rs"]
+mod conflict_attribution;
+
 fn set_item(id: &str, guard: &str, content: &str) -> Value {
     json!({"path": WIDGETS, "select": {"kind": "id", "id": id}, "guard": guard, "content": content})
 }

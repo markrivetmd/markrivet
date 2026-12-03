@@ -411,6 +411,11 @@ pub struct Diagnostic {
     /// For guard conflicts: the revision the target has now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
+    /// Proven first-parent origin of the current guarded revision, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_writer: Option<CurrentWriter>,
+    #[serde(skip)]
+    pub(crate) conflict: crate::conflict::Evidence,
     /// For §3.4 refusals: the character that blocked the carrier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocker: Option<CarrierBlocker>,
@@ -421,6 +426,18 @@ pub struct Diagnostic {
     pub relocated: Option<Relocated>,
     #[serde(skip)]
     site: Recorded,
+}
+
+/// Git metadata for the commit that introduced the current guarded revision.
+/// Git identities are descriptive metadata, not authenticated identities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWriter {
+    pub commit: String,
+    pub author: String,
+    /// Committer time as Unix seconds.
+    pub time: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,6 +460,8 @@ impl Diagnostic {
             span: None,
             id: None,
             current: None,
+            current_writer: None,
+            conflict: crate::conflict::Evidence::default(),
             blocker: None,
             relocated: None,
             site: Recorded(None),

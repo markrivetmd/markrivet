@@ -2306,6 +2306,26 @@ tools read the same ids:
 
 ## Write safety
 
+A stale guard refuses with `guard_conflict`. Under per-write commits,
+`error.current_writer`, when proven, names the first-parent commit that
+introduced the current guarded revision: `commit` is its full object id,
+`author` is its Git author identity (`Name <email>`), and `time` is its
+committer timestamp in Unix seconds. Unrelated later commits do not change
+this attribution. Typed guards include the historical binding and schema.
+These are Git metadata, not authenticated identities. The optional `session`
+field is absent: the current `Rivet-Op` trailer records an operation id, not
+a writer session, and a creation Session field is not writer attribution.
+
+Attribution is absent outside commit mode and when it cannot be proven:
+uncommitted target changes, positional handles, unreadable or incomplete
+history, or a lookup limit. The original refusal and `current` field keep
+their meaning. The lookup runs under the writer lock, inspects at most 64
+first-parent commits, receives at most 32 MiB of Git output, caps each blob
+at 8 MiB and each commit at 1 MiB, and shares a two-second Git deadline.
+It reads only the target and, for typed guards, its configuration and schema;
+it does not scan the store or receipt log. A limit omits attribution rather
+than delaying the refusal for an unbounded history search.
+
 1. Take the project lock (`.rivet/lock`, an advisory lock that is never
    removed). `lock_timeout` means another writer held it; nothing changed.
 2. Re-read the file, resolve every selector and check every guard against

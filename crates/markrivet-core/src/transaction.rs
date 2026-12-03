@@ -235,7 +235,13 @@ pub(crate) fn transact_with_source(
     let mut draft = match plan_fn(&context) {
         Ok(Plan::Ready(draft)) => *draft,
         Ok(Plan::Unchanged(body)) => return api::ok(body),
-        Err(e) => return api::refused(e),
+        Err(e) => {
+            return api::refused(if commit_mode.is_some() {
+                crate::conflict::attribute(project, e)
+            } else {
+                e
+            });
+        }
     };
     if draft.candidate.len() as u64 > MAX_FILE_BYTES {
         let e = match opts.kind {
@@ -386,7 +392,7 @@ pub(crate) fn transact_pair(
         }
         commit::settle(project, &lock, source)?;
         commit::settle(project, &lock, destination)?;
-        let draft = match planner(&config?)? {
+        let draft = match planner(&config?).map_err(|e| crate::conflict::attribute(project, e))? {
             PairPlan::Unchanged(value) => return Ok(api::ok(value)),
             PairPlan::Ready(draft) => draft,
         };
