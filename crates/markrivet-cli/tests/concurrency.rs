@@ -1565,8 +1565,14 @@ fn slow_git_commit(phase: &str) {
     let docs = read(&s.root, DOCS);
     let notes = read(&s.root, "notes.txt");
     let base = s.head();
-    let seconds = if phase == "queued-writer" { 11 } else { 6 };
-    let body = if phase == "completion" {
+    let body = if phase == "queued-writer" {
+        r#"case "$*" in *" hash-object -w --no-filters --stdin")
+echo $$ > "$HOME_DIR/slow.pid"
+while [ ! -e "$HOME_DIR/slow.go" ]; do sleep 0.01; done;;
+esac
+exec git "$@""#
+            .to_string()
+    } else if phase == "completion" {
         r#"case "$*" in *" update-ref --stdin "*)
 git "$@"
 rc=$?
@@ -1577,28 +1583,35 @@ esac
 exec git "$@""#
             .to_string()
     } else {
-        format!(
-            r#"case "$*" in *" hash-object -w --no-filters --stdin")
+        r#"case "$*" in *" hash-object -w --no-filters --stdin")
 echo $$ > "$HOME_DIR/slow.pid"
-sleep {seconds};;
+sleep 6;;
 esac
 exec git "$@""#
-        )
+            .to_string()
     };
     let slow = s.script("slow-git", &body);
     let pause = Pause::new(&s.root, "before_ref_update");
     let content = "# Slow Git\n\n## Action\n\n- [ ] Keep this item.\n";
     let request = json!({"path": "tracking/SLOW.md", "content": content, "stamp": true});
     // No deadline override: both six-second calls must outlive the old
-    // default. The eleven-second call also outlasts a writer's lock budget.
-    let child = pause.wait_for(s.spawn("create", &request, &[slow, pause.env()]));
-    let candidate = read(&s.root, "tracking/SLOW.md");
+    // default. Keep hashing stalled until the queued writer times out.
+    let mut child = s.spawn("create", &request, &[slow, pause.env()]);
     if phase == "queued-writer" {
+        wait_text(&s.home.join("slow.pid"));
         let (code, refused) = s.set(&ids[0], "[x] A queued edit.", &[]);
         assert_eq!(code, 2, "{refused}");
         assert_eq!(refused["error"]["code"], "lock_timeout", "{refused}");
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "hashing must still be stalled"
+        );
+        assert!(!pause.dir.join("before_ref_update.reached").exists());
         assert_eq!(read(&s.root, WIDGETS), before);
+        std::fs::write(s.home.join("slow.go"), "").unwrap();
     }
+    let child = pause.wait_for(child);
+    let candidate = read(&s.root, "tracking/SLOW.md");
     pause.release();
     let (code, out) = finish(child);
     assert_eq!(code, 0, "{phase}: {out}");
