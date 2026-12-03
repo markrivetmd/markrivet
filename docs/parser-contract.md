@@ -1037,7 +1037,9 @@ only frontmatter key reads and writes. Other read commands retain their existing
 exits. Missing ids and unselected subsection items warn; deliberately excluded
 subtrees are informational. Receipt-log metadata is checked without reading its
 contents: at 128 MiB it warns with `receipt_log_size`; an unsafe or unreadable
-log produces `receipt_log_read` and incomplete coverage. Full-history status
+log produces `receipt_log_read` and incomplete coverage. Repository timings
+separately read at most 1,000 complete receipt lines from the tail; an unreadable
+tail produces `repository_read` and incomplete coverage. Full-history status
 reads remain capped at 256 MiB. Recovery and abandonment visit complete lines
 backwards in 64 KiB chunks, retaining only selected terminal events and stopping
 when all selected ops are found or the beginning is reached. This has no total
