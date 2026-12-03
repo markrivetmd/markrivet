@@ -77,7 +77,15 @@ consume it exactly: a scalar through the same line parser as a writable key, a
 flow sequence through the same recursive reader, flat and on one line. The
 write-only portability check scans every plain value token, including list
 elements, and refuses strings or number spellings ambiguous in YAML 1.1.
-Callers must supply quoted text or a compatible number spelling; raw writes
+A valid plain calendar date or YAML 1.1 timestamp is allowed deliberately,
+with a nonzero year and valid calendar, clock and timezone fields: YAML 1.1
+readers construct a date or timestamp, while Rivet returns its original text.
+Date-only tokens require two-digit months and days; timestamps also allow
+one-digit months, days and hours, a space or lowercase `t` separator, an
+optional fraction and an optional timezone. Invalid date-like tokens are
+refused. This exception applies only to raw tokens, including list elements;
+generated JSON strings still render quoted.
+Callers must supply quoted text or a compatible number spelling otherwise; raw writes
 never silently re-encode their tokens. This check does not affect existing
 file reads. The read spans are not reused for the target, because a flow
 collection's read extent runs to the field's end and can take in a comment, later comment lines

@@ -75,6 +75,49 @@ fn yaml11_scalar_encoding_preserves_file_bytes_and_refused_writes() {
 }
 
 #[test]
+fn raw_yaml_dates_and_timestamps_keep_exact_tokens_and_stays() {
+    let root = project("raw-yaml-dates");
+    let source = "---\nscope: old # kept\nother: unchanged\n---\n# Synthetic\n\n- [ ] Action.\n";
+    for token in [
+        "2027-01-01",
+        "2024-02-29",
+        "2026-12-04T10:20:30+13:00",
+        "2026-12-04T10:20:30.123456Z",
+        "2026-1-2 3:04:05",
+        "[2027-01-01, 2026-12-04T10:20:30Z]",
+    ] {
+        for op in ["set_key_yaml", "add_key_yaml"] {
+            std::fs::write(root.join(FILE), source).unwrap();
+            stamp(&root, FILE);
+            let before = read(&root, FILE);
+            let (key, guard) = if op == "set_key_yaml" {
+                ("scope", key_guard(&root, "scope"))
+            } else {
+                ("added", doc_revision(&root))
+            };
+            let (code, out) = rivet(
+                &root,
+                "write",
+                json!({
+                    "path": FILE, "ops": [{"op": op, "key": key, "yaml": token, "guard": guard}]
+                }),
+            );
+            assert_eq!(code, 0, "{op} {token}: {out}");
+            let expected = if op == "set_key_yaml" {
+                before.replacen("scope: old", &format!("scope: {token}"), 1)
+            } else {
+                before.replacen(
+                    "other: unchanged\n",
+                    &format!("other: unchanged\nadded: {token}\n"),
+                    1,
+                )
+            };
+            assert_eq!(read(&root, FILE), expected, "{op} {token}");
+        }
+    }
+}
+
+#[test]
 fn documented_mapping_and_delete_commands_preserve_bytes_and_check_their_own_guards() {
     let root = project("frontmatter-write-commands");
     for mapping in [
@@ -497,7 +540,10 @@ fn yaml_invalid_shapes_exit_1_and_refusals_leave_the_project_untouched() {
         "~",
         "0x10",
         "2026-02-30",
-        "2026-11-30",
+        "0000-01-01",
+        "2026-02-30T10:00:00Z",
+        "2026-11-30T24:00:00Z",
+        "2026-11-30T10:00:00+24:00",
         "=",
         "yes",
         "1e+3",

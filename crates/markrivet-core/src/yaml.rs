@@ -283,7 +283,7 @@ pub(crate) fn raw_token(raw: &str) -> Option<Value> {
     while let Some(token) = scanner.next_token().ok()? {
         if let TokenType::Scalar(TScalarStyle::Plain, text) = token.1 {
             let value = plain_value(&text)?;
-            if !portable_plain_scalar(&text, &value) {
+            if !portable_plain_scalar(&text, &value) && !yaml11_timestamp(&text) {
                 return None;
             }
         }
@@ -1322,6 +1322,74 @@ fn portable_plain_scalar(text: &str, value: &Value) -> bool {
         Value::Bool(_) | Value::Null => true,
         _ => false,
     }
+}
+
+/// Raw YAML may deliberately name a date instead of a JSON string. Recognize
+/// YAML 1.1's date/timestamp spelling and validate its calendar and clock so a
+/// loader can construct it. Generated JSON strings still use quoted candidates.
+fn yaml11_timestamp(text: &str) -> bool {
+    if !text.is_ascii() {
+        return false;
+    }
+    let number = |s: &str, min: usize, max: usize, limit: u32| {
+        (min..=max).contains(&s.len())
+            && s.bytes().all(|b| b.is_ascii_digit())
+            && s.parse::<u32>().is_ok_and(|n| n <= limit)
+    };
+    let (date, time) = text
+        .split_once(['T', 't', ' '])
+        .map_or((text, None), |(date, time)| {
+            let time = if text.as_bytes()[date.len()] == b' ' {
+                time.trim_start_matches(' ')
+            } else {
+                time
+            };
+            (date, Some(time))
+        });
+    let parts: Vec<_> = date.split('-').collect();
+    let [year, month, day] = parts.as_slice() else {
+        return false;
+    };
+    if !number(year, 4, 4, 9999)
+        || *year == "0000"
+        || !number(month, 1, 2, 12)
+        || !number(day, 1, 2, 31)
+        || !crate::schema::valid_date(&format!("{year}-{:0>2}-{:0>2}", month, day))
+    {
+        return false;
+    }
+    let Some(time) = time else {
+        // A date without a clock must use two digits for month and day.
+        return month.len() == 2 && day.len() == 2;
+    };
+    let (clock, zone) = time
+        .find(['Z', '+', '-'])
+        .map_or((time, ""), |at| (&time[..at], &time[at..]));
+    let clock = clock.trim_end_matches(' ');
+    let clock_parts: Vec<_> = clock.split(':').collect();
+    let [hour, minute, second] = clock_parts.as_slice() else {
+        return false;
+    };
+    let (second, fraction) = second
+        .split_once('.')
+        .map_or((*second, None), |(s, f)| (s, Some(f)));
+    if !number(hour, 1, 2, 23)
+        || !number(minute, 2, 2, 59)
+        || !number(second, 2, 2, 59)
+        || fraction.is_some_and(|f| !f.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    if zone.is_empty() || zone == "Z" {
+        return true;
+    }
+    let Some(offset) = zone.strip_prefix(['+', '-']) else {
+        return false;
+    };
+    let (hours, minutes) = offset
+        .split_once(':')
+        .map_or((offset, None), |(h, m)| (h, Some(m)));
+    number(hours, 1, 2, 23) && minutes.is_none_or(|m| number(m, 2, 2, 59))
 }
 
 fn render_scalar_with(

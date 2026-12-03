@@ -1758,10 +1758,12 @@ list reads back from `get` as a JSON array, never as a bracketed string. Tokens
 follow the reader's own rules ([§ Supported syntax and
 limits](#supported-syntax-and-limits)): a YAML-only number or keyword (`0x10`,
 `~`) is refused, and a quoted `#`, `]` or `,` belongs to its string. Raw writes
-also refuse plain tokens whose type differs in YAML 1.1, including dates,
-timestamps, `=`, `<<`, `yes` and exponent numbers without a decimal point or
-explicit exponent sign (`1e+3`, `1.0e3`). Quote text, including these tokens inside lists;
-write numbers with a compatible spelling such as `1.0e+3`. These write checks
+accept valid plain calendar dates and YAML 1.1 timestamps, including list
+elements, without changing their bytes: YAML 1.1 readers construct date or
+timestamp values, while Rivet reads their text. Invalid date-like tokens
+(such as `2026-02-30`), `=`, `<<`, `yes` and exponent numbers without a decimal
+point or explicit exponent sign (`1e+3`, `1.0e3`) are refused. Quote these
+when they mean text; write numbers with a compatible spelling such as `1.0e+3`. These write checks
 do not change how existing files read. No quoting or rendering is applied, so a
 token that means the same value with different quotes still changes the bytes.
 
@@ -3521,7 +3523,9 @@ new engine before adding one.
     on one is refused with `unsupported_syntax`. `set_key_field` writes an
     existing immediate scalar field of a top-level mapping in place, preserving
     its rendering. `add_key_yaml` and `set_key_yaml` write a caller's exact
-    single-line scalar or flat flow-sequence token to a top-level key.
+    single-line scalar or flat flow-sequence token to a top-level key. Valid
+    plain dates and timestamps stay plain through these raw operations; YAML 1.1
+    readers construct dates and timestamps from them, while Rivet returns text.
     `delete_key` removes a whole top-level key's source lines.
     `append_key_item` appends one flat mapping to a single-line flow or a
     block sequence of flat mappings, or adds the key holding it. Other block

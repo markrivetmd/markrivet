@@ -649,7 +649,7 @@ fn unsupported_token(raw: &str) -> Diagnostic {
         format!(
             "yaml {raw:?} is not one single-line JSON-compatible YAML scalar or flat flow \
              sequence of them, with nothing around it; quote strings ambiguous in YAML 1.1 \
-             (dates, timestamps, booleans, = and <<); exponent numbers need a decimal point \
+             (invalid dates or timestamps, booleans, = and <<); exponent numbers need a decimal point \
              and an explicit exponent sign"
         ),
     )
