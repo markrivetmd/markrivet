@@ -18,6 +18,7 @@ pub(crate) struct Witness {
     pub collection: Option<String>,
     pub current: String,
     pub document: String,
+    pub path: Option<String>,
 }
 
 // Like a parser's recorded site, this is internal evidence, not diagnostic
@@ -31,16 +32,33 @@ impl PartialEq for Evidence {
 }
 impl Eq for Evidence {}
 
-pub(crate) fn attribute(project: &Project, mut error: Diagnostic) -> Diagnostic {
+pub(crate) fn attribute(
+    project: &Project,
+    default_path: &str,
+    mut error: Diagnostic,
+) -> Diagnostic {
     if error.code == ErrorCode::GuardConflict {
-        error.current_writer = lookup(project, &error);
+        error.current_writer = lookup(project, default_path, &error);
     }
     error
 }
 
-fn lookup(project: &Project, error: &Diagnostic) -> Option<CurrentWriter> {
-    let path = error.path.as_deref()?;
+/// Keep the owner of a cross-file guard internal: adding provenance must not
+/// change the existing public diagnostic path (which may be absent).
+pub(crate) fn at_path(mut error: Diagnostic, path: &str) -> Diagnostic {
+    if let Some(witness) = &mut error.conflict.0 {
+        witness.path = Some(path.into());
+    }
+    error
+}
+
+fn lookup(project: &Project, default_path: &str, error: &Diagnostic) -> Option<CurrentWriter> {
     let witness = error.conflict.0.as_ref()?;
+    let path = witness
+        .path
+        .as_deref()
+        .or(error.path.as_deref())
+        .unwrap_or(default_path);
     // The planner's actual read, not a subsequent editor save, is the snapshot
     // to which the refusal refers. Uncommitted target changes have no origin.
     let source = project.read_target(path).ok()?;
@@ -205,7 +223,14 @@ impl Reader {
         }
         let target = match doc.resolve(&witness.select) {
             Ok(target) => target,
-            Err(e) if e.code == ErrorCode::MissingSelector => return Ok(None),
+            // A full heading path can disappear when only an ancestor was
+            // renamed. That does not prove the guarded section was absent.
+            Err(e)
+                if e.code == ErrorCode::MissingSelector
+                    && !matches!(witness.select, Selector::HeadingPath { .. }) =>
+            {
+                return Ok(None);
+            }
             Err(_) => return Err(()),
         };
         // Document::revision and target_revision(Document) share the contract.

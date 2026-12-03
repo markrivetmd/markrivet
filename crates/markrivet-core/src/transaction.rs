@@ -237,7 +237,7 @@ pub(crate) fn transact_with_source(
         Ok(Plan::Unchanged(body)) => return api::ok(body),
         Err(e) => {
             return api::refused(if commit_mode.is_some() {
-                crate::conflict::attribute(project, e)
+                crate::conflict::attribute(project, path, e)
             } else {
                 e
             });
@@ -392,10 +392,11 @@ pub(crate) fn transact_pair(
         }
         commit::settle(project, &lock, source)?;
         commit::settle(project, &lock, destination)?;
-        let draft = match planner(&config?).map_err(|e| crate::conflict::attribute(project, e))? {
-            PairPlan::Unchanged(value) => return Ok(api::ok(value)),
-            PairPlan::Ready(draft) => draft,
-        };
+        let draft =
+            match planner(&config?).map_err(|e| crate::conflict::attribute(project, source, e))? {
+                PairPlan::Unchanged(value) => return Ok(api::ok(value)),
+                PairPlan::Ready(draft) => draft,
+            };
         for candidate in [&draft.source_candidate, &draft.destination_candidate] {
             if candidate.len() as u64 > MAX_FILE_BYTES {
                 return Err(Diagnostic::new(

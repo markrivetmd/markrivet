@@ -41,7 +41,10 @@ fn stale_writer_sees_the_locked_winners_attribution_only_in_commit_mode() {
             }
             let ids = s.items();
             let (command, mut winner) = request(&s, &ids[0], typed);
-            let loser = winner.clone();
+            let mut loser = winner.clone();
+            // Exercise the stale guard after the winner finishes, allowing
+            // for a loaded host while its bounded Git children complete.
+            loser["lock_timeout_ms"] = json!(60_000);
             winner["session"] = json!("winning-session");
             let before = read(&s.root, WIDGETS);
             let sibling = item_guard(&s.root, WIDGETS, &ids[1]);
@@ -253,6 +256,115 @@ fn attribution_cost_at_synthetic_store_size() {
             "attribution cost: {files} extra synthetic pages, {} Git children, {} us end-to-end refusal",
             log.lines().count(),
             elapsed.as_micros()
+        );
+    }
+}
+
+#[test]
+fn an_ancestor_rename_does_not_get_credit_for_an_unstamped_child_revision() {
+    let s = Store::new("conflict-ancestor-rename", "refuse");
+    std::fs::write(
+        s.root.join(WIDGETS),
+        "# Synthetic\n\n## Old\n\n### Tasks\n\nOriginal.\n",
+    )
+    .unwrap();
+    s.git(&["add", WIDGETS]);
+    s.git(&["commit", "-qm", "Unstamped section fixture"]);
+    let select = json!({"kind":"heading_path","path":["Tasks"]});
+    let (code, old) = s.run("get", json!({"path":WIDGETS,"select":select}), &[]);
+    assert_eq!(code, 0, "{old}");
+    let stale = json!({"path":WIDGETS,"select":select,"guard":old["revision"],"old":"Original.","new":"Changed."});
+    let (code, changed) = s.run("replace-in-section", stale.clone(), &[]);
+    assert_eq!(code, 0, "{changed}");
+    let (code, current) = s.run("get", json!({"path":WIDGETS,"select":select}), &[]);
+    assert_eq!(code, 0, "{current}");
+    let (code, parent) = s.run(
+        "get",
+        json!({"path":WIDGETS,"select":{"kind":"heading_path","path":["Old"]}}),
+        &[],
+    );
+    assert_eq!(code, 0, "{parent}");
+    let (code, renamed) = s.run("set", json!({"path":WIDGETS,"select":{"kind":"heading_path","path":["Old"]},"guard":parent["revision"],"part":"title","content":"New"}), &[]);
+    assert_eq!(code, 0, "{renamed}");
+    let before = read(&s.root, WIDGETS);
+    let (code, lost) = s.run("replace-in-section", stale, &[]);
+    assert_eq!(code, 2, "{lost}");
+    assert_eq!(lost["error"]["code"], "guard_conflict");
+    assert_eq!(lost["error"]["current"], current["revision"]);
+    assert!(lost["error"].get("current_writer").is_none(), "{lost}");
+    assert_eq!(read(&s.root, WIDGETS), before);
+}
+
+#[test]
+fn move_refusals_attribute_native_and_typed_source_guards_without_adding_a_path() {
+    use super::move_fixture::{A, ID, MoveStore};
+    for typed in [false, true] {
+        let s = MoveStore::new("tight", false);
+        let mut stale = s.request();
+        let won = s.ok(
+            "set",
+            json!({"path":A,"select":{"kind":"id","id":ID},
+            "guard":stale["guard"],"content":"[x] **Changed.** Winning source writer."}),
+        );
+        if typed {
+            stale["guard"] = json!(item_guard(&s.root, A, ID));
+        }
+        let lost = s.refuses(stale, "guard_conflict", None);
+        assert!(lost["error"].get("path").is_none(), "{lost}");
+        assert_eq!(
+            lost["error"]["current_writer"]["commit"], won["commit"]["sha"],
+            "{lost}"
+        );
+        assert_eq!(
+            lost["error"]["current_writer"]["author"],
+            "Synthetic Tester <tester@example.invalid>"
+        );
+        assert!(lost["error"]["current_writer"]["time"].is_i64());
+    }
+}
+
+#[test]
+fn archive_refusals_attribute_the_source_or_destination_guard_to_its_own_file() {
+    for source in [false, true] {
+        let s = archive_store(&format!("conflict-archive-{source}"));
+        let id = s.items()[0].clone();
+        let (code, done) = s.set(&id, "[x] **Task.** Ready to archive.", &[]);
+        assert_eq!(code, 0, "{done}");
+        let stale = archive_request(&s, &id);
+        let (code, won) = if source {
+            s.set(&id, "[x] **Task.** New source revision.", &[])
+        } else {
+            s.run(
+                "append",
+                json!({"path":stale["path"],"select":stale["select"],
+                "guard":stale["destination_guard"],"content":"Unrelated destination paragraph.\n"}),
+                &[],
+            )
+        };
+        assert_eq!(code, 0, "{won}");
+        let before = (
+            read(&s.root, WIDGETS),
+            read(&s.root, "archive/month/closed.md"),
+            s.head(),
+            s.receipts(),
+        );
+        let (code, lost) = s.run("archive-copy", stale, &[]);
+        assert_eq!(code, 2, "{lost}");
+        assert_eq!(lost["error"]["code"], "guard_conflict");
+        assert!(lost["error"].get("path").is_none(), "{lost}");
+        assert_eq!(
+            lost["error"]["current_writer"],
+            expected_writer(&s, won["commit"]["sha"].as_str().unwrap()),
+            "{lost}"
+        );
+        assert_eq!(
+            (
+                read(&s.root, WIDGETS),
+                read(&s.root, "archive/month/closed.md"),
+                s.head(),
+                s.receipts()
+            ),
+            before
         );
     }
 }

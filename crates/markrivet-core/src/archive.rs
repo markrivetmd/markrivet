@@ -488,51 +488,54 @@ fn native_unit(
     guard: &str,
     parent: Option<&str>,
 ) -> Result<Target, Diagnostic> {
-    let select = Selector::Id { id: id.into() };
-    let target = doc.resolve(&select)?;
-    let Target::Section(s) = target else {
-        if let Target::Item { .. } = target
-            && let ItemSource::Heading { section } = item_source(project, source, doc, target)?
-        {
-            heading_item(doc, target, section, parent, None)?;
-            let target = native_item_with_list(doc, id, guard, None)?;
+    let run = || -> Result<Target, Diagnostic> {
+        let select = Selector::Id { id: id.into() };
+        let target = doc.resolve(&select)?;
+        let Target::Section(s) = target else {
+            if let Target::Item { .. } = target
+                && let ItemSource::Heading { section } = item_source(project, source, doc, target)?
+            {
+                heading_item(doc, target, section, parent, None)?;
+                let target = native_item_with_list(doc, id, guard, None)?;
+                crate::native::markers(doc, target)?;
+                return Ok(target);
+            }
+            crate::native::preconditions(doc, target, id, parent)?;
+            let target = native_item(doc, id, guard)?;
             crate::native::markers(doc, target)?;
             return Ok(target);
+        };
+        if doc.sections[s].level == 1 {
+            return Err(refused("section archive cannot copy the level-1 title"));
         }
         crate::native::preconditions(doc, target, id, parent)?;
-        let target = native_item(doc, id, guard)?;
+        let change = Planner::new(doc).structural(&Op::Delete {
+            collection: None,
+            list: None,
+            select,
+            guard: guard.into(),
+        })?;
+        edit::plan(doc, vec![change])?;
+        let whole = doc.sections[s].whole;
         crate::native::markers(doc, target)?;
-        return Ok(target);
+        // Include nested tasks, which the top-level item model intentionally omits.
+        let arena = comrak::Arena::new();
+        let root = comrak::parse_document(
+            &arena,
+            whole.slice(&doc.source).expect("section"),
+            &crate::markdown::options(crate::markdown::ParseMode::Document),
+        );
+        if root
+            .descendants()
+            .any(|n| matches!(n.data.borrow().value, comrak::nodes::NodeValue::TaskItem(_)))
+        {
+            return Err(refused("section archive cannot contain any task-list item"));
+        }
+        unit_span(doc, target)?;
+        section_markers(doc, s)?;
+        Ok(target)
     };
-    if doc.sections[s].level == 1 {
-        return Err(refused("section archive cannot copy the level-1 title"));
-    }
-    crate::native::preconditions(doc, target, id, parent)?;
-    let change = Planner::new(doc).structural(&Op::Delete {
-        collection: None,
-        list: None,
-        select,
-        guard: guard.into(),
-    })?;
-    edit::plan(doc, vec![change])?;
-    let whole = doc.sections[s].whole;
-    crate::native::markers(doc, target)?;
-    // Include nested tasks, which the top-level item model intentionally omits.
-    let arena = comrak::Arena::new();
-    let root = comrak::parse_document(
-        &arena,
-        whole.slice(&doc.source).expect("section"),
-        &crate::markdown::options(crate::markdown::ParseMode::Document),
-    );
-    if root
-        .descendants()
-        .any(|n| matches!(n.data.borrow().value, comrak::nodes::NodeValue::TaskItem(_)))
-    {
-        return Err(refused("section archive cannot contain any task-list item"));
-    }
-    unit_span(doc, target)?;
-    section_markers(doc, s)?;
-    Ok(target)
+    run().map_err(|e| crate::conflict::at_path(e, source))
 }
 
 /// Collection item discovery remains limited to its own collection's archives;

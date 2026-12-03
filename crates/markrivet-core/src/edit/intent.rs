@@ -396,6 +396,7 @@ impl Guard {
             collection,
             current: current.into(),
             document: doc.revision(),
+            path: None,
         })
     }
 

@@ -278,6 +278,7 @@ fn a_stamp_keeps_content_and_place_and_changes_the_guard() {
 /// Every `Selector`-typed field in the engine, by the type or variant
 /// that declares it. A new one fails here until it is placed: accepting a
 /// position (and tested) or refusing it through `require_not_position`.
+/// Output and internally constructed selectors are inventoried separately.
 #[test]
 fn every_selector_field_is_accounted_for() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
