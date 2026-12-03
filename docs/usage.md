@@ -509,7 +509,10 @@ match spans a blank line. Stay markers and frontmatter are not searched; a
 malformed marker is text. `total` counts matched units and `truncated` says
 `limit` cut the list: narrow the text or pass `path`. An unreadable `path` is
 refused as `map` refuses it; without `path`, unreadable files are listed in
-`diagnostics`.
+`diagnostics`. When an item matches but a checkbox binding's section is missing
+or ambiguous, `diagnostics` names the path and collection with `missing_binding`
+or `ambiguous_selector`; the match is returned without that collection's `typed`
+guard. Other resolved collections keep their guards.
 
 ### `get`: one unit and its guard
 
@@ -526,7 +529,11 @@ the editable form a `set` accepts, `checked`, and `typed` fields with the
 typed guard for every collection holding the item (plus its `subsection`
 where the binding takes subsections). Sections return `title`,
 `level` and `body`. A target larger than `max_bytes` (default 64 KiB) is
-refused with `limit_exceeded`, never truncated.
+refused with `limit_exceeded`, never truncated. An item read whose checkbox
+binding has a missing or ambiguous section returns a warning in `diagnostics`,
+with the path, collection and code `missing_binding` or `ambiguous_selector`.
+Its content and native guard remain usable; `typed` includes only resolved
+collections. Complete item reads omit `diagnostics`.
 
 ### `query`: typed items across files
 
@@ -559,7 +566,11 @@ if any scanned file, the schema or the collection binding changed; a file
 that reads but does not decode or parse guards it by its bytes. Invalid
 items, items no selector names, unreadable files and unlistable directories
 appear in `diagnostics`; they never vanish silently. An unstamped item with a
-position `select` is not a diagnostic.
+position `select` is not a diagnostic. A file without the bound section reports
+`missing_binding`, and an explicit `paths` entry absent from discovery reports
+`query_path_missing` (or the existing discovery diagnostic for that path).
+These warnings keep `status: "read"` and exit 0; complete files still contribute
+results. Each warning names its path and collection.
 
 On a collection of file records (§ File records) each item is `{path,
 revision, fields}`, with `revision` the record guard and no `id`, `select`,

@@ -933,6 +933,15 @@ enumeration and skips hidden/build entries before type checks. The bounded
 `prune-snapshot` mode instead follows the scope, caps and archive-exclusion
 refusal rules above. Native names are matched as bytes before deciding relevance.
 
+Legacy `query`, item `get` and item-matching `find` report unavailable checkbox
+bindings through one read adapter: a missing section yields `missing_binding`,
+an ambiguous section retains `ambiguous_selector`, and each diagnostic names the
+path and collection. File-record bindings do not provide item guards. `query`
+also diagnoses each distinct explicit path absent from discovery with
+`query_path_missing`, unless discovery already diagnosed that path. These are
+warnings on a successful read; other results and resolved typed guards remain.
+`get` adds `diagnostics` only when a binding warning exists.
+
 Counts and enum facets consume matching rows as a stream; aggregation does not
 retain all matching action text. Typed keys use tagged state/type/value objects,
 with exact numeric identity and deterministic ordering. All metric totals precede

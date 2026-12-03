@@ -139,6 +139,10 @@ pub enum ErrorCode {
     /// A delete target is outside the queue named by its collection precondition.
     CollectionConflict,
     InvalidSchema,
+    /// A read cannot resolve the section a checkbox collection binds.
+    MissingBinding,
+    /// An explicitly requested query path was absent from collection discovery.
+    QueryPathMissing,
     InvalidItem,
     StampRefused,
     StaleCursor,

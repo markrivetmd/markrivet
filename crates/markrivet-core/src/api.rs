@@ -817,6 +817,25 @@ fn item_entry(doc: &Document, target: Target) -> (Value, Option<Diagnostic>) {
     (entry, addressing.refusal().cloned())
 }
 
+fn read_instance(
+    doc: &Document,
+    bound: &Bound,
+    path: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<schema::Instance> {
+    let mut diagnostic = match schema::instance(doc, bound) {
+        Ok(Some(inst)) => return Some(inst),
+        Ok(None) => Diagnostic::new(
+            ErrorCode::MissingBinding,
+            format!("section {:?} is missing", bound.config.section()),
+        ),
+        Err(e) => e,
+    };
+    diagnostic.message = format!("collection {}: {}", bound.name, diagnostic.message);
+    diagnostics.push(diagnostic.with_path(path));
+    None
+}
+
 fn get(
     project: &Project,
     path: &str,
@@ -855,8 +874,10 @@ fn get(
                 body["checked"] = json!(cb.checked);
             }
             let mut typed = Map::new();
+            let mut diagnostics = vec![];
             for bound in bound_for(project, path)? {
-                if let Ok(Some(inst)) = schema::instance(&doc, &bound)
+                if !bound.is_file()
+                    && let Some(inst) = read_instance(&doc, &bound, path, &mut diagnostics)
                     && inst.items.contains(&(list, item))
                 {
                     let fields = schema::extract(&doc.item_content(list, item), &bound.schema);
@@ -874,6 +895,9 @@ fn get(
             }
             if !typed.is_empty() {
                 body["typed"] = Value::Object(typed);
+            }
+            if !diagnostics.is_empty() {
+                body["diagnostics"] = json!(diagnostics);
             }
         }
         Target::Section(s) => {
@@ -930,13 +954,15 @@ fn find(
         };
         scanned += 1;
         let hits = crate::find::search(&doc, &needle, match_case);
-        // Typed guards only for the items a hit names; a binding that does
-        // not resolve here is `map`'s and `doctor`'s to report.
+        // Resolve checkbox bindings once per file when an item matches.
         let instances: Vec<_> = if hits.iter().any(|h| matches!(h.target, Target::Item { .. })) {
             match bound_for(project, path) {
                 Ok(bound) => bound
                     .into_iter()
-                    .filter_map(|b| Some((schema::instance(&doc, &b).ok()??, b)))
+                    .filter(|b| !b.is_file())
+                    .filter_map(|b| {
+                        read_instance(&doc, &b, path, &mut diagnostics).map(|inst| (inst, b))
+                    })
                     .collect(),
                 Err(e) => {
                     diagnostics.push(e.with_path(path.as_str()));
@@ -1557,6 +1583,17 @@ fn query(
                 ));
             }
         }
+        for p in only.iter().collect::<std::collections::BTreeSet<_>>() {
+            if !files.contains(p) && !diagnostics.iter().any(|d| d.path.as_ref() == Some(p)) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::QueryPathMissing,
+                        format!("requested path was not discovered in collection {collection}"),
+                    )
+                    .with_path(p.as_str()),
+                );
+            }
+        }
         files.retain(|f| only.contains(f));
     }
     let limit = limit.unwrap_or(50).clamp(1, 1000);
@@ -1652,13 +1689,8 @@ fn query(
             }
             continue;
         }
-        let inst = match schema::instance(&doc, &bound) {
-            Ok(Some(inst)) => inst,
-            Ok(None) => continue,
-            Err(e) => {
-                diagnostics.push(e.with_path(path.as_str()));
-                continue;
-            }
+        let Some(inst) = read_instance(&doc, &bound, path, &mut diagnostics) else {
+            continue;
         };
         for &(list, item) in &inst.items {
             let it = &doc.lists[list].items[item];
