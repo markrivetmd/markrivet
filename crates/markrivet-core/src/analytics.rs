@@ -562,10 +562,7 @@ pub(crate) fn safe_document_path(p: &str) -> bool {
     !p.is_empty()
         && !p.contains('\0')
         && p.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
-        && matches!(
-            std::path::Path::new(p).extension().and_then(|s| s.to_str()),
-            Some("md" | "markdown")
-        )
+        && crate::fs::is_document_path(std::path::Path::new(p))
 }
 
 fn metadata(doc: &Document, ctx: &Context) -> (BTreeMap<String, Envelope>, Vec<String>) {

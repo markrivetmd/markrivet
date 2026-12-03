@@ -513,12 +513,7 @@ fn invalid_paths(paths: Option<&[String]>) -> Option<&'static str> {
         path.split('/')
             .any(|part| part.is_empty() || matches!(part, "." | ".."))
             || path.split('/').next() == Some(".rivet")
-            || !matches!(
-                std::path::Path::new(path)
-                    .extension()
-                    .and_then(|e| e.to_str()),
-                Some("md" | "markdown")
-            )
+            || !crate::fs::is_document_path(std::path::Path::new(path))
     }) {
         return Some(
             "paths must name Markdown documents using exact plain project-relative components",

@@ -1074,7 +1074,7 @@ fn repository_weight_uses_all_bindings_and_is_read_only_at_the_boundary() {
     let blob = repository_git(&root, &["hash-object", "-w", "--stdin"], b"synthetic\n");
     let mut entries = String::new();
     for i in 0..9998 {
-        entries.push_str(&format!("100644 {}\textra/{i:04}.txt\n", blob.trim()));
+        entries.push_str(&format!("100644 {}\textra/{i:04}.md\n", blob.trim()));
     }
     repository_git(&root, &["update-index", "--index-info"], entries.as_bytes());
     let before = manifest(&root);
@@ -1087,7 +1087,7 @@ fn repository_weight_uses_all_bindings_and_is_read_only_at_the_boundary() {
     repository_git(
         &root,
         &["update-index", "--index-info"],
-        format!("100644 {}\textra/last.txt\n", blob.trim()).as_bytes(),
+        format!("100644 {}\textra/last.md\n", blob.trim()).as_bytes(),
     );
     let before = manifest(&root);
     let (code, out) = doctor(&root, json!({"paths":[RECORD],"strict":true}));
@@ -1120,8 +1120,8 @@ fn repository_weight_uses_all_bindings_and_is_read_only_at_the_boundary() {
     // A collection outside the selected doctor scope still contributes to
     // repository-wide document share, including its exclude_files rule.
     let mut c = config(&root);
-    c["collections"]["other"] = json!({"schema":"task@1", "files":["extra/0*.txt"],
-        "exclude_files":["extra/0000.txt"], "section":"Tasks", "level":2});
+    c["collections"]["other"] = json!({"schema":"task@1", "files":["extra/0*.md"],
+        "exclude_files":["extra/0000.md"], "section":"Tasks", "level":2});
     put_json(&root, ".rivet/project.json", c.clone());
     let (_, out) = doctor(&root, json!({"collection":"tasks"}));
     assert_eq!(out["repository"]["bound_documents"], 1000);
@@ -1132,8 +1132,8 @@ fn repository_weight_uses_all_bindings_and_is_read_only_at_the_boundary() {
     let (_, out) = doctor(&root, json!({"collection":"tasks"}));
     assert_eq!(out["repository"]["bound_documents"], 1001);
     assert!(!has(&out, "repository_index_weight"), "{out}");
-    c["collections"]["other"] = json!({"schema":"task@1", "files":["extra/*.txt"],
-        "exclude_files":["extra/last.txt"], "section":"Tasks", "level":2});
+    c["collections"]["other"] = json!({"schema":"task@1", "files":["extra/*.md"],
+        "exclude_files":["extra/last.md"], "section":"Tasks", "level":2});
     put_json(&root, ".rivet/project.json", c);
     let (code, out) = doctor(&root, json!({"collection":"tasks"}));
     assert_eq!(code, 0, "{out}");
@@ -1161,6 +1161,80 @@ fn repository_index_bytes_warn_even_with_fewer_tracked_files() {
     assert_eq!(out["repository"]["tracked_files"], 4001);
     assert!(out["repository"]["index_bytes"].as_u64().unwrap() >= 1024 * 1024);
     assert!(has(&out, "repository_index_weight"), "{out}");
+    assert_eq!(manifest(&root), before);
+}
+
+#[test]
+fn repository_share_counts_only_supported_document_extensions() {
+    let root = repository_fixture("doctor-repository-document-share");
+    let blob = repository_git(&root, &["hash-object", "-w", "--stdin"], b"synthetic");
+    let entries = ["extra/a.txt", "extra/b.markdown", "extra/c.md"]
+        .iter()
+        .map(|path| format!("100644 {}\t{path}\n", blob.trim()))
+        .collect::<String>();
+    repository_git(&root, &["update-index", "--index-info"], entries.as_bytes());
+    let mut c = config(&root);
+    c["collections"]["other"] = json!({"schema":"task@1", "files":["extra/*"],
+        "section":"Tasks", "level":2});
+    put_json(&root, ".rivet/project.json", c);
+    let (code, out) = doctor(&root, json!({"collection":"tasks"}));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["repository"]["tracked_files"], 4);
+    assert_eq!(out["repository"]["bound_documents"], 3);
+    assert_eq!(out["repository"]["bound_document_share"], 0.75);
+}
+
+#[test]
+fn repository_share_includes_collection_and_section_archives_and_handles_empty_index() {
+    let root = repository_fixture("doctor-repository-archive-share");
+    let blob = repository_git(&root, &["hash-object", "-w", "--stdin"], b"synthetic");
+    let entries = ["history/a.md", "logs/b.markdown", "archive/c.md"]
+        .iter()
+        .map(|path| format!("100644 {}\t{path}\n", blob.trim()))
+        .collect::<String>();
+    repository_git(&root, &["update-index", "--index-info"], entries.as_bytes());
+    let mut c = config(&root);
+    c["collections"]["tasks"]["archive"] = json!(["history/*.md"]);
+    c["section_archives"] =
+        json!({"logs":{"files":["logs/*.markdown"],"archive":["archive/*.md"]}});
+    put_json(&root, ".rivet/project.json", c);
+    let (code, out) = doctor(&root, json!({"paths":[RECORD]}));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["repository"]["tracked_files"], 4);
+    assert_eq!(out["repository"]["bound_documents"], 4);
+    assert_eq!(out["repository"]["bound_document_share"], 1.0);
+    repository_git(&root, &["read-tree", "--empty"], b"");
+    let before = manifest(&root);
+    let (code, out) = doctor(&root, json!({}));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["repository"]["tracked_files"], 0);
+    assert_eq!(out["repository"]["bound_documents"], 0);
+    assert!(out["repository"]["bound_document_share"].is_null());
+    assert_eq!(manifest(&root), before);
+}
+
+#[test]
+fn repository_read_preserves_the_underlying_git_failure() {
+    let root = repository_fixture("doctor-repository-git-failure");
+    let before = manifest(&root);
+    let env = [(
+        "RIVET_TEST_GIT",
+        root.join("missing-git").display().to_string(),
+    )];
+    let (code, out) = finish(spawn(&root, "doctor", &json!({}), &env));
+    assert_eq!(code, 2, "{out}");
+    let finding = out["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "repository_read")
+        .unwrap();
+    assert!(
+        finding["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("git could not run:")
+    );
     assert_eq!(manifest(&root), before);
 }
 

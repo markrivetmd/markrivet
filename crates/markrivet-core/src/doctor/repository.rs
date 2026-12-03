@@ -107,7 +107,7 @@ fn timings(project: &Project) -> Result<Timings, Diagnostic> {
 fn read(project: &Project, config: &ProjectConfig) -> Result<Repository, Diagnostic> {
     let git = Git::new(project).bounded(ReadBudget::new(2 * LIST_BYTES));
     let repo = Repo::inspect_with(git, project);
-    if let Some(reason) = repo.layout.or(repo.error) {
+    if let Some(reason) = repo.error.or(repo.layout) {
         return Err(Diagnostic::new(ErrorCode::Io, reason));
     }
     // Layout inspection restricts this to a normal repository rooted at the project.
@@ -133,7 +133,9 @@ fn read(project: &Project, config: &ProjectConfig) -> Result<Repository, Diagnos
         .iter()
         .filter(|p| {
             std::str::from_utf8(p).is_ok_and(|p| {
-                config.live_member(p) || crate::schema::matches_file_patterns(&archive_patterns, p)
+                crate::fs::is_document_path(std::path::Path::new(p))
+                    && (config.live_member(p)
+                        || crate::schema::matches_file_patterns(&archive_patterns, p))
             })
         })
         .count();

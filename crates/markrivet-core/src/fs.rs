@@ -104,6 +104,14 @@ pub fn canonical_path(rel: &str) -> Result<String, Diagnostic> {
     Ok(parts.join("/"))
 }
 
+/// The supported document extensions, shared by target validation and readers.
+pub(crate) fn is_document_path(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("md" | "markdown")
+    )
+}
+
 /// Set once a rename has been attempted in this process. A crash handler
 /// uses it to report a possibly-applied write instead of a safe refusal.
 pub static COMMIT_STARTED: AtomicBool = AtomicBool::new(false);
@@ -803,10 +811,7 @@ impl Project {
         if rel.is_empty() || path.is_absolute() {
             return Err(reject("paths are relative to the project root"));
         }
-        if !matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("md" | "markdown")
-        ) {
+        if !is_document_path(path) {
             return Err(reject("only .md and .markdown files are documents"));
         }
         let mut parts = vec![];

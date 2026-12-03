@@ -236,8 +236,9 @@ Repository statistics require a normal Git repository at the project root.
 `repository_read` makes the report incomplete when a present repository cannot
 be inspected, including an unsupported layout, unreadable index, invalid GC
 configuration, bounded Git output overflow or unreadable receipt log. Git
-inspection uses optional locks off, a 16 MiB per-call output ceiling and a
-32 MiB aggregate read budget. Doctor never runs Git maintenance.
+inspection uses optional locks off, output ceilings of at most 16 MiB per call
+(smaller for metadata), and a 32 MiB aggregate read budget. Doctor never runs
+Git maintenance.
 
 `repository.git_ms` samples committed outcomes among the last 1,000 complete
 receipt lines, newest first, taking only each operation's latest event in that
@@ -250,10 +251,11 @@ Git time across retries, rather than a benchmark or a whole-history summary.
 Repository warnings carry the counts and a suggested fix:
 
 - `repository_index_weight`: at least 10,000 tracked files or 1 MiB of index
-  bytes, with at most 10% of tracked paths matching any live or archive document
-  binding. Move unrelated or generated files out of the tracked tree, or stop
-  tracking them and add ignore rules. Per-write commits rebuild the base tree's
-  private index, so unrelated tracked files still cost work.
+  bytes, with at most 10% of tracked paths being `.md` or `.markdown` documents
+  matching any live or archive binding. Move unrelated or generated files out
+  of the tracked tree, or stop tracking them and add ignore rules. Per-write
+  commits rebuild the base tree's private index, so unrelated tracked files
+  still cost work.
 - `repository_slow_commit`: sampled committed `git_ms` p95 exceeds 250 ms.
   Reduce unrelated tracked files and inspect host load.
 - `repository_gc_due`: loose objects exceed `gc.auto` (default 6,700) or packs
