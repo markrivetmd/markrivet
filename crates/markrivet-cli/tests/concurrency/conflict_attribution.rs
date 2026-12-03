@@ -284,15 +284,7 @@ fn an_ancestor_rename_does_not_get_credit_for_an_unstamped_child_revision() {
         assert_eq!(code, 0, "{current}");
         let (code, lost) = s.run("replace-in-section", stale.clone(), &[]);
         assert_eq!(code, 2, "{lost}");
-        if other == Some("Changed.") {
-            assert!(lost["error"].get("current_writer").is_none(), "{lost}");
-        } else {
-            assert_eq!(
-                lost["error"]["current_writer"],
-                expected_writer(&s, changed["commit"]["sha"].as_str().unwrap()),
-                "{lost}"
-            );
-        }
+        assert!(lost["error"].get("current_writer").is_none(), "{lost}");
         // C2 removes the previous occupant of New/Tasks, then renames Old
         // to New. The selected child's exact revision is unchanged.
         let mut text = read(&s.root, WIDGETS);
@@ -315,6 +307,72 @@ fn an_ancestor_rename_does_not_get_credit_for_an_unstamped_child_revision() {
         );
         assert_eq!(read(&s.root, WIDGETS), before);
     }
+}
+
+#[test]
+fn ancestor_replacement_does_not_reuse_an_unstamped_childs_origin() {
+    let s = Store::new("conflict-ancestor-replacement", "refuse");
+    let c0 = "# Synthetic\n\n## Old\n<!-- stay:ParentA1 hash=sha256:000000000000 -->\n\n### Tasks\n\nOriginal.\n\n## New\n<!-- stay:ParentB1 hash=sha256:000000000000 -->\n\n### Tasks\n\nBefore.\n\n";
+    std::fs::write(s.root.join(WIDGETS), c0).unwrap();
+    s.git(&["add", WIDGETS]);
+    s.git(&["commit", "-qm", "Two ancestor identities"]);
+    let child = s
+        .run(
+            "get",
+            json!({"path":WIDGETS,"select":{"kind":"heading_path","path":["Old","Tasks"]}}),
+            &[],
+        )
+        .1;
+    let parent = s
+        .run(
+            "get",
+            json!({"path":WIDGETS,"select":{"kind":"id","id":"ParentA1"}}),
+            &[],
+        )
+        .1;
+    assert!(child["revision"].is_string() && parent["revision"].is_string());
+    std::fs::write(s.root.join(WIDGETS), c0.replace("Before.", "Changed.")).unwrap();
+    s.git(&["add", WIDGETS]);
+    s.git(&["commit", "-qm", "Change the other ancestors child"]);
+    let other = s
+        .run(
+            "get",
+            json!({"path":WIDGETS,"select":{"kind":"heading_path","path":["New","Tasks"]}}),
+            &[],
+        )
+        .1;
+    let c2 = "# Synthetic\n\n## New\n<!-- stay:ParentA1 hash=sha256:000000000000 -->\n\n### Tasks\n\nChanged.\n\n";
+    std::fs::write(s.root.join(WIDGETS), c2).unwrap();
+    s.git(&["add", WIDGETS]);
+    s.git(&["commit", "-qm", "Replace the ancestor subtree"]);
+    let head = s.head();
+    let (code, lost) = s.run(
+        "replace-in-section",
+        json!({"path":WIDGETS,
+        "select":{"kind":"heading_path","path":["New","Tasks"]},"guard":child["revision"],
+        "old":"Original.","new":"Loser."}),
+        &[],
+    );
+    assert_eq!(code, 2, "{lost}");
+    assert_eq!(lost["error"]["code"], "guard_conflict");
+    assert_eq!(lost["error"]["current"], other["revision"]);
+    assert!(lost["error"].get("current_writer").is_none(), "{lost}");
+    // The same history still proves the stable ancestor id's own revision.
+    let (code, anchored) = s.run(
+        "set",
+        json!({"path":WIDGETS,
+        "select":{"kind":"id","id":"ParentA1"},"guard":parent["revision"],
+        "part":"title","content":"Loser"}),
+        &[],
+    );
+    assert_eq!(code, 2, "{anchored}");
+    assert_eq!(
+        anchored["error"]["current_writer"],
+        expected_writer(&s, &head),
+        "{anchored}"
+    );
+    assert_eq!(read(&s.root, WIDGETS), c2);
+    assert_eq!(s.head(), head);
 }
 
 #[test]

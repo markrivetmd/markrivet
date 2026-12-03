@@ -19,7 +19,6 @@ pub(crate) struct Witness {
     pub current: String,
     pub document: String,
     pub path: Option<String>,
-    pub section_bytes: Option<usize>,
 }
 
 // Like a parser's recorded site, this is internal evidence, not diagnostic
@@ -55,6 +54,12 @@ pub(crate) fn at_path(mut error: Diagnostic, path: &str) -> Diagnostic {
 
 fn lookup(project: &Project, default_path: &str, error: &Diagnostic) -> Option<CurrentWriter> {
     let witness = error.conflict.0.as_ref()?;
+    // An unstamped section's path and content cannot establish lineage:
+    // another ancestor can replace its subtree at the same path. Stable
+    // section ids remain attributable through Selector::Id.
+    if matches!(witness.select, Selector::HeadingPath { .. }) {
+        return None;
+    }
     let path = witness
         .path
         .as_deref()
@@ -224,34 +229,9 @@ impl Reader {
         }
         let target = match doc.resolve(&witness.select) {
             Ok(target) => target,
-            // A full heading path can disappear when only an ancestor was
-            // renamed. That does not prove the guarded section was absent.
-            Err(e)
-                if e.code == ErrorCode::MissingSelector
-                    && !matches!(witness.select, Selector::HeadingPath { .. }) =>
-            {
-                return Ok(None);
-            }
+            Err(e) if e.code == ErrorCode::MissingSelector => return Ok(None),
             Err(_) => return Err(()),
         };
-        if let Some(len) = witness.section_bytes {
-            // A reused path may resolve to another child after an ancestor
-            // rename. A second identical section also makes continuity
-            // ambiguous. Equal-length section extents are disjoint, so the
-            // candidate hashes together cover at most one blob's bytes.
-            let matches = doc
-                .sections
-                .iter()
-                .enumerate()
-                .filter(|(_, section)| section.whole.len() == len)
-                .filter(|(s, _)| doc.target_revision(Target::Section(*s)) == witness.current)
-                .take(2)
-                .count();
-            let same = doc.target_revision(target) == witness.current;
-            if matches != usize::from(same) {
-                return Err(());
-            }
-        }
         // Document::revision and target_revision(Document) share the contract.
         Ok(Some(match target {
             Target::Document => doc.revision(),
