@@ -448,3 +448,54 @@ fn archive_refusals_attribute_the_source_or_destination_guard_to_its_own_file() 
         );
     }
 }
+
+#[test]
+fn frontmatter_key_conflicts_attribute_the_winning_revision_only_in_commit_mode() {
+    for enabled in [false, true] {
+        let s = Store::new(&format!("conflict-key-{enabled}"), "refuse");
+        if !enabled {
+            s.configure(json!({"commit":"off"}));
+        }
+        let original =
+            "---\nstate: before\nother: untouched\n---\n\n# Synthetic\n\nUntouched paragraph.\n";
+        std::fs::write(s.root.join(WIDGETS), original).unwrap();
+        s.git(&["add", "-A"]);
+        s.git(&["commit", "-qm", "Synthetic frontmatter key fixture"]);
+        let select = json!({"kind":"frontmatter_key","key":"state"});
+        let (code, old) = s.run("get", json!({"path":WIDGETS,"select":select}), &[]);
+        assert_eq!(code, 0, "{old}");
+        let stale = yaml_set("state", "after", old["revision"].as_str().unwrap(), false);
+        let (code, won) = s.run("write", stale.clone(), &[]);
+        assert_eq!(code, 0, "{won}");
+        if enabled {
+            assert_eq!(won["commit"]["status"], "committed", "{won}");
+        } else {
+            // Keep readable committed history in off mode too: absence must
+            // follow commit policy, rather than an uncommitted target.
+            s.git(&["add", WIDGETS]);
+            s.git(&["commit", "-qm", "Record synthetic key update"]);
+        }
+        let head = s.head();
+        let before = read(&s.root, WIDGETS);
+        let receipts = s.receipts();
+        let (code, current) = s.run("get", json!({"path":WIDGETS,"select":select}), &[]);
+        assert_eq!(code, 0, "{current}");
+        let (code, lost) = s.run("write", stale, &[]);
+        assert_eq!(code, 2, "{lost}");
+        assert_eq!(lost["error"]["code"], "guard_conflict");
+        assert_eq!(lost["error"]["current"], current["revision"]);
+        if enabled {
+            assert_eq!(
+                lost["error"]["current_writer"],
+                expected_writer(&s, &head),
+                "{lost}"
+            );
+        } else {
+            assert!(lost["error"].get("current_writer").is_none(), "{lost}");
+        }
+        assert_eq!(read(&s.root, WIDGETS), before);
+        assert_eq!(s.head(), head);
+        assert_eq!(s.receipts(), receipts);
+        assert_eq!(before, original.replace("state: before", "state: after"));
+    }
+}
