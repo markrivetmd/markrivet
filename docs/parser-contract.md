@@ -931,6 +931,11 @@ Document rows enumerate matching files even for empty or absent queues. Binding
 is bound, missing or ambiguous. Strict mode refuses ambiguity. Explicit allowed
 missing bindings are included as documents and yield zero item candidates.
 Unstamped items remain valid; duplicate ids do not merge source locations.
+Item row identity and addressable-item coverage use the same resolution rule
+as query, get and find: choose the first stay id resolving to exactly the item
+within its document, or no id. A hand-added valid marker can resolve; malformed
+and duplicate ids cannot. A position handle does not count as an addressable id.
+Archive-only files do not join live collection scans merely by carrying an id.
 
 The walker prunes only provably unreachable directory prefixes. An unlisted
 matching directory refuses a strict census; an entry error without a known

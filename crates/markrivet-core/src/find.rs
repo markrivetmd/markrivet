@@ -171,9 +171,10 @@ pub fn search(doc: &Document, needle: &[char], match_case: bool) -> Vec<Hit> {
     hits
 }
 
-/// The first of the unit's stay ids that selects exactly this unit, so a
-/// duplicated id is passed over for another the unit carries, or else for
-/// the unit around it.
+/// The first stay id that resolves to exactly this unit within this document.
+/// Query, analytics, get and find share this rule. Duplicate or unresolvable ids
+/// are passed over for another the unit carries; no such id returns `None`.
+/// A caller may then use a position or a surrounding unit as its selector.
 pub fn address(doc: &Document, target: Target) -> Option<String> {
     doc.target_ids(target).into_iter().find(|id| {
         doc.resolve(&Selector::Id { id: id.clone() })

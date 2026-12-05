@@ -3893,6 +3893,12 @@ Coverage distinguishes discovered/read/failed/unreadable files, binding failures
 candidate/valid/invalid items and rows, matches, unknown predicates, addressable
 items and duplicate ids. Unstamped items remain countable. Duplicate identities
 are diagnostic and impair addressability without merging source locations.
+For item rows, `id` and `item.id` use the same rule as the other item reads:
+the first stay id that resolves to exactly that item within its document, or
+`null`. A duplicated first id is passed over for a resolving alternative.
+`addressable_items` counts candidate items with such an id, including hand-added valid
+markers; a position handle alone does not count. Archive-only files stay outside
+the collection scan, while explicit path reads can still resolve their ids.
 Strict refusals include structured coverage evidence as JSON in `error.current`.
 
 The descriptor-confined walker never follows symlinks. It reports hidden,

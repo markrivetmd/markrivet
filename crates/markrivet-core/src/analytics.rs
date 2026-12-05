@@ -1150,7 +1150,7 @@ pub(crate) fn process(
         for (list, item) in inst.items {
             coverage.candidate_items += 1;
             let it = &doc.lists[list].items[item];
-            let id = doc.stay_ids(&it.markers).first().cloned();
+            let id = crate::find::address(&doc, crate::document::Target::Item { list, item });
             let mut fields = meta.clone();
             fields.extend(item_fields(&doc.item_content(list, item), ctx));
             fields.insert(
@@ -1166,10 +1166,7 @@ pub(crate) fn process(
             } else {
                 coverage.invalid_items += 1
             }
-            if id
-                .as_ref()
-                .is_some_and(|id| ids.get(id).is_some_and(|n| *n == 1))
-            {
+            if id.is_some() {
                 coverage.addressable_items += 1
             }
             accept(

@@ -381,6 +381,146 @@ fn analytics_duplicate_and_unstamped_identity() {
     assert!(v["coverage"]["duplicate_ids"].as_u64().unwrap() > 0);
     assert_eq!(v["coverage"]["addressable_items"], 1);
 }
+
+#[test]
+fn item_identity_agrees_across_query_analytics_get_and_find() {
+    let root = corpus("identity-read-table");
+    for name in ["b.md", "empty.md"] {
+        std::fs::remove_file(root.join("tracking").join(name)).unwrap();
+    }
+    write_doc(
+        &root,
+        "a.md",
+        "---\ncluster: alpha\n---\n## Action\n\n- [ ] **Stamped**\n",
+    );
+    stamp(&root, "tracking/a.md");
+    let (code, initial) = rivet(&root, "query", json!({"collection":"actions"}));
+    assert_eq!(code, 0, "{initial}");
+    let stamped_id = initial["items"][0]["id"].as_str().unwrap().to_string();
+    let marker = |id: &str| format!("<!-- stay:{id} subhash=sha256:000000000000 -->");
+    let text = format!(
+        "{}\n- [ ] **Hand added**\n- [ ] **Manual marker** {}\n- [ ] **Duplicate first** {}\n- [ ] **Duplicate second** {}\n- [ ] **Alternative identity** {} {}\n- [ ] **Malformed marker** {}\n",
+        read(&root, "tracking/a.md"),
+        marker("ManualId"),
+        marker("DupDupDu"),
+        marker("DupDupDu"),
+        marker("DupDupDu"),
+        marker("UniqueId"),
+        marker("Bad!Bad!"),
+    );
+    write_doc(&root, "a.md", &text);
+    std::fs::create_dir_all(root.join("archive")).unwrap();
+    std::fs::write(
+        root.join("archive/closed.md"),
+        format!("## Action\n\n- [x] **Archived** {}\n", marker(&stamped_id)),
+    )
+    .unwrap();
+    let mut config: Value = serde_json::from_str(&read(&root, ".rivet/project.json")).unwrap();
+    config["collections"]["actions"]["archive"] = json!(["archive/*.md"]);
+    put(&root, ".rivet/project.json", &config);
+
+    let (code, queried) = rivet(&root, "query", json!({"collection":"actions"}));
+    assert_eq!(code, 0, "{queried}");
+    let analyzed = analyze(&root, json!({"fields":["item.id"]}));
+    let cases = [
+        (
+            "Stamped",
+            "tracking/a.md",
+            Some(stamped_id.as_str()),
+            Some(stamped_id.as_str()),
+        ),
+        ("Hand added", "tracking/a.md", None, None),
+        (
+            "Manual marker",
+            "tracking/a.md",
+            Some("ManualId"),
+            Some("ManualId"),
+        ),
+        ("Duplicate first", "tracking/a.md", None, Some("DupDupDu")),
+        ("Duplicate second", "tracking/a.md", None, Some("DupDupDu")),
+        (
+            "Alternative identity",
+            "tracking/a.md",
+            Some("UniqueId"),
+            Some("DupDupDu"),
+        ),
+        ("Malformed marker", "tracking/a.md", None, Some("Bad!Bad!")),
+        (
+            "Archived",
+            "archive/closed.md",
+            Some(stamped_id.as_str()),
+            Some(stamped_id.as_str()),
+        ),
+    ];
+    assert_eq!(queried["total"], cases.len() - 1);
+    assert_eq!(analyzed["total"], cases.len() - 1);
+    assert_eq!(analyzed["coverage"]["addressable_items"], 3);
+    for (title, path, expected, requested) in cases {
+        let id = json!(expected);
+        let (code, found) = rivet(
+            &root,
+            "find",
+            json!({"path":path,"text":title,"match_case":true}),
+        );
+        assert_eq!(code, 0, "{title}: {found}");
+        assert_eq!(found["total"], 1, "{title}: {found}");
+        let hit = &found["matches"][0];
+        assert_eq!(hit["kind"], "item", "{title}: {found}");
+        assert_eq!(hit["id"], id, "{title}: {found}");
+        let (code, got) = rivet(&root, "get", json!({"path":path,"select":hit["select"]}));
+        assert_eq!(code, 0, "{title}: {got}");
+        assert_eq!(got["target"]["id"], id, "{title}: {got}");
+        assert_eq!(got["target"]["select"], hit["select"], "{title}: {got}");
+        if let Some(requested) = requested {
+            let (code, by_id) = rivet(
+                &root,
+                "get",
+                json!({"path":path,"select":{"kind":"id","id":requested}}),
+            );
+            if expected == Some(requested) {
+                assert_eq!(code, 0, "{title}: {by_id}");
+                assert_eq!(by_id["target"]["id"], id, "{title}: {by_id}");
+            } else {
+                assert_eq!(code, 2, "{title}: {by_id}");
+                assert_eq!(
+                    by_id["error"]["code"],
+                    if title == "Malformed marker" {
+                        "missing_selector"
+                    } else {
+                        "duplicate_id"
+                    }
+                );
+            }
+        }
+        fn row_at<'a>(rows: &'a Value, path: &str, line: &Value) -> Option<&'a Value> {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["path"] == path && row["line"] == *line)
+        }
+        let queried_row = row_at(&queried["items"], path, &hit["line"]);
+        let analyzed_row = row_at(&analyzed["rows"], path, &hit["line"]);
+        if path.starts_with("archive/") {
+            // Archive membership changes enumeration scope, not explicit ID resolution.
+            assert!(queried_row.is_none(), "{queried}");
+            assert!(analyzed_row.is_none(), "{analyzed}");
+        } else {
+            assert_eq!(queried_row.unwrap()["id"], id, "{title}: {queried}");
+            assert_eq!(analyzed_row.unwrap()["id"], id, "{title}: {analyzed}");
+            assert_eq!(
+                analyzed_row.unwrap()["fields"]["item.id"]["value"],
+                id,
+                "{title}: {analyzed}"
+            );
+            assert_eq!(
+                queried_row.unwrap()["select"],
+                hit["select"],
+                "{title}: {queried}"
+            );
+        }
+    }
+    assert_eq!(read(&root, "tracking/a.md"), text);
+}
 #[test]
 fn analytics_native_filenames_and_exclusions() {
     use std::os::unix::ffi::OsStringExt;
