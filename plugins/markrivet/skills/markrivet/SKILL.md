@@ -35,7 +35,8 @@ another way.
 ## Rules
 
 1. **Never change a file in a markrivet project with another tool.** Do not use
-   Edit, Write, apply_patch, `sed -i`, a shell redirect or a script on it. Reading
+   Edit, Write, apply_patch, `sed -i`, a shell redirect or a script on it. Add a
+   new Markdown file with `markrivet create`, not Write. Reading
    it with Read or `cat` is safe. If markrivet refuses the change that you need,
    tell the user what it refused and why. Do not fall back to another tool.
 2. **Read before you write.** Get the guard from `map`, `find`, `get` or `query`,
@@ -117,14 +118,15 @@ Each write below is a command of its own. Put the op's fields beside `path`.
 | Add paragraphs or a list at the end of a section's own text | `append`: `select`, `content` | The section's `revision` |
 | Change one exact phrase in a section's own text | `replace-in-section`: `select`, `old`, `new` | The section's `revision` |
 | Add a child section (`content` starts with a heading one level deeper), or an item to a stamped list | `insert`: `select`, `position` (`start` or `end`), `content` | The section's or list's `revision` |
-| Delete a stamped unit, by id (a position is refused) | `delete`: `select` | The unit's `revision` |
+| Delete a stamped unit by id, or a section by `heading_path` (a position is refused) | `delete`: `select` | The unit's `revision` |
 | Change fields of a typed checkbox item, for example tick it | `update-item`: `collection`, `id` or `select`, `set` | The typed guard: `typed.<collection>` from `find`, `typed.<collection>.revision` from `get`, or `revision` from `query` |
 | Change fields of a file record | `update-item`: `collection`, `set`, optional `append`; no `id` or `select` (`path` names the record) | The record `revision` from `query` or `map` |
-| Add a typed item | `insert-item`: `collection`, `position`, `fields` | The collection's `revision` from `map` |
+| Add a typed checkbox item (not a file record) | `insert-item`: `collection`, `position`, `fields` | The collection's `revision` from `map` |
 | Change a frontmatter scalar | `set`: `select` with `frontmatter_key`, `content` | The key's `revision` from `get` |
 | Add a frontmatter key with a scalar value | `add-key`: `key`, `value` | The document `revision` from `map` |
 | Change one field of a frontmatter mapping | `set-key-field`: `key_path` (two keys), `value` | The parent key's `revision` from `get` |
 | Add an entry to a list of mappings | `append-key-item`: `key`, `item` | The key's `revision`, or the document `revision` if the key is absent |
+| Add a new Markdown file | `create`: `content`, optional `"stamp": true` | None. It refuses with `already_exists` if the file exists, so it never replaces one. |
 
 To change several units of one file in one step, send `write` with
 `{"path", "ops": [...]}`. Each op names its `op` in snake case (`update_item`,
@@ -141,7 +143,9 @@ Deleting the only item of a list is stricter: the `delete` also takes
 `"list": {"guard": "<list revision>"}`, must be the only op of its write, and
 applies only in a project whose `.rivet/project.json` sets `"git": {"commit":
 "per-write", "on_dirty": "refuse"}`, to a file with no uncommitted change.
-Otherwise it is refused with `commit_refused`; a preview works anywhere. Tell
+Without `list`, or beside another op, it is refused with `invalid_request`; in
+another project or on a changed file, with `commit_refused`. A preview works
+anywhere. Tell
 the user rather than working around it.
 
 Most successful writes return the changed unit's next guard in
@@ -166,8 +170,14 @@ markrivet write <<< '{"path": "docs/plan.md", "ops": [{"op": "update_item", "col
 ```
 
 1. Find the unit again.
-   - Named by id or heading path: `get` it with the same `select`. If that
-     read is refused, the unit is gone or renamed: stop and tell the user.
+   - Named by id or heading path, or a frontmatter key: `get` it with the same
+     `select`. If that read is refused, the unit is gone or renamed: stop and
+     tell the user.
+   - A document guard (`add-key`, `append-key-item` on an absent key) or a
+     collection guard (`insert-item`): `map` the file for the new `revision` or
+     collection `revision`, and check that the key or item is still absent.
+   - A file record: `query` the collection, or `map` the file, for the new
+     record `revision`.
    - Named by position: the place may now hold another item, so do not read the
      same position and write there. If the error carries `relocated`, `get` that
      `select`. Otherwise find the item by its text with `find` or `query`, and
