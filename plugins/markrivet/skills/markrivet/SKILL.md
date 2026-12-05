@@ -58,12 +58,14 @@ another way.
    belong together in one `write` batch.
 7. **Read what the response reports.** `dropped` lists stays that a write removed.
    For every write but `delete`, `ops[n].dropped_links` lists link destinations
-   that the file no longer holds. Restore what you did not mean to remove.
+   that the file no longer holds. `dangling_citations` lists other places that
+   still mention a removed stay. Restore what you did not mean to remove, and
+   tell the user about each dangling mention.
 
 ## Protocol
 
-Each command reads one JSON object on stdin and prints one JSON object on
-stdout. Paths in a request are relative to the project root, the directory that
+Each command except `init` reads one JSON object on stdin and prints one JSON
+object on stdout. Paths in a request are relative to the project root, the directory that
 holds `.rivet/`. Send the request as one line in single quotes, as a
 here-string:
 
@@ -84,7 +86,7 @@ markrivet get <<< '{"path": "docs/plan.md", "select": {"kind": "heading_path", "
 | --- | --- | --- |
 | 0 | `read`, `applied`, `unchanged`, `preview` | Done. |
 | 1 | `invalid` | The request is wrong. Fix it. |
-| 2 | `refused` | Nothing changed. `error.code` says why, for example `guard_conflict`. |
+| 2 | `refused` | Nothing changed. `error.code` says why, for example `guard_conflict`. On `pending_unresolved`, an earlier write's commit is unsettled: tell the user and stop. |
 | 3 | `applied` with `durable: false`, `uncertain` or `pending` | The write may have landed. Read first. |
 
 ## Read
@@ -93,8 +95,8 @@ markrivet get <<< '{"path": "docs/plan.md", "select": {"kind": "heading_path", "
 | --- | --- | --- |
 | `map` | `{"path"}`, and `"items": true` for list items | The outline: sections, lists and stamped blocks with `id`, `line` and `revision`; frontmatter keys; bound collections and their revisions. Never content. |
 | `find` | `{"text", "path"}` (`path` is optional) | Each unit that holds the literal text, with a `select`, its native guard in `revision` and, for a typed item, the guard for `update-item` in `typed.<collection>`. |
-| `get` | `{"path", "select"}` | One unit: its exact `text`, its guard in `revision`, and for an item the `content` that `set` takes and the `typed` guard. |
-| `query` | `{"collection", "where"}`, where `where` is a list such as `[{"field": "done", "op": "eq", "value": false}]` | Typed items across files, each with `select` and its typed guard in `revision`. Only for a collection that `.rivet/project.json` binds. |
+| `get` | `{"path", "select"}` | One unit: its exact `text`, its guard in `revision`, and for an item the `content` that `set` takes and, per collection, the guard for `update-item` in `typed.<collection>.revision`. |
+| `query` | `{"collection", "where"}`, where `where` is a list such as `[{"field": "done", "op": "eq", "value": false}]` | Typed items across files with their typed guard in `revision`: a checkbox item also has `select`, a file record only its `path`. Only for a collection that `.rivet/project.json` binds. |
 
 Selectors:
 
@@ -115,21 +117,32 @@ Each write below is a command of its own. Put the op's fields beside `path`.
 | Add paragraphs or a list at the end of a section's own text | `append`: `select`, `content` | The section's `revision` |
 | Change one exact phrase in a section's own text | `replace-in-section`: `select`, `old`, `new` | The section's `revision` |
 | Add a child section (`content` starts with a heading one level deeper), or an item to a stamped list | `insert`: `select`, `position` (`start` or `end`), `content` | The section's or list's `revision` |
-| Delete a stamped unit, by id (a position is refused) | `delete`: `select`; for the only item of a list, also `"list": {"guard": "<list revision>"}` | The unit's `revision` |
-| Change fields of a typed item, for example tick it | `update-item`: `collection`, `id` or `select`, `set` | The typed guard |
+| Delete a stamped unit, by id (a position is refused) | `delete`: `select` | The unit's `revision` |
+| Change fields of a typed checkbox item, for example tick it | `update-item`: `collection`, `id` or `select`, `set` | The typed guard: `typed.<collection>` from `find`, `typed.<collection>.revision` from `get`, or `revision` from `query` |
+| Change fields of a file record | `update-item`: `collection`, `set`, optional `append`; no `id` or `select` (`path` names the record) | The record `revision` from `query` or `map` |
 | Add a typed item | `insert-item`: `collection`, `position`, `fields` | The collection's `revision` from `map` |
 | Change a frontmatter scalar | `set`: `select` with `frontmatter_key`, `content` | The key's `revision` from `get` |
-| Add a frontmatter key | `add-key`: `key`, `value` | The document `revision` from `map` |
+| Add a frontmatter key with a scalar value | `add-key`: `key`, `value` | The document `revision` from `map` |
 | Change one field of a frontmatter mapping | `set-key-field`: `key_path` (two keys), `value` | The parent key's `revision` from `get` |
 | Add an entry to a list of mappings | `append-key-item`: `key`, `item` | The key's `revision`, or the document `revision` if the key is absent |
 
 To change several units of one file in one step, send `write` with
 `{"path", "ops": [...]}`. Each op names its `op` in snake case (`update_item`,
 `set_key_field`) and carries its own guard. markrivet checks all guards against
-one read of the file and applies all ops or none. Two ops on the same unit are
-refused. The whole frontmatter counts as one unit, so a batch holds at most one
-frontmatter op. An op that adds or deletes a list item excludes every other op
-on that list, so add an item in a write of its own. `"preview": true` checks a write and changes nothing.
+one read of the file and applies all ops or none. Ops that touch the same unit
+or overlap are refused, such as a `set` of a section body and an edit to an
+item of that section. The whole frontmatter counts as one unit, so a batch
+holds at most one frontmatter op. An op that adds or deletes a list item
+excludes every other op on that list, so put other changes to that list in a
+separate write.
+`"preview": true` checks a write and changes nothing.
+
+Deleting the only item of a list is stricter: the `delete` also takes
+`"list": {"guard": "<list revision>"}`, must be the only op of its write, and
+applies only in a project whose `.rivet/project.json` sets `"git": {"commit":
+"per-write", "on_dirty": "refuse"}`, to a file with no uncommitted change.
+Otherwise it is refused with `commit_refused`; a preview works anywhere. Tell
+the user rather than working around it.
 
 Most successful writes return the changed unit's next guard in
 `ops[n].revision`, so you can write that unit again without a new read. A
@@ -153,7 +166,8 @@ markrivet write <<< '{"path": "docs/plan.md", "ops": [{"op": "update_item", "col
 ```
 
 1. Find the unit again.
-   - Named by id or heading path: `get` it with the same `select`.
+   - Named by id or heading path: `get` it with the same `select`. If that
+     read is refused, the unit is gone or renamed: stop and tell the user.
    - Named by position: the place may now hold another item, so do not read the
      same position and write there. If the error carries `relocated`, `get` that
      `select`. Otherwise find the item by its text with `find` or `query`, and
@@ -195,18 +209,19 @@ rules above and to the OKF specification.
    - a scalar key that the concept does not have: `add-key`.
 
    markrivet cannot add a mapping such as `generated`, a field missing from
-   one, or an entry to a `verified` key that holds a single mapping instead of
-   a list. If a change needs one of these, tell the user and stop.
+   one, or an entry to a `verified` key that holds a single mapping, a scalar
+   or an empty value instead of a list. If a change needs one of these, tell the user and stop.
 2. **Keep unknown keys.** Do not remove or change a key that you do not
    recognize, for example an `x-` extension key. The specification requires
    that a writer keep unknown keys (v0.3 section 4.1).
 3. **Change `generated.at` only for a content change that you made.** A content
    change alters what the concept says: its body, `description`, `title`,
-   `resource` or a fact. Then set `generated.at` to the current time as an
-   RFC 3339 date-time with an offset, and `generated.by` to your own actor,
+   `resource` or a fact. Then set `generated.at` to the current time in the
+   form `2026-12-06T10:00:00Z` or `2026-12-06T23:00:00+13:00` (uppercase `T`
+   and `Z`), and `generated.by` to your own actor,
    `<tool>/<model>`. These are two `set-key-field` writes, and a batch holds
-   only one frontmatter op, so send them one after the other: the `revision`
-   that the first write returns is the guard of the second. Tell the user that
+   only one frontmatter op, so send them one after the other: the
+   `ops[0].revision` that the first write returns is the guard of the second. Tell the user that
    the concept needs a new verification.
 4. **Do not change `generated` for any other edit.** Leave it alone for a change
    to `stale_after`, `status`, `tags` or `verified`, a link or a link fix, a
@@ -219,9 +234,10 @@ rules above and to the OKF specification.
    add one for your own work.
 6. **Use the record write when the project binds concepts.** If
    `.rivet/project.json` binds the concepts as file records (`"item": "file"`),
-   one `update-item` with `set` and `append` changes several keys under one
-   guard, for example `stale_after` and a new `verified` entry. Rules 2 to 5
-   still apply.
+   one `update-item` changes several keys under the record guard from `query`
+   or `map`. The record is named by `path`, with no `id` or `select`:
+   `{"path": "metrics/revenue.md", "collection": "concepts", "guard": "<record revision>", "set": {"stale_after": "2027-03-31T00:00:00Z"}, "append": {"verified": {"by": "human:<id>", "at": "<RFC 3339 time>"}}}`.
+   Rules 2 to 5 still apply.
 7. **Change the body like any other file.** Use `replace-in-section`, `set` or
    `append` on a body section, never Edit. A `write` batch can hold the body
    change and the `generated.at` change together.
