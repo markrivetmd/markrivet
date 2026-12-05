@@ -7,7 +7,8 @@ use crate::git_object::{OidCase, parse_commit, valid_oid};
 use crate::{Diagnostic, ErrorCode, Selector};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::{Arc, atomic::Ordering};
 
@@ -39,6 +40,14 @@ fn max_metadata() -> usize {
         return limit;
     }
     MAX_METADATA
+}
+
+fn fast_reads() -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("RIVET_TEST_HISTORY_LEGACY").is_some() {
+        return false;
+    }
+    max_bytes() == MAX_BYTES && max_metadata() == MAX_METADATA
 }
 // Leave room for counters, diagnostics, punctuation, and the API's ok field.
 const ENVELOPE_RESERVE: usize = 16 * 1024;
@@ -144,8 +153,13 @@ enum Failure {
 
 struct Reader {
     git: Git,
+    budget: Arc<ReadBudget>,
     oid_len: usize,
     cache: BTreeMap<String, Arc<State>>,
+    commits: RefCell<BTreeMap<String, Vec<u8>>>,
+    order: Vec<String>,
+    aliases: BTreeMap<String, String>,
+    snapshots: BTreeMap<String, Snapshot>,
     coverage: Coverage,
 }
 
@@ -165,6 +179,15 @@ impl Reader {
     fn object(&self, kind: &str, oid: &str, cap: usize) -> Result<Vec<u8>, Failure> {
         if !valid_oid(oid, self.oid_len, OidCase::Canonical) {
             return Err(Failure::Gap("invalid_object_id"));
+        }
+        if kind == "commit" {
+            if let Some(bytes) = self.commits.borrow().get(oid) {
+                return Ok(bytes.clone());
+            }
+            self.prefetch(oid)?;
+            if let Some(bytes) = self.commits.borrow().get(oid) {
+                return Ok(bytes.clone());
+            }
         }
         let size = self.command(&["cat-file", "-s", oid], 64)?;
         let size = std::str::from_utf8(&size)
@@ -186,6 +209,16 @@ impl Reader {
     }
 
     fn snapshot(&mut self, rev: &str, path: &str, id: &str) -> Result<Snapshot, Failure> {
+        let representative = self.aliases.get(rev).map_or(rev, String::as_str).to_owned();
+        if let Some(snapshot) = self.snapshots.get(&representative) {
+            return Ok(snapshot.clone());
+        }
+        let snapshot = self.read_snapshot(&representative, path, id)?;
+        self.snapshots.insert(representative, snapshot.clone());
+        Ok(snapshot)
+    }
+
+    fn read_snapshot(&mut self, rev: &str, path: &str, id: &str) -> Result<Snapshot, Failure> {
         let tree = self.command(&["ls-tree", "-z", rev, "--", path], MIB)?;
         if tree.is_empty() {
             return Ok(Snapshot::absent());
@@ -255,6 +288,174 @@ impl Reader {
             Err(Failure::Gap(reason)) => Ok(Snapshot::gap(reason)),
             Err(e) => Err(e),
         }
+    }
+}
+
+impl Reader {
+    /// Keep the original integration-chain bound. Git computes literal path
+    /// changes in one process; unchanged snapshots share a representative.
+    fn seed(&mut self, tip: &str, path: &str) -> Result<String, Failure> {
+        let walk = self.command(
+            &["rev-list", "--first-parent", "--max-count=10001", tip],
+            MIB,
+        )?;
+        let walk = String::from_utf8(walk).map_err(|_| Failure::Gap("invalid_history_walk"))?;
+        self.order = walk.lines().map(str::to_owned).collect();
+        if self
+            .order
+            .iter()
+            .any(|oid| !valid_oid(oid, self.oid_len, OidCase::Canonical))
+        {
+            return Err(Failure::Gap("invalid_history_walk"));
+        }
+        // Low-budget fixtures exercise the single-object boundaries directly.
+        // Near a real request's ceiling, also avoid speculative reads.
+        if !fast_reads() {
+            return Ok(walk);
+        }
+        let Some(oldest) = self.order.last() else {
+            return Ok(walk);
+        };
+        // Restrict Git's path simplification to the already bounded interval.
+        // The oldest commit needs no alias to its parent, so exclude it.
+        let exclude = format!("^{oldest}");
+        let changes = match self.command(
+            &[
+                "rev-list",
+                "--first-parent",
+                "--full-history",
+                "--max-count=10001",
+                tip,
+                &exclude,
+                "--",
+                path,
+            ],
+            MIB,
+        ) {
+            Ok(bytes) => bytes,
+            // A damaged chain still gets the original per-snapshot gap handling.
+            Err(Failure::Gap(_)) => return Ok(walk),
+            Err(e) => return Err(e),
+        };
+        let changes =
+            std::str::from_utf8(&changes).map_err(|_| Failure::Gap("invalid_history_walk"))?;
+        let mut changed = BTreeSet::new();
+        for oid in changes.lines() {
+            if !valid_oid(oid, self.oid_len, OidCase::Canonical)
+                || !self.order.iter().any(|rev| rev == oid)
+            {
+                return Err(Failure::Gap("invalid_history_walk"));
+            }
+            changed.insert(oid.to_owned());
+        }
+        let mut representative = tip.to_owned();
+        for pair in self.order.windows(2) {
+            self.aliases.insert(pair[0].clone(), representative.clone());
+            if changed.contains(&pair[0]) {
+                representative = pair[1].clone();
+            }
+            self.aliases.insert(pair[1].clone(), representative.clone());
+        }
+        Ok(walk)
+    }
+
+    fn seed_restore(&mut self, tip: &str, path: &str) -> Result<(), Diagnostic> {
+        match self.seed(tip, path) {
+            // A readable selected interval may end before missing older history.
+            Ok(_) | Err(Failure::Gap("missing_object")) => Ok(()),
+            Err(e) => Err(failure(e)),
+        }
+    }
+
+    /// Batch only bounded commit objects, probing sizes before receiving bodies.
+    /// Metadata is still parsed in traversal order, including unchanged commits.
+    fn prefetch(&self, oid: &str) -> Result<(), Failure> {
+        if !fast_reads() {
+            return Ok(());
+        }
+        let Some(start) = self.order.iter().position(|rev| rev == oid) else {
+            return Ok(());
+        };
+        let wanted = &self.order[start..(start + 64).min(self.order.len())];
+        let input = wanted
+            .iter()
+            .map(|oid| format!("{oid}\n"))
+            .collect::<String>();
+        let inspect = |args: &[&str], input: &[u8], cap| {
+            let out = self
+                .git
+                .inspect_input_limit(args, Some(input), cap)
+                .map_err(|e| match e {
+                    GitError::OutputLimit(b) => Failure::Limit(b),
+                    GitError::Deadline => Failure::Gap("git_deadline"),
+                    _ => Failure::Gap("git_unavailable"),
+                })?;
+            if !out.ok() {
+                return Err(Failure::Gap("missing_object"));
+            }
+            Ok(out.stdout)
+        };
+        let info = inspect(&["cat-file", "--batch-check"], input.as_bytes(), 16 * 1024)?;
+        let info = std::str::from_utf8(&info).map_err(|_| Failure::Gap("invalid_object_size"))?;
+        let mut count = 0;
+        let mut cap = 0;
+        for (line, expected) in info.lines().zip(wanted) {
+            let fields: Vec<_> = line.split(' ').collect();
+            let [actual, "commit", size] = fields.as_slice() else {
+                break;
+            };
+            let Some(size) = size.parse::<usize>().ok() else {
+                break;
+            };
+            if *actual != expected || size > max_metadata() {
+                break;
+            }
+            cap += size + line.len() + 2;
+            count += 1;
+        }
+        // Leave space for future snapshots; use ordinary incremental reads near
+        // the aggregate ceiling rather than failing on speculative metadata.
+        if count == 0
+            || cap > max_bytes().saturating_sub(self.budget.received.load(Ordering::Relaxed)) / 4
+        {
+            return Ok(());
+        }
+        let input = wanted[..count]
+            .iter()
+            .map(|oid| format!("{oid}\n"))
+            .collect::<String>();
+        let bytes = inspect(&["cat-file", "--batch"], input.as_bytes(), cap)?;
+        let mut tail = bytes.as_slice();
+        let mut cache = self.commits.borrow_mut();
+        for expected in &wanted[..count] {
+            let end = tail
+                .iter()
+                .position(|b| *b == b'\n')
+                .ok_or(Failure::Gap("invalid_object_size"))?;
+            let header = std::str::from_utf8(&tail[..end])
+                .map_err(|_| Failure::Gap("invalid_object_size"))?;
+            let fields: Vec<_> = header.split(' ').collect();
+            let [actual, "commit", size] = fields.as_slice() else {
+                return Err(Failure::Gap("invalid_object_size"));
+            };
+            let size = size
+                .parse::<usize>()
+                .map_err(|_| Failure::Gap("invalid_object_size"))?;
+            tail = &tail[end + 1..];
+            if *actual != expected
+                || size > max_metadata()
+                || tail.len() <= size
+                || tail[size] != b'\n'
+            {
+                return Err(Failure::Gap("object_size_changed"));
+            }
+            cache.insert(expected.clone(), tail[..size].to_vec());
+            tail = &tail[size + 1..];
+        }
+        if !tail.is_empty() {
+            return Err(Failure::Gap("object_size_changed"));
+        }
+        Ok(())
     }
 }
 
@@ -382,8 +583,13 @@ fn reader(project: &Project, budget: Arc<ReadBudget>) -> Result<(Reader, Repo), 
     Ok((
         Reader {
             git,
+            budget: budget.clone(),
             oid_len: len,
             cache: BTreeMap::new(),
+            commits: RefCell::new(BTreeMap::new()),
+            order: vec![],
+            aliases: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
             coverage: Coverage::default(),
         },
         repo,
@@ -503,9 +709,9 @@ fn restore_guard(
 pub(crate) struct Assertion {
     path: String,
     id: String,
-    tip: String,
     branch: String,
     baseline: State,
+    verified: String,
     budget: Arc<ReadBudget>,
 }
 
@@ -530,7 +736,11 @@ impl Assertion {
     fn check_with(&self, reader: &mut Reader, head: Option<&str>) -> Result<(), Diagnostic> {
         let head =
             head.ok_or_else(|| Diagnostic::new(ErrorCode::HistoryChanged, "HEAD disappeared"))?;
-        let chain = reader.chain(head, &self.tip)?;
+        if head == self.verified {
+            return Ok(());
+        }
+        reader.seed_restore(head, &self.path)?;
+        let chain = reader.chain(head, &self.verified)?;
         for oid in chain {
             let state = reader
                 .snapshot(&oid, &self.path, &self.id)
@@ -604,6 +814,52 @@ pub(crate) struct Prepared {
     pub equal: bool,
 }
 
+impl Prepared {
+    /// Selection used immutable Git objects before locking. Recheck the live
+    /// item, binding and ancestry against the locked read before using that op.
+    pub(crate) fn revalidate(
+        &self,
+        project: &Project,
+        path: &str,
+        doc: &Document,
+        request: &Restore<'_>,
+    ) -> Result<(), Diagnostic> {
+        if crate::commit::per_write(crate::schema::load_config(project)?.git.as_ref()).is_none() {
+            return Err(Diagnostic::new(
+                ErrorCode::CommitRefused,
+                "revert-item requires per-write commit mode",
+            ));
+        }
+        no_pending(project, path, "restore")?;
+        let (bound, current) = current_bound(project, path, request.collection, doc, request.id)?;
+        let (mut reader, repo) = reader(project, self.assertion.budget.clone())?;
+        let branch = repo.branch.as_deref().expect("branch");
+        if restore_guard(
+            path,
+            request.id,
+            &current,
+            &bound,
+            request.history_tip,
+            branch,
+        ) != request.guard
+        {
+            return Err(Diagnostic::new(
+                ErrorCode::GuardConflict,
+                "item_restore guard changed or has the wrong revision kind",
+            ));
+        }
+        if branch != self.assertion.branch {
+            return Err(Diagnostic::new(
+                ErrorCode::HistoryChanged,
+                "the observed branch changed",
+            ));
+        }
+        self.assertion
+            .check_with(&mut reader, repo.head.as_deref())?;
+        Ok(())
+    }
+}
+
 pub(crate) struct Restore<'a> {
     pub collection: &'a str,
     pub id: &'a str,
@@ -654,19 +910,21 @@ pub(crate) fn prepare(
             "item_restore guard changed or has the wrong revision kind",
         ));
     }
+    reader.seed_restore(request.history_tip, path)?;
     let tip = reader
         .snapshot(request.history_tip, path, request.id)
         .map_err(failure)?;
     same_identity(&tip.state, &current)?;
-    let assertion = Assertion {
+    let mut assertion = Assertion {
         path: path.into(),
         id: request.id.into(),
-        tip: request.history_tip.into(),
         branch: branch.into(),
         baseline: (*tip.state).clone(),
+        verified: request.history_tip.into(),
         budget,
     };
     assertion.check_with(&mut reader, repo.head.as_deref())?;
+    assertion.verified = repo.head.clone().expect("HEAD");
     if let Some(rev) = request.rev {
         reader
             .object("commit", rev, max_metadata())
@@ -952,8 +1210,13 @@ pub fn item_log(
     {
         let mut reader = Reader {
             git,
+            budget: budget.clone(),
             oid_len: head.len(),
             cache: BTreeMap::new(),
+            commits: RefCell::new(BTreeMap::new()),
+            order: vec![],
+            aliases: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
             coverage,
         };
         if !valid_oid(head, head.len(), OidCase::Canonical) {
@@ -1086,12 +1349,9 @@ fn read_history(
 ) -> Result<(), Failure> {
     let shallow = reader.command(&["rev-parse", "--is-shallow-repository"], 64)?;
     reader.coverage.shallow = shallow == b"true\n";
-    let walk = reader.command(
-        &["rev-list", "--first-parent", "--max-count=10001", tip],
-        MIB,
-    );
+    let walk = reader.seed(tip, path);
     let walk = match walk {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| Failure::Gap("invalid_history_walk"))?,
+        Ok(walk) => walk,
         Err(Failure::Gap(reason)) => {
             note(&mut reader.coverage, reason);
             // Preserve the readable tip even if rev-list cannot traverse a

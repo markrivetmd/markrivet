@@ -2542,7 +2542,8 @@ list in its owning section. Multiple unstayed lists refuse
 moving the item or an ancestor to another stable location is refused, including
 a committed move away and back.
 
-An actual attempt holds the project lock and revalidates the current source. A
+An actual attempt selects its immutable historical snapshot before acquiring
+the project lock, then holds the lock and revalidates the current source. A
 supplied tip must remain on the current first-parent chain on the observed
 branch. Later commits are allowed only when they leave this item's content,
 identities and location unchanged. Rewritten tips and second-parent-only

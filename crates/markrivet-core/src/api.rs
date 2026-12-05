@@ -1180,6 +1180,27 @@ fn write(
             "a write needs at least one op",
         ));
     }
+    if let Some(message) = &by.message
+        && let Err(e) = crate::commit::check_message(message)
+    {
+        return refused(e);
+    }
+    let prepared = match restore
+        .as_ref()
+        .map(|r| {
+            let doc = load(project, path)?;
+            crate::history::prepare(project, path, &doc, r)
+        })
+        .transpose()
+    {
+        Ok(prepared) => prepared,
+        Err(e) => return refused(crate::conflict::attribute(project, path, e.with_path(path))),
+    };
+    if prepared.is_some()
+        && let Err(e) = crate::fs::hook("restore_selected")
+    {
+        return refused(e);
+    }
     let restore_message = by.message.clone();
     let mut citations = None;
     let mut response = transaction::transact(
@@ -1201,11 +1222,10 @@ fn write(
             let before = tx.load().map_err(|e| e.with_path(path))?;
             let doc = &before.doc;
             let bindings = &before.bindings;
-            let prepared = restore
-                .as_ref()
-                .map(|r| crate::history::prepare(project, path, doc, r))
-                .transpose()
-                .map_err(|e| e.with_path(path))?;
+            if let (Some(p), Some(r)) = (&prepared, &restore) {
+                p.revalidate(project, path, doc, r)
+                    .map_err(|e| e.with_path(path))?;
+            }
             if let Some(p) = &prepared
                 && p.equal
             {

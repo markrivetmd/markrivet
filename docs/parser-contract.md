@@ -774,6 +774,12 @@ immutable object size before allocation; no tree is materialized in the live
 root. Replace objects are disabled. Partial/promisor repositories are refused
 before history access, and history Git children set `GIT_NO_LAZY_FETCH=1`.
 
+Commit metadata is size-probed and read in bounded batches. A literal-path Git
+diff walk over the same integration interval identifies unchanged file snapshots,
+which share observations. Every traversed commit still counts toward the commit
+limit and has its raw metadata validated; discovery does not stop at an item's
+first observed appearance, since older incarnations may exist.
+
 Each distinct document blob is parsed once per request with `Document::parse`.
 ID resolution covers the whole document, including conflicts, orphaned stays
 and target-kind changes. Missing files/IDs are absent; missing objects,
@@ -1088,8 +1094,10 @@ after the read.
 
 `revert-item` enters the common `api::write` orchestration with pure restore
 preparation as a precondition. Actual requests acquire one project lock before
-loading configuration and reading the document; preview takes no lock and never
-settles pending records. Both use the same pure preparation, selection, current
+reloading configuration and reading the document. Immutable history selection
+and initial validation run before that lock; the locked read revalidates the
+item guard, binding, branch and intervening history before planning the splice.
+Preview takes no lock and never settles pending records. Both use the same pure preparation, selection, current
 membership/schema validation and authored-field discovery. Core returns authored
 presence separately from strict defaulted extraction. Creation-Session comparison
 is an additional wrapper policy; core does not synthesize or require equal Sessions.

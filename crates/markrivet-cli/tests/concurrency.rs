@@ -6491,6 +6491,70 @@ fn history_same_item_stale_guard() {
 }
 
 #[test]
+fn history_selection_before_lock_revalidates_the_locked_item() {
+    for case in ["sibling", "target", "change_back", "fault"] {
+        let (s, id, request) =
+            Store::history_fixture(&format!("history-selected-{case}"), "refuse");
+        let pause = Pause::new(&s.root, "restore_selected");
+        let mut vars = vec![pause.env()];
+        if case == "fault" {
+            vars.push(("RIVET_TEST_FAULT", "rename".into()));
+        }
+        let restore = s.spawn("revert-item", &request, &vars);
+        pause.wait();
+        let sibling = s.items()[1].clone();
+        let target = if case == "target" || case == "change_back" {
+            &id
+        } else {
+            &sibling
+        };
+        // This real writer must finish while restore selection is paused,
+        // proving the history read does not hold the project writer lock.
+        let (code, out) = s.set(target, "[x] **Concurrent.** Retained.", &[]);
+        assert_eq!(code, 0, "{out}");
+        if case == "change_back" {
+            let (code, out) = s.set(&id, "[x] **Ship.** Current content.", &[]);
+            assert_eq!(code, 0, "{out}");
+        }
+        let before = read(&s.root, WIDGETS);
+        let head = s.head();
+        pause.release();
+        let (code, out) = finish(restore);
+        if case == "sibling" {
+            assert_eq!(code, 0, "{out}");
+            let after = read(&s.root, WIDGETS);
+            assert!(after.contains("Retained."));
+            assert_eq!(
+                history_outside_footprint(&before, &id),
+                history_outside_footprint(&after, &id)
+            );
+            let a = markrivet_core::Document::parse(&before).unwrap();
+            let b = markrivet_core::Document::parse(&after).unwrap();
+            let select = markrivet_core::Selector::Id { id: sibling };
+            assert_eq!(
+                a.target_revision(a.resolve(&select).unwrap()),
+                b.target_revision(b.resolve(&select).unwrap())
+            );
+        } else {
+            assert_eq!(code, 2, "{out}");
+            if case != "fault" {
+                assert_eq!(
+                    out["error"]["code"],
+                    if case == "target" {
+                        "guard_conflict"
+                    } else {
+                        "history_changed"
+                    },
+                    "{out}"
+                );
+            }
+            assert_eq!(read(&s.root, WIDGETS), before);
+            assert_eq!(s.head(), head);
+        }
+    }
+}
+
+#[test]
 fn history_git_change_back_before_preflight() {
     for sibling_only in [false, true] {
         let (s, _, request) =

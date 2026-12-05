@@ -1314,3 +1314,114 @@ fn revert_inspection_pipe_limits_are_resource_refusals_and_pure() {
         assert_unchanged(&s.root, &before);
     }
 }
+
+#[test]
+fn batched_history_matches_original_walk_across_moves_archives_and_reverts() {
+    let (s, _, _) = Store::restoration("batched-parity", A, &A.replace("first", "second"));
+    let mut revisions = vec![
+        s.git(&["rev-parse", "HEAD^"]),
+        s.git(&["rev-parse", "HEAD"]),
+    ];
+    // Cross an entire metadata batch without changing this document.
+    for n in 0..70 {
+        s.git(&["commit", "--allow-empty", "-qm", &format!("unrelated {n}")]);
+    }
+    let moved = A.replace("## Queue", "## Archive");
+    revisions.push(s.commit(&moved));
+    // A cross-file archive is a disappearance here; never join file identities.
+    s.commit_at("archive.md", moved.as_bytes(), "archive copy");
+    revisions.push(s.commit("## Queue\n\n- [ ] sibling\n"));
+    revisions.push(s.commit(&A.replace("first", "third")));
+    revisions.push(s.commit(A)); // A content revert and reappearance stay visible.
+
+    let request = json!({"path":PATH,"collection":"actions","id":ID});
+    let modern = s.log();
+    let legacy_env = [("RIVET_TEST_HISTORY_LEGACY", "1".into())];
+    let legacy = s.log_at(PATH, &legacy_env);
+    assert_eq!(modern["transitions"], legacy["transitions"]);
+    for key in [
+        "complete",
+        "root_reached",
+        "shallow",
+        "commits_scanned",
+        "distinct_blobs",
+        "decoded_bytes",
+        "retained_detail_bytes",
+        "boundary",
+        "diagnostics",
+    ] {
+        assert_eq!(modern["coverage"][key], legacy["coverage"][key], "{key}");
+    }
+    assert_eq!(modern["restore_guard"], legacy["restore_guard"]);
+    let before = snapshot(&s.root);
+    for rev in revisions.into_iter().map(Some).chain(std::iter::once(None)) {
+        let mut r = request.clone();
+        r["history_tip"] = modern["history_tip"].clone();
+        r["guard"] = modern["restore_guard"].clone();
+        r["preview"] = json!(true);
+        if let Some(rev) = rev {
+            r["rev"] = json!(rev);
+        }
+        let fast = s.restore(&r);
+        let mut env = s.env();
+        env.extend_from_slice(&legacy_env);
+        let slow = finish(spawn(&s.root, "revert-item", &r, &env));
+        assert_eq!(fast, slow, "{r}");
+        assert_unchanged(&s.root, &before);
+    }
+}
+
+#[test]
+fn unchanged_file_commits_still_enforce_raw_metadata_limits_and_gaps() {
+    for oversized in [false, true] {
+        let s = Store::new(if oversized {
+            "batch-large-metadata"
+        } else {
+            "batch-invalid-metadata"
+        });
+        let parent = s.commit(A);
+        let tree = s.git(&["rev-parse", "HEAD^{tree}"]);
+        let mut bytes = format!("tree {tree}\nparent {parent}\nauthor Test <test@example.invalid> 1700000000 +0000\ncommitter Test <test@example.invalid> 1700000000 +0000\n\n").into_bytes();
+        if oversized {
+            bytes.extend(vec![b'x'; 256 * 1024]);
+        } else {
+            bytes.push(0xff);
+        }
+        let mut child = git_command(
+            &s.root,
+            &s.home,
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let oid = String::from_utf8(out.stdout).unwrap();
+        s.git(&["update-ref", "refs/heads/main", oid.trim()]);
+        s.git(&["commit", "--allow-empty", "-qm", "newer unchanged file"]);
+        let fast = s.log();
+        let slow = s.log_at(PATH, &[("RIVET_TEST_HISTORY_LEGACY", "1".into())]);
+        assert_eq!(fast["transitions"], slow["transitions"]);
+        for key in [
+            "complete",
+            "root_reached",
+            "commits_scanned",
+            "boundary",
+            "diagnostics",
+        ] {
+            assert_eq!(fast["coverage"][key], slow["coverage"][key], "{key}");
+        }
+        assert_eq!(fast["coverage"]["complete"], false);
+        assert_eq!(
+            fast["coverage"]["boundary"],
+            if oversized {
+                "metadata_bytes"
+            } else {
+                "invalid_commit_utf8"
+            }
+        );
+    }
+}
