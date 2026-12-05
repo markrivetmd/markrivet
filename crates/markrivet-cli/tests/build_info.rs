@@ -131,7 +131,8 @@ fn checkout_and_linked_worktree_keep_the_dirty_suffix() {
     let f = Fixture::new();
     let dir = f.crate_dir("crates/markrivet-cli");
     std::fs::write(dir.join("Cargo.toml"), "synthetic manifest\n").unwrap();
-    std::fs::write(f.0.join(".git_archival.txt"), "$Format:%H$\n").unwrap();
+    // Initializing a checkout from an export gives it its own HEAD and dirty state.
+    std::fs::write(f.0.join(".git_archival.txt"), format!("{SOURCE}\n")).unwrap();
     let head = f.init();
     assert_eq!(build_script::build_commit(&dir), head);
     std::fs::write(dir.join("untracked.rs"), "// new source\n").unwrap();

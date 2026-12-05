@@ -35,10 +35,7 @@ fn packaged_commit(dir: &Path) -> Option<String> {
 }
 
 pub(crate) fn build_commit(dir: &Path) -> String {
-    println!(
-        "cargo:rerun-if-changed={}",
-        dir.join(".cargo_vcs_info.json").display()
-    );
+    println!("cargo:rerun-if-changed={}", dir.display());
     // Cargo's package metadata belongs to this crate even inside another checkout.
     if dir.join(".cargo_vcs_info.json").exists() {
         return packaged_commit(dir).unwrap_or_else(|| "unknown".into());
@@ -47,13 +44,6 @@ pub(crate) fn build_commit(dir: &Path) -> String {
     let workspace = dir.join("../..");
     let archival = workspace.join(".git_archival.txt");
     println!("cargo:rerun-if-changed={}", archival.display());
-    if let Ok(value) = std::fs::read_to_string(archival) {
-        let sha = value.trim();
-        if valid_commit(sha) {
-            return sha.into();
-        }
-    }
-
     // Git searches parent directories. Only use it with this workspace's own
     // checkout marker, including the .git file used by linked worktrees.
     let checkout = workspace.join(".git").exists()
@@ -62,7 +52,11 @@ pub(crate) fn build_commit(dir: &Path) -> String {
             .and_then(|root| Path::new(&root).canonicalize().ok())
             == workspace.canonicalize().ok();
     if !checkout {
-        return "unknown".into();
+        return std::fs::read_to_string(archival)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|sha| valid_commit(sha))
+            .unwrap_or_else(|| "unknown".into());
     }
 
     // The paths -dirty is judged on, so it is never stale.
