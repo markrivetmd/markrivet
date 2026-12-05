@@ -126,7 +126,7 @@ Each write below is a command of its own. Put the op's fields beside `path`.
 | Add a frontmatter key with a scalar value | `add-key`: `key`, `value` | The document `revision` from `map` |
 | Change one field of a frontmatter mapping | `set-key-field`: `key_path` (two keys), `value` | The parent key's `revision` from `get` |
 | Add an entry to a list of mappings | `append-key-item`: `key`, `item` | The key's `revision`, or the document `revision` if the key is absent |
-| Add a new Markdown file | `create`: `content`, optional `"stamp": true` | None. It refuses with `already_exists` if the file exists, so it never replaces one. |
+| Add a new Markdown file | `create`: `content`, optional `"stamp": true` | None. It refuses with `already_exists` if the file exists, so it never replaces one, and with `not_found` if its directory does not exist. |
 
 To change several units of one file in one step, send `write` with
 `{"path", "ops": [...]}`. Each op names its `op` in snake case (`update_item`,
