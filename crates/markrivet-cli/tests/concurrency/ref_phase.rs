@@ -162,7 +162,7 @@ fn proxy_log(s: &Store) -> String {
 
 /// Wait until the proxy has logged `line`.
 fn logged(s: &Store, line: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + FIXTURE_TIMEOUT;
     while !proxy_log(s).contains(line) {
         assert!(Instant::now() < deadline, "never logged {line}");
         std::thread::sleep(Duration::from_millis(5));

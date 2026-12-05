@@ -273,4 +273,32 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
         s.kept(&request, &holder, case);
     }
     clears(&s, holder, &request, case);
+    recovery_fixture_waits_for_an_exited_leaders_worker();
+}
+
+/// A successful fixture waits out an overlapping process probe without
+/// bypassing the veto or changing the lock identity it originally observed.
+fn recovery_fixture_waits_for_an_exited_leaders_worker() {
+    let s = Store::new("fixture-quiescence");
+    std::fs::write(s.root.join(".rivet/lock"), "").unwrap();
+    let request = s.locked();
+    let holder = Holder::start(&s, "lingering");
+    holder.main_thread_exited();
+    let before = s.bytes();
+    let mut attempts = 0;
+    let (code, out) = recover_when_quiescent(&s.root, &request, || {
+        attempts += 1;
+        let outcome = finish(s.spawn("commit-pending", &request, &[]));
+        if attempts == 1 {
+            refused(&holder, "fixture first attempt", outcome.clone());
+            assert_eq!(s.bytes(), before);
+            std::fs::write(s.home.join("go"), "").unwrap();
+        }
+        outcome
+    });
+    assert!(attempts >= 2, "the fixture must first see the veto");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["cleared"], LOCK, "{out}");
+    assert!(!s.root.join(LOCK).exists());
+    drop(holder);
 }

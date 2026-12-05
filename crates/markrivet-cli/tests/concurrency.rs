@@ -1274,7 +1274,9 @@ impl Store {
     }
 
     fn recover(&self, request: Value, extra: &[Var]) -> Value {
-        let (code, out) = self.run("commit-pending", request, extra);
+        let (code, out) = recover_when_quiescent(&self.root, &request, || {
+            self.run("commit-pending", request.clone(), extra)
+        });
         assert_eq!(code, 0, "{out}");
         out
     }
@@ -1459,7 +1461,7 @@ exec git "$@""#))
 }
 
 fn wait_text(path: &Path) -> String {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + FIXTURE_TIMEOUT;
     loop {
         if let Ok(text) = std::fs::read_to_string(path)
             && text.ends_with('\n')
@@ -2331,6 +2333,25 @@ fn proc_lock_fixture(name: &str) -> (Store, Value, String) {
     let op = one_result(&out)["op"].clone();
     let identity = s.identity(&out, ".git/index.lock");
     (s, op, identity)
+}
+
+/// Pause diagnostics use the child's explicit budget, not the production default.
+#[test]
+fn pause_diagnostic_reads_the_effective_git_deadline() {
+    let s = Store::new("pause-effective-deadline", "skip");
+    let pause = Pause::new(&s.root, "planned");
+    let mut child = s.spawn(
+        "set",
+        &s.set_request(&s.items()[0], "[x] **Ship.** Diagnostic."),
+        &[pause.env(), ("RIVET_TEST_GIT_DEADLINE_MS", "1750".into())],
+    );
+    pause.wait();
+    assert_eq!(
+        child_git_deadline(&child).unwrap(),
+        std::time::Duration::from_millis(1750)
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
 }
 
 #[test]
@@ -3257,7 +3278,7 @@ fn commit_a_panic_during_the_commit_kills_git_before_the_lock_is_released() {
     let lock = std::fs::File::open(s.root.join(".rivet/lock")).unwrap();
     pause.release();
     // The first moment the lock is free, git is already gone.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + FIXTURE_TIMEOUT;
     loop {
         // SAFETY: a non-blocking flock on a descriptor this test owns.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {

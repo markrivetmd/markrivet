@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 pub use test_support::git as git_command;
 pub use test_support::scratch;
 
+/// Fixture readiness includes multiple Git calls and durable bookkeeping.
+/// Keep it above the three production ref-phase budgets plus scheduling slack;
+/// individual engine deadlines and deliberate short-budget tests stay unchanged.
+pub const FIXTURE_TIMEOUT: Duration = Duration::from_secs(120);
 pub const WIDGETS: &str = "tracking/TRACKING_WIDGETS.md";
 
 /// A fresh, exclusively allocated copy of the synthetic tracker example.
@@ -78,6 +82,80 @@ pub fn spawn(root: &Path, cmd: &str, request: &Value, env: &[(&str, String)]) ->
     child
 }
 
+/// Successful recovery fixtures can overlap another suite's exiting-leader probe.
+/// Retry only that conservative /proc refusal, with the original lock identity.
+/// Every refused attempt must leave the complete fixture byte-identical.
+pub fn recover_when_quiescent(
+    root: &Path,
+    request: &Value,
+    mut attempt: impl FnMut() -> (i32, Value),
+) -> (i32, Value) {
+    if request.get("clear_lock").is_none() {
+        return attempt();
+    }
+    let before = fixture_bytes(root);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let (code, out) = attempt();
+        let transient = code == 2
+            && out["error"]["code"] == "clear_lock_refused"
+            && out["error"]["message"].as_str().is_some_and(|message| {
+                message.contains("cannot inspect /proc for lock use: process ")
+                    && message.contains("its main thread has exited while other threads run")
+            });
+        if !transient {
+            return (code, out);
+        }
+        let after = fixture_bytes(root);
+        let changed: Vec<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        assert!(
+            changed.is_empty(),
+            "refused recovery changed {changed:?}: {out}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "fixture never became quiescent: {out}"
+        );
+        eprintln!("waiting for fixture process quiescence: {out}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn fixture_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, path: &Path, bytes: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            let value = if kind.is_symlink() {
+                let mut value = vec![b'L'];
+                value.extend(
+                    std::fs::read_link(&path)
+                        .unwrap()
+                        .as_os_str()
+                        .as_encoded_bytes(),
+                );
+                value
+            } else if kind.is_dir() {
+                visit(root, &path, bytes);
+                vec![b'D']
+            } else {
+                let mut value = vec![b'F'];
+                value.extend(std::fs::read(&path).unwrap());
+                value
+            };
+            bytes.insert(path.strip_prefix(root).unwrap().to_path_buf(), value);
+        }
+    }
+    let mut bytes = std::collections::BTreeMap::new();
+    visit(root, root, &mut bytes);
+    bytes
+}
+
 pub fn finish(child: Child) -> (i32, Value) {
     let out = child.wait_with_output().unwrap();
     let body = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
@@ -141,6 +219,19 @@ pub fn item_guard(root: &Path, rel: &str, id: &str) -> String {
     out["revision"].as_str().unwrap().to_string()
 }
 
+/// Read the launched child's environment, after ambient hooks were removed and
+/// explicit overrides applied. A departed child has no inspectable budget.
+pub fn child_git_deadline(child: &Child) -> std::io::Result<Duration> {
+    let environ = std::fs::read(format!("/proc/{}/environ", child.id()))?;
+    Ok(environ
+        .split(|b| *b == 0)
+        .find_map(|entry| entry.strip_prefix(b"RIVET_TEST_GIT_DEADLINE_MS="))
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .and_then(|value| value.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(markrivet_core::git::DEFAULT_DEADLINE))
+}
+
 /// Pause point handshake for `RIVET_TEST_PAUSE=<point>:<dir>`.
 pub struct Pause {
     pub dir: PathBuf,
@@ -165,7 +256,7 @@ impl Pause {
     pub fn wait(&self) {
         assert!(
             self.wait_while(|| true),
-            "writer never reached {} within the 20-second fixture pause bound",
+            "writer never reached {} within the {FIXTURE_TIMEOUT:?} fixture pause bound",
             self.point
         );
     }
@@ -173,6 +264,9 @@ impl Pause {
     /// Keep the writer's response when it exits before reaching the hook.
     /// A Git deadline must not turn into an unexplained missing pause marker.
     pub fn wait_for(&self, mut child: Child) -> Child {
+        let git_deadline = child_git_deadline(&child)
+            .map(|deadline| format!("{deadline:?}"))
+            .unwrap_or_else(|error| format!("unavailable ({error})"));
         if !self.wait_while(|| child.try_wait().unwrap().is_none()) {
             let running = child.try_wait().unwrap().is_none();
             if running {
@@ -181,21 +275,20 @@ impl Pause {
             let (code, out) = finish(child);
             panic!(
                 "writer {} before {}: exit {code}, response {out}; \
-                 fixture pause bound is 20 seconds, each Git child deadline is {:?}",
+                 fixture pause bound is {FIXTURE_TIMEOUT:?}, effective Git child deadline is {git_deadline}",
                 if running {
                     "was killed at the fixture bound"
                 } else {
                     "exited"
                 },
-                self.point,
-                markrivet_core::git::DEFAULT_DEADLINE
+                self.point
             );
         }
         child
     }
 
     fn wait_while(&self, mut running: impl FnMut() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + FIXTURE_TIMEOUT;
         while !self.dir.join(format!("{}.reached", self.point)).exists() {
             if !running() || Instant::now() >= deadline {
                 return false;
