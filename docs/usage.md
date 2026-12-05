@@ -61,9 +61,11 @@ markrivet --version                         # markrivet 0.1.0 <commit>[-dirty]
 
 `--version` names the commit the binary was built from, with `-dirty` when
 the build's sources (`Cargo.toml`, `Cargo.lock`, `crates/`) differed from it,
-and `unknown` outside a git checkout, as for a build from GitHub's source
-archive extracted outside any git checkout. A release binary names its tag's
-commit.
+using Cargo's VCS metadata for a packaged crate and the exported commit for
+a Git source archive. Sources without that metadata or their own checkout
+report `unknown`, even inside an unrelated repository. Archive metadata records
+the exported commit; it does not detect later edits to the extracted files.
+A release binary names its tag's commit.
 
 The walkthrough script also needs `jq`.
 

@@ -16,7 +16,10 @@ name = "markrivet"
 path = "src/main.rs"
 
 [dependencies]
-markrivet-core = { path = "../markrivet-core" }
+markrivet-core = { version = "0.1.0", path = "../markrivet-core" }
+serde_json.workspace = true
+
+[build-dependencies]
 serde_json.workspace = true
 
 [dev-dependencies]

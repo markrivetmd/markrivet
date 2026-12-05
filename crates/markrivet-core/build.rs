@@ -3,13 +3,7 @@ use std::path::Path;
 
 fn main() {
     // Hash the actual compiled core source, independent of uncommitted Git state.
-    let mut paths = vec![
-        "Cargo.toml".to_string(),
-        "build.rs".to_string(),
-        "../../Cargo.toml".to_string(),
-        "../../Cargo.lock".to_string(),
-        "../../docs/parser-contract.md".to_string(),
-    ];
+    let mut paths = vec!["Cargo.toml".to_string(), "build.rs".to_string()];
     fn collect(root: &Path, paths: &mut Vec<String>) {
         for entry in std::fs::read_dir(root).expect("core sources") {
             let path = entry.expect("source entry").path();
