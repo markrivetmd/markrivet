@@ -1,34 +1,49 @@
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-fn main() {
-    // Hash the actual compiled core source, independent of uncommitted Git state.
-    let mut paths = vec!["Cargo.toml".to_string(), "build.rs".to_string()];
-    fn collect(root: &Path, paths: &mut Vec<String>) {
+pub(crate) fn fingerprint(dir: &Path) -> String {
+    // Cargo normalizes a packaged manifest and includes its lockfile. In a
+    // checkout, dependency declarations and resolution live at the workspace root.
+    let mut paths = vec![dir.join("Cargo.toml"), dir.join("build.rs")];
+    if dir.join("Cargo.toml.orig").is_file() {
+        paths.push(dir.join("Cargo.lock"));
+    } else {
+        paths.extend([dir.join("../../Cargo.toml"), dir.join("../../Cargo.lock")]);
+    }
+    fn collect(root: &Path, paths: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(root).expect("core sources") {
             let path = entry.expect("source entry").path();
             if path.is_dir() {
                 collect(&path, paths);
             } else if path.extension().is_some_and(|e| e == "rs") {
-                paths.push(path.to_str().expect("source path UTF-8").into());
+                paths.push(path);
             }
         }
     }
-    collect(Path::new("src"), &mut paths);
+    collect(&dir.join("src"), &mut paths);
     paths.sort();
     for path in &paths {
-        println!("cargo:rerun-if-changed={path}");
+        println!("cargo:rerun-if-changed={}", path.display());
     }
-    let hashes = paths
+    paths
         .iter()
         .map(|path| {
-            let bytes = std::fs::read(path).expect("source bytes");
+            let bytes = std::fs::read(path).unwrap_or_else(|error| {
+                panic!(
+                    "cannot read core fingerprint input {}: {error}",
+                    path.display()
+                )
+            });
             format!("{:x}", Sha256::digest(bytes))
         })
-        .collect::<Vec<_>>();
-    // Preserve the entire source manifest as a reproducible build identity.
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn main() {
+    let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it");
     println!(
         "cargo:rustc-env=RIVET_BUILD_FINGERPRINT={}",
-        hashes.join(".")
+        fingerprint(Path::new(&dir))
     );
 }

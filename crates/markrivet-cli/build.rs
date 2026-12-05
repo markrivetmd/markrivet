@@ -42,6 +42,11 @@ pub(crate) fn build_commit(dir: &Path) -> String {
     }
 
     let workspace = dir.join("../..");
+    // Also detect an archive becoming a checkout without any source edit.
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace.join(".git").display()
+    );
     let archival = workspace.join(".git_archival.txt");
     println!("cargo:rerun-if-changed={}", archival.display());
     // Git searches parent directories. Only use it with this workspace's own

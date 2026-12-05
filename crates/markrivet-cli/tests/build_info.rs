@@ -157,3 +157,50 @@ fn checkout_and_linked_worktree_keep_the_dirty_suffix() {
     std::fs::write(dir.join("Cargo.toml"), "changed manifest\n").unwrap();
     assert_eq!(build_script::build_commit(&dir), format!("{head}-dirty"));
 }
+
+#[test]
+fn cargo_rebuilds_when_an_archive_becomes_a_checkout() {
+    let f = Fixture::new();
+    let dir = f
+        .crate_dir("crates/markrivet-cli/src")
+        .parent()
+        .unwrap()
+        .to_owned();
+    std::fs::write(f.0.join(".gitignore"), "/target/\n").unwrap();
+    std::fs::write(
+        f.0.join("Cargo.toml"),
+        "[workspace]\nmembers=['crates/markrivet-cli']\nresolver='3'\n",
+    )
+    .unwrap();
+    std::fs::write(f.0.join(".git_archival.txt"), format!("{SOURCE}\n")).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname='build-info-probe'\nversion='0.0.0'\nedition='2024'\n[build-dependencies]\nserde_json='1'\n").unwrap();
+    std::fs::write(dir.join("build.rs"), include_str!("../build.rs")).unwrap();
+    std::fs::write(
+        dir.join("src/main.rs"),
+        "fn main() { println!(\"{}\", env!(\"RIVET_BUILD_COMMIT\")); }\n",
+    )
+    .unwrap();
+    let build = || {
+        let out = Command::new(env!("CARGO"))
+            .current_dir(&f.0)
+            .args(["build", "--offline", "--quiet", "--target-dir"])
+            .arg(f.0.join("target"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "cargo build: {out:?}");
+        let out = Command::new(f.0.join("target/debug/build-info-probe"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "probe: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(build(), SOURCE);
+    let head = f.init();
+    assert_ne!(head, SOURCE);
+    assert_eq!(build(), head);
+    let probe = dir.join("src/untracked.rs");
+    std::fs::write(&probe, "// synthetic untracked source\n").unwrap();
+    assert_eq!(build(), format!("{head}-dirty"));
+    std::fs::remove_file(probe).unwrap();
+    assert_eq!(build(), head);
+}
