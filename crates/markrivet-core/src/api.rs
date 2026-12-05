@@ -1185,18 +1185,11 @@ fn write(
     {
         return refused(e);
     }
-    let prepared = match restore
-        .as_ref()
-        .map(|r| {
-            let doc = load(project, path)?;
-            crate::history::prepare(project, path, &doc, r)
-        })
-        .transpose()
-    {
-        Ok(prepared) => prepared,
-        Err(e) => return refused(crate::conflict::attribute(project, path, e.with_path(path))),
-    };
-    if prepared.is_some()
+    let prepared = restore.as_ref().map(|r| {
+        let doc = load(project, path)?;
+        crate::history::prepare(project, path, &doc, r)
+    });
+    if prepared.as_ref().is_some_and(Result::is_ok)
         && let Err(e) = crate::fs::hook("restore_selected")
     {
         return refused(e);
@@ -1222,10 +1215,21 @@ fn write(
             let before = tx.load().map_err(|e| e.with_path(path))?;
             let doc = &before.doc;
             let bindings = &before.bindings;
-            if let (Some(p), Some(r)) = (&prepared, &restore) {
-                p.revalidate(project, path, doc, r)
-                    .map_err(|e| e.with_path(path))?;
-            }
+            let prepared = match prepared {
+                Some(Ok(p)) => {
+                    p.revalidate(project, path, doc, restore.as_ref().expect("restore"))
+                        .map_err(|e| e.with_path(path))?;
+                    Some(p)
+                }
+                // An unlocked refusal is advisory too: preserve lock-timeout
+                // precedence and reread the live inputs before refusing.
+                Some(Err(_)) => restore
+                    .as_ref()
+                    .map(|r| crate::history::prepare(project, path, doc, r))
+                    .transpose()
+                    .map_err(|e| e.with_path(path))?,
+                None => None,
+            };
             if let Some(p) = &prepared
                 && p.equal
             {
