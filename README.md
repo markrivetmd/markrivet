@@ -227,7 +227,7 @@ rule). A tool without plugin support can load the folder
 ## Tests
 
 Run `cargo test --workspace` in the debug profile. `.cargo/config.toml` sets
-four test workers, including when the shell exports `RUST_TEST_THREADS`.
+two test workers, including when the shell exports `RUST_TEST_THREADS`.
 Each worker can spawn several Rivet and Git processes; running one worker per
 CPU on a busy host can exhaust Git or lock deadlines in otherwise independent
 fixtures. The multi-process tests still run their competing writers concurrently,
