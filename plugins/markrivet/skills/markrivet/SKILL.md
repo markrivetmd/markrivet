@@ -22,13 +22,15 @@ another way.
 
 ## When to use it
 
-- The file is in a markrivet project. Every command finds the project by
-  walking up from the current directory to a `.rivet/` folder. Outside a
+- The file is in a markrivet project. A command that reads or writes project
+  files finds the project by walking up from the current directory to a
+  `.rivet/` folder. Outside a
   project, a command refuses with `not_found` and the text `no .rivet
   directory`.
 - The user says that other agents or people change the file at the same time.
   If the file is not in a project yet, ask the user before you run
-  `markrivet --root <dir> init`. That command creates only `<dir>/.rivet/`.
+  `markrivet --root <dir> init`. That command creates only `<dir>/.rivet/`, with
+  a `schemas/` folder and a `.gitignore` inside it.
 
 ## Rules
 
@@ -41,8 +43,9 @@ another way.
    only.
 3. **Copy guards and selectors exactly.** Copy each `revision` and `select` value
    from a response. Never make up a revision or change one.
-4. **On `guard_conflict`, read again.** Another writer changed the unit. Read it
-   again with `get`, see what changed, and decide whether your change still
+4. **On `guard_conflict`, read again.** Another writer changed the unit. Find
+   it again (see [Recover from a conflict](#recover-from-a-conflict)), see what
+   changed, and decide whether your change still
    applies. Then write again with the new guard, and keep the other writer's
    change. Do not repeat the refused write with the old guard. Do not copy the
    `current` revision from the error into a retry without a new read: your
@@ -53,9 +56,9 @@ another way.
 6. **Change the smallest unit.** Change an item, not its section. Change one
    frontmatter key, not the frontmatter block. Put the changes to one file that
    belong together in one `write` batch.
-7. **Read what the response reports.** `dropped` lists stays that a write removed,
-   and `ops[n].dropped_links` lists link destinations that the file no longer
-   holds. Restore what you did not mean to remove.
+7. **Read what the response reports.** `dropped` lists stays that a write removed.
+   For every write but `delete`, `ops[n].dropped_links` lists link destinations
+   that the file no longer holds. Restore what you did not mean to remove.
 
 ## Protocol
 
@@ -82,14 +85,14 @@ markrivet get <<< '{"path": "docs/plan.md", "select": {"kind": "heading_path", "
 | 0 | `read`, `applied`, `unchanged`, `preview` | Done. |
 | 1 | `invalid` | The request is wrong. Fix it. |
 | 2 | `refused` | Nothing changed. `error.code` says why, for example `guard_conflict`. |
-| 3 | `applied` with `durable: false`, or `uncertain` | The write may have landed. Read first. |
+| 3 | `applied` with `durable: false`, `uncertain` or `pending` | The write may have landed. Read first. |
 
 ## Read
 
 | Command | Request | Gives |
 | --- | --- | --- |
 | `map` | `{"path"}`, and `"items": true` for list items | The outline: sections, lists and stamped blocks with `id`, `line` and `revision`; frontmatter keys; bound collections and their revisions. Never content. |
-| `find` | `{"text", "path"}` (`path` is optional) | Each unit that holds the literal text, with a `select`, its `revision` and, for a typed item, `typed`. |
+| `find` | `{"text", "path"}` (`path` is optional) | Each unit that holds the literal text, with a `select`, its native guard in `revision` and, for a typed item, the guard for `update-item` in `typed.<collection>`. |
 | `get` | `{"path", "select"}` | One unit: its exact `text`, its guard in `revision`, and for an item the `content` that `set` takes and the `typed` guard. |
 | `query` | `{"collection", "where"}`, where `where` is a list such as `[{"field": "done", "op": "eq", "value": false}]` | Typed items across files, each with `select` and its typed guard in `revision`. Only for a collection that `.rivet/project.json` binds. |
 
@@ -112,7 +115,7 @@ Each write below is a command of its own. Put the op's fields beside `path`.
 | Add paragraphs or a list at the end of a section's own text | `append`: `select`, `content` | The section's `revision` |
 | Change one exact phrase in a section's own text | `replace-in-section`: `select`, `old`, `new` | The section's `revision` |
 | Add a child section (`content` starts with a heading one level deeper), or an item to a stamped list | `insert`: `select`, `position` (`start` or `end`), `content` | The section's or list's `revision` |
-| Delete a stamped unit | `delete`: `select` | The unit's `revision` |
+| Delete a stamped unit, by id (a position is refused) | `delete`: `select`; for the only item of a list, also `"list": {"guard": "<list revision>"}` | The unit's `revision` |
 | Change fields of a typed item, for example tick it | `update-item`: `collection`, `id` or `select`, `set` | The typed guard |
 | Add a typed item | `insert-item`: `collection`, `position`, `fields` | The collection's `revision` from `map` |
 | Change a frontmatter scalar | `set`: `select` with `frontmatter_key`, `content` | The key's `revision` from `get` |
@@ -128,9 +131,13 @@ refused. The whole frontmatter counts as one unit, so a batch holds at most one
 frontmatter op. An op that adds or deletes a list item excludes every other op
 on that list, so add an item in a write of its own. `"preview": true` checks a write and changes nothing.
 
-A successful write returns the next guard in `ops[n].revision`, so you can
-write the same unit again without a new read. `write` also returns the new
-document `revision`.
+Most successful writes return the changed unit's next guard in
+`ops[n].revision`, so you can write that unit again without a new read. A
+`delete` and an `insert` without `"stamp": true` return none, and a stamped
+`insert` returns the new unit's guard, not its parent's. A typed `insert-item`
+also returns `collection_revision` for the next insert. When a write returns no
+guard for the unit you want next, read it again. Every write also returns the
+new document `revision`.
 
 Example: tick a typed item and add a log entry in one batch:
 
@@ -145,9 +152,13 @@ markrivet write <<< '{"path": "docs/plan.md", "ops": [{"op": "update_item", "col
  "error": {"code": "guard_conflict", "message": "op 0: target changed since the guard was read"}}
 ```
 
-1. Read the unit again with `get`, using the same `select`. For an item named by
-   position, the error can carry `relocated` with the item's new `select`. Use
-   that `select` for the read.
+1. Find the unit again.
+   - Named by id or heading path: `get` it with the same `select`.
+   - Named by position: the place may now hold another item, so do not read the
+     same position and write there. If the error carries `relocated`, `get` that
+     `select`. Otherwise find the item by its text with `find` or `query`, and
+     check that it is the same item. If you cannot find it exactly once, stop
+     and tell the user.
 2. Compare the new text with what you read before. Another writer made the
    change.
 3. If your change still applies, plan it again against the new text, so that
@@ -181,7 +192,11 @@ rules above and to the OKF specification.
      `"key_path": ["generated", "at"]`;
    - a new `verified` entry: `append-key-item` with `"key": "verified"` and
      `"item": {"by": "human:<id>", "at": "<RFC 3339 time>"}`;
-   - a key that the concept does not have: `add-key`.
+   - a scalar key that the concept does not have: `add-key`.
+
+   markrivet cannot add a mapping such as `generated`, a field missing from
+   one, or an entry to a `verified` key that holds a single mapping instead of
+   a list. If a change needs one of these, tell the user and stop.
 2. **Keep unknown keys.** Do not remove or change a key that you do not
    recognize, for example an `x-` extension key. The specification requires
    that a writer keep unknown keys (v0.3 section 4.1).
@@ -202,6 +217,11 @@ rules above and to the OKF specification.
 5. **Record a verification only when a person confirmed it.** Add a `verified`
    entry only for a person who confirmed the content and gave their id. Never
    add one for your own work.
-6. **Change the body like any other file.** Use `replace-in-section`, `set` or
+6. **Use the record write when the project binds concepts.** If
+   `.rivet/project.json` binds the concepts as file records (`"item": "file"`),
+   one `update-item` with `set` and `append` changes several keys under one
+   guard, for example `stale_after` and a new `verified` entry. Rules 2 to 5
+   still apply.
+7. **Change the body like any other file.** Use `replace-in-section`, `set` or
    `append` on a body section, never Edit. A `write` batch can hold the body
    change and the `generated.at` change together.

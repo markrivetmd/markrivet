@@ -8,6 +8,8 @@ __pycache__/
 /.claude/worktrees/
 /.agents/*
 !/.agents/plugins/
+/.agents/plugins/*
+!/.agents/plugins/marketplace.json
 benchmark/results/*-traces.json
 /markrivet-site/
 /markrivet/
