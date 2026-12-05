@@ -1,0 +1,207 @@
+---
+name: markrivet
+description: Use before you change any Markdown file in a markrivet project, a directory tree with a `.rivet/` folder at its root, and whenever other agents or people change the same Markdown file, such as a plan, tracker, log, handover or knowledge bundle. Such changes go through the markrivet CLI, which refuses a write planned against a stale read, never through Edit, Write, apply_patch or a shell redirect. Covers reading guards, recovering from `guard_conflict`, typed checkbox lists, and the frontmatter of Open Knowledge Format (OKF) concepts (`generated.at`, `verified`, `stale_after`).
+license: MIT
+metadata:
+  version: "0.1.0"
+---
+
+# Write shared Markdown through markrivet
+
+markrivet applies small writes to ordinary Markdown files. Each write names a
+guard: the revision of exactly the part of the file that it replaces. If another
+writer changed that part after you read it, markrivet refuses the write with
+`guard_conflict` and does not change the file. Changes to other parts of the
+same file still apply. An Edit or a whole-file write has no such check: it
+overwrites a change that another agent made after your read.
+
+The command is `markrivet`. `markrivet --help` lists the commands. The full
+contract is [docs/usage.md](https://github.com/markrivetmd/markrivet/blob/master/docs/usage.md).
+If `markrivet` is not on `PATH`, tell the user and stop. Do not edit the file
+another way.
+
+## When to use it
+
+- The file is in a markrivet project. Every command finds the project by
+  walking up from the current directory to a `.rivet/` folder. Outside a
+  project, a command refuses with `not_found` and the text `no .rivet
+  directory`.
+- The user says that other agents or people change the file at the same time.
+  If the file is not in a project yet, ask the user before you run
+  `markrivet --root <dir> init`. That command creates only `<dir>/.rivet/`.
+
+## Rules
+
+1. **Never change a file in a markrivet project with another tool.** Do not use
+   Edit, Write, apply_patch, `sed -i`, a shell redirect or a script on it. Reading
+   it with Read or `cat` is safe. If markrivet refuses the change that you need,
+   tell the user what it refused and why. Do not fall back to another tool.
+2. **Read before you write.** Get the guard from `map`, `find`, `get` or `query`,
+   or from the response to your previous write. A guard is valid for one unit
+   only.
+3. **Copy guards and selectors exactly.** Copy each `revision` and `select` value
+   from a response. Never make up a revision or change one.
+4. **On `guard_conflict`, read again.** Another writer changed the unit. Read it
+   again with `get`, see what changed, and decide whether your change still
+   applies. Then write again with the new guard, and keep the other writer's
+   change. Do not repeat the refused write with the old guard. Do not copy the
+   `current` revision from the error into a retry without a new read: your
+   content was planned against the old text.
+5. **On exit status 3, read before you retry.** A response with `durable: false`
+   or status `uncertain` means that the write may have landed. Read the unit and
+   check before you do anything else.
+6. **Change the smallest unit.** Change an item, not its section. Change one
+   frontmatter key, not the frontmatter block. Put the changes to one file that
+   belong together in one `write` batch.
+7. **Read what the response reports.** `dropped` lists stays that a write removed,
+   and `ops[n].dropped_links` lists link destinations that the file no longer
+   holds. Restore what you did not mean to remove.
+
+## Protocol
+
+Each command reads one JSON object on stdin and prints one JSON object on
+stdout. Paths in a request are relative to the project root, the directory that
+holds `.rivet/`. Send the request as one line in single quotes, as a
+here-string:
+
+```sh
+markrivet get <<< '{"path": "docs/plan.md", "select": {"kind": "heading_path", "path": ["Status"]}}'
+```
+
+- Keep the JSON on one line. Write a line break inside a JSON string as `\n`.
+- For a single quote inside the JSON, end the shell quote, add an escaped
+  quote and open it again: `'\''`. For example, `"it'\''s"` reaches markrivet
+  as `"it's"`.
+- Do not use a heredoc (`<<'EOF'`) or `echo`. Some agent tools refuse a
+  heredoc that holds `{"`, or ask the user about each one, and `echo` changes
+  backslashes in some shells. In a shell without here-strings, such as `sh`,
+  use `printf '%s' '<json>' | markrivet get`.
+
+| Exit | `status` | Meaning |
+| --- | --- | --- |
+| 0 | `read`, `applied`, `unchanged`, `preview` | Done. |
+| 1 | `invalid` | The request is wrong. Fix it. |
+| 2 | `refused` | Nothing changed. `error.code` says why, for example `guard_conflict`. |
+| 3 | `applied` with `durable: false`, or `uncertain` | The write may have landed. Read first. |
+
+## Read
+
+| Command | Request | Gives |
+| --- | --- | --- |
+| `map` | `{"path"}`, and `"items": true` for list items | The outline: sections, lists and stamped blocks with `id`, `line` and `revision`; frontmatter keys; bound collections and their revisions. Never content. |
+| `find` | `{"text", "path"}` (`path` is optional) | Each unit that holds the literal text, with a `select`, its `revision` and, for a typed item, `typed`. |
+| `get` | `{"path", "select"}` | One unit: its exact `text`, its guard in `revision`, and for an item the `content` that `set` takes and the `typed` guard. |
+| `query` | `{"collection", "where"}`, where `where` is a list such as `[{"field": "done", "op": "eq", "value": false}]` | Typed items across files, each with `select` and its typed guard in `revision`. Only for a collection that `.rivet/project.json` binds. |
+
+Selectors:
+
+| Selector | Names |
+| --- | --- |
+| `{"kind": "id", "id": "..."}` | The unit whose stay marker (`<!-- stay:... -->`) has this id. |
+| `{"kind": "heading_path", "path": ["Plan", "Status"]}` | The section whose heading titles end with this path. |
+| `{"kind": "position", "heading_path": ["Action"], "index": 0}` | A list item by its place in a section. Copy it from `map` with `items`, `find` or `query`. |
+| `{"kind": "frontmatter_key", "key": "status"}` | One top-level frontmatter key. |
+
+## Write
+
+Each write below is a command of its own. Put the op's fields beside `path`.
+
+| Change | Command and fields | Guard |
+| --- | --- | --- |
+| Replace an item, a block, a section body (`"part": "body"`) or a heading title (`"part": "title"`) | `set`: `select`, `content` | The unit's `revision` |
+| Add paragraphs or a list at the end of a section's own text | `append`: `select`, `content` | The section's `revision` |
+| Change one exact phrase in a section's own text | `replace-in-section`: `select`, `old`, `new` | The section's `revision` |
+| Add a child section (`content` starts with a heading one level deeper), or an item to a stamped list | `insert`: `select`, `position` (`start` or `end`), `content` | The section's or list's `revision` |
+| Delete a stamped unit | `delete`: `select` | The unit's `revision` |
+| Change fields of a typed item, for example tick it | `update-item`: `collection`, `id` or `select`, `set` | The typed guard |
+| Add a typed item | `insert-item`: `collection`, `position`, `fields` | The collection's `revision` from `map` |
+| Change a frontmatter scalar | `set`: `select` with `frontmatter_key`, `content` | The key's `revision` from `get` |
+| Add a frontmatter key | `add-key`: `key`, `value` | The document `revision` from `map` |
+| Change one field of a frontmatter mapping | `set-key-field`: `key_path` (two keys), `value` | The parent key's `revision` from `get` |
+| Add an entry to a list of mappings | `append-key-item`: `key`, `item` | The key's `revision`, or the document `revision` if the key is absent |
+
+To change several units of one file in one step, send `write` with
+`{"path", "ops": [...]}`. Each op names its `op` in snake case (`update_item`,
+`set_key_field`) and carries its own guard. markrivet checks all guards against
+one read of the file and applies all ops or none. Two ops on the same unit are
+refused. The whole frontmatter counts as one unit, so a batch holds at most one
+frontmatter op. An op that adds or deletes a list item excludes every other op
+on that list, so add an item in a write of its own. `"preview": true` checks a write and changes nothing.
+
+A successful write returns the next guard in `ops[n].revision`, so you can
+write the same unit again without a new read. `write` also returns the new
+document `revision`.
+
+Example: tick a typed item and add a log entry in one batch:
+
+```sh
+markrivet write <<< '{"path": "docs/plan.md", "ops": [{"op": "update_item", "collection": "actions", "select": {"kind": "position", "heading_path": ["Plan", "Action"], "index": 1}, "guard": "<typed guard>", "set": {"done": true}}, {"op": "insert", "select": {"kind": "heading_path", "path": ["Log"]}, "position": "start", "guard": "<Log section revision>", "content": "### 2026-09-05: fixtures refreshed\n\nRegenerated from the seed."}]}'
+```
+
+## Recover from a conflict
+
+```json
+{"ok": false, "status": "refused",
+ "error": {"code": "guard_conflict", "message": "op 0: target changed since the guard was read"}}
+```
+
+1. Read the unit again with `get`, using the same `select`. For an item named by
+   position, the error can carry `relocated` with the item's new `select`. Use
+   that `select` for the read.
+2. Compare the new text with what you read before. Another writer made the
+   change.
+3. If your change still applies, plan it again against the new text, so that
+   the other writer's change stays. If it does not apply, tell the user.
+4. Write with the new guard.
+
+A batch that is refused changed nothing, so send all of its ops again with new
+guards.
+
+## Typed collections
+
+`.rivet/project.json` can bind a schema to the checkbox list under a heading,
+for example the `## Action` list of each file in `tracking/`. Each item is then a
+record with fields such as `done`, `title` and a label like `Gate`. Use `query`
+to find items, `update-item` to change fields and `insert-item` to add an item.
+`update-item` changes only the fields that you name and keeps the rest of the
+item. `.rivet/project.json` and `.rivet/schemas/` show the fields.
+
+## OKF bundles
+
+An Open Knowledge Format (OKF) bundle is a directory of Markdown concepts with
+YAML frontmatter. In a markrivet project, these rules apply in addition to the
+rules above and to the OKF specification.
+
+1. **Write the frontmatter one key at a time.** Never write the frontmatter
+   block as a whole, and never parse it and write it back. That changes the
+   bytes of values that you did not change. Use one key op for each change:
+   - a scalar such as `status`, `stale_after` or `description`: `set` with
+     `{"kind": "frontmatter_key", "key": "stale_after"}`;
+   - a field of a mapping, such as `generated.at`: `set-key-field` with
+     `"key_path": ["generated", "at"]`;
+   - a new `verified` entry: `append-key-item` with `"key": "verified"` and
+     `"item": {"by": "human:<id>", "at": "<RFC 3339 time>"}`;
+   - a key that the concept does not have: `add-key`.
+2. **Keep unknown keys.** Do not remove or change a key that you do not
+   recognize, for example an `x-` extension key. The specification requires
+   that a writer keep unknown keys (v0.3 section 4.1).
+3. **Change `generated.at` only for a content change that you made.** A content
+   change alters what the concept says: its body, `description`, `title`,
+   `resource` or a fact. Then set `generated.at` to the current time as an
+   RFC 3339 date-time with an offset, and `generated.by` to your own actor,
+   `<tool>/<model>`. These are two `set-key-field` writes, and a batch holds
+   only one frontmatter op, so send them one after the other: the `revision`
+   that the first write returns is the guard of the second. Tell the user that
+   the concept needs a new verification.
+4. **Do not change `generated` for any other edit.** Leave it alone for a change
+   to `stale_after`, `status`, `tags` or `verified`, a link or a link fix, a
+   typo or whitespace fix, or a stamp. Under v0.3 section 5.3, a `verified`
+   entry counts only if it is not older than `generated.at`. If you move
+   `generated.at` without a content change, a reviewed concept becomes
+   unverified.
+5. **Record a verification only when a person confirmed it.** Add a `verified`
+   entry only for a person who confirmed the content and gave their id. Never
+   add one for your own work.
+6. **Change the body like any other file.** Use `replace-in-section`, `set` or
+   `append` on a body section, never Edit. A `write` batch can hold the body
+   change and the `generated.at` change together.

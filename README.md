@@ -194,12 +194,33 @@ echo '{"collection": "actions", "where": [{"field": "done", "op": "eq", "value":
   | markrivet --pretty query
 ```
 
+## Agent skill
+
+`plugins/markrivet/` is a plugin for Claude Code and Codex that holds one
+skill, `markrivet`. It tells an agent when a file is shared, to read a guard
+before each write, to read again after a `guard_conflict`, and never to change
+a file in a project another way. It also carries the rules for writing the
+frontmatter of an OKF concept. The skill runs the `markrivet` binary, so
+install that first.
+
+| Tool | Install |
+| --- | --- |
+| Claude Code | `/plugin marketplace add markrivetmd/markrivet`, then `/plugin install markrivet@markrivet` |
+| Codex CLI | `codex plugin marketplace add markrivetmd/markrivet`, then `codex plugin add markrivet@markrivet` |
+
+The skill sends each request as `markrivet <command> <<< '<json>'`, so in
+Claude Code one allow rule, `Bash(markrivet:*)`, runs it without a prompt. A
+tool without plugin support can load the folder
+`plugins/markrivet/skills/markrivet/` from its own skills directory.
+
 ## Documentation
 
 - [docs/usage.md](docs/usage.md): install, protocol, selectors, revisions,
   writes, typed collections, write safety, limits. The maintained entry point.
 - [docs/parser-contract.md](docs/parser-contract.md): the implementation
   contract: source spans, markstay attachment profile, identity, guards.
+- [plugins/markrivet/skills/markrivet/SKILL.md](plugins/markrivet/skills/markrivet/SKILL.md):
+  the agent skill.
 - [AGENTS.md](AGENTS.md): working on the code.
 
 ## Tests
@@ -219,6 +240,9 @@ For a deliberate worker-count experiment, pass `-- --test-threads=N` to Cargo.
 - `crates/markrivet-cli`: the `markrivet` binary and its integration and
   multi-process concurrency tests.
 - `examples/tracker`: a synthetic project used by the walkthrough and tests.
+- `plugins/markrivet/`: the agent skill and its plugin manifests;
+  `.claude-plugin/` and `.agents/plugins/` hold the marketplace files that
+  point at it.
 - `benchmark/`: reproducible synthetic corpus generation, a historical
   token-cost model labelled as an estimate, and `pilot/`, a capped harness
   in which a real model drives the tool conditions. No published measured

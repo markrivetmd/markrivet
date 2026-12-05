@@ -1,0 +1,35 @@
+{
+  "name": "markrivet",
+  "version": "0.1.0",
+  "description": "An agent skill for markrivet: change a Markdown file that other agents also change through guarded markrivet writes, so that no concurrent change is lost, including the frontmatter of Open Knowledge Format concepts.",
+  "author": {
+    "name": "markrivet contributors",
+    "url": "https://github.com/markrivetmd"
+  },
+  "homepage": "https://markrivet.dev",
+  "repository": "https://github.com/markrivetmd/markrivet",
+  "license": "MIT",
+  "keywords": [
+    "markrivet",
+    "markdown",
+    "concurrency",
+    "okf",
+    "agent-skills"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "markrivet",
+    "shortDescription": "Write shared Markdown files without losing concurrent changes",
+    "longDescription": "Use the markrivet skill to change a Markdown file that other agents or people also change. It reads a guard before each write, writes through the markrivet CLI, and reads again when another writer changed the same part. It also covers the frontmatter of Open Knowledge Format concepts.",
+    "developerName": "markrivet contributors",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Skills"
+    ],
+    "defaultPrompt": [
+      "Update the shared tracker through markrivet.",
+      "Extend stale_after on this OKF concept without touching generated.at."
+    ],
+    "websiteURL": "https://markrivet.dev"
+  }
+}

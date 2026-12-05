@@ -6,7 +6,8 @@ __pycache__/
 /target/
 /.codex/worktrees/
 /.claude/worktrees/
-/.agents/
+/.agents/*
+!/.agents/plugins/
 benchmark/results/*-traces.json
 /markrivet-site/
 /markrivet/

@@ -55,6 +55,10 @@ When code and docs disagree, one of them is a bug; fix it in the same change.
   matter are the ones where a condition looks correct: an edit silently lost,
   a five-edit workload credited for one, a read-only task that damaged the
   corpus. Add the case that would have caught it.
+- **The agent skill follows the CLI.**
+  `plugins/markrivet/skills/markrivet/SKILL.md` restates the commands, fields
+  and refusals an agent relies on. A change to one of them updates the skill
+  in the same change.
 
 ## Checks
 

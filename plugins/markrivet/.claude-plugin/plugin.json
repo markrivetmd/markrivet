@@ -1,0 +1,18 @@
+{
+  "name": "markrivet",
+  "version": "0.1.0",
+  "description": "An agent skill for markrivet: change a Markdown file that other agents also change through guarded markrivet writes, so that no concurrent change is lost, including the frontmatter of Open Knowledge Format concepts.",
+  "author": {
+    "name": "markrivet contributors"
+  },
+  "homepage": "https://markrivet.dev",
+  "repository": "https://github.com/markrivetmd/markrivet",
+  "license": "MIT",
+  "keywords": [
+    "markrivet",
+    "markdown",
+    "concurrency",
+    "okf",
+    "agent-skills"
+  ]
+}
