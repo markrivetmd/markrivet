@@ -705,12 +705,14 @@ fn restore_guard(
     )
 }
 
-/// Immutable proof inputs carried from the locked document to landing preflight.
+/// Verified immutable history carried from unlocked selection to landing preflight.
 pub(crate) struct Assertion {
     path: String,
     id: String,
     branch: String,
     baseline: State,
+    // The supplied tip through this HEAD already agrees with baseline.
+    // Commit objects are immutable; later checks need only the new suffix.
     verified: String,
     budget: Arc<ReadBudget>,
 }
