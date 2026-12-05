@@ -1326,7 +1326,9 @@ fn batched_history_matches_original_walk_across_moves_archives_and_reverts() {
     for n in 0..70 {
         s.git(&["commit", "--allow-empty", "-qm", &format!("unrelated {n}")]);
     }
-    let moved = A.replace("## Queue", "## Archive");
+    let moved = A
+        .replace("## Queue", "## Archive")
+        .replace("sectionA", "sectionB");
     revisions.push(s.commit(&moved));
     // A cross-file archive is a disappearance here; never join file identities.
     s.commit_at("archive.md", moved.as_bytes(), "archive copy");
