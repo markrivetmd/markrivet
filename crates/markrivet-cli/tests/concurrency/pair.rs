@@ -701,22 +701,7 @@ fn pair_fence_waiver_keeps_outside_edits_and_never_recovers_automatically() {
     s.kill_at("move_destination_replaced", "__test-pair", &json!({}), &[]);
     let op = s.record()["op"].as_str().unwrap().to_string();
     std::fs::write(s.root.join(A), "# Source\n\nOutside edit.\n").unwrap();
-    let locks = markrivet_core::git::list_locks(
-        &markrivet_core::fs::Project::open(&s.root).unwrap(),
-        Some("refs/heads/main"),
-    )
-    .unwrap();
-    let identity = &locks
-        .iter()
-        .find(|l| l.file == ".git/index.lock")
-        .unwrap()
-        .identity;
-    let (code, out) = s.run(
-        "commit-pending",
-        json!({"clear_lock":".git/index.lock", "identity":identity,"op":op}),
-        &[],
-    );
-    assert_eq!(code, 0, "{out}");
+    waive(&s, &op);
     assert!(s.record()["fence_waived"].as_bool().unwrap());
     assert!(!s.root.join(".git/index.lock").exists());
     let before = (read(&s.root, A), read(&s.root, B), s.head());
@@ -746,12 +731,10 @@ fn waive(s: &Store, op: &str) {
         .find(|l| l.file == ".git/index.lock")
         .unwrap()
         .identity;
-    let (code, out) = s.run(
-        "commit-pending",
+    s.recover(
         json!({"clear_lock":".git/index.lock", "identity":identity,"op":op}),
         &[],
     );
-    assert_eq!(code, 0, "{out}");
     assert!(!s.root.join(".git/index.lock").exists());
 }
 
@@ -1847,17 +1830,7 @@ fn pair_waived_recovery_is_only_a_report() {
     let s = fixture("pair-waived-read");
     s.kill_at("move_pending_written", "__test-pair", &json!({}), &[]);
     let record = s.record();
-    let project = markrivet_core::fs::Project::open(&s.root).unwrap();
-    let locks = markrivet_core::git::list_locks(&project, Some("refs/heads/main")).unwrap();
-    let identity = &locks
-        .iter()
-        .find(|l| l.file == ".git/index.lock")
-        .unwrap()
-        .identity;
-    s.recover(
-        json!({"op":record["op"],"clear_lock":".git/index.lock","identity":identity}),
-        &[],
-    );
+    waive(&s, record["op"].as_str().unwrap());
     let pending = s.record();
     let events = s.receipts();
     s.recover(json!({}), &[]);

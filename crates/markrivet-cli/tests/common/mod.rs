@@ -95,17 +95,16 @@ pub fn recover_when_quiescent(
     }
     let before = fixture_bytes(root);
     let deadline = Instant::now() + Duration::from_secs(90);
+    let mut observed_exited_leader = false;
     loop {
         let (code, out) = attempt();
-        let transient = code == 2
-            && out["error"]["code"] == "clear_lock_refused"
-            && out["error"]["message"].as_str().is_some_and(|message| {
-                message.contains("cannot inspect /proc for lock use: process ")
-                    && message.contains("its main thread has exited while other threads run")
-            });
-        if !transient {
+        let veto = (code == 2 && out["error"]["code"] == "clear_lock_refused")
+            .then(|| quiescence_veto(root, request, &out, observed_exited_leader))
+            .flatten();
+        let Some(veto) = veto else {
             return (code, out);
-        }
+        };
+        observed_exited_leader = true;
         let after = fixture_bytes(root);
         let changed: Vec<_> = before
             .keys()
@@ -120,12 +119,57 @@ pub fn recover_when_quiescent(
             Instant::now() < deadline,
             "fixture never became quiescent: {out}"
         );
-        eprintln!("waiting for fixture process quiescence: {out}");
+        eprintln!("waiting for fixture process quiescence: {veto}; response {out}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-fn fixture_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+fn exited_leader_veto(message: &str) -> bool {
+    message.contains("cannot inspect /proc for lock use: process ")
+        && message.contains("its main thread has exited while other threads run")
+}
+
+/// Pair waiver responses combine identity changes and process vetoes. Recover
+/// their evidence in the fixture; an opaque response alone never earns a retry.
+fn quiescence_veto(
+    root: &Path,
+    request: &Value,
+    out: &Value,
+    observed_exited_leader: bool,
+) -> Option<String> {
+    let message = out["error"]["message"].as_str()?;
+    if exited_leader_veto(message) {
+        return Some(message.to_string());
+    }
+    if message != "fence identity changed or lock has a veto" {
+        return None;
+    }
+    let project = markrivet_core::fs::Project::open(root).unwrap();
+    let locks = markrivet_core::git::list_locks(&project, None).unwrap();
+    let lock = locks
+        .iter()
+        .find(|lock| request["clear_lock"] == lock.file)?;
+    if request["identity"] != lock.identity {
+        eprintln!("opaque waiver refusal: requested {request}; changed lock {lock:?}");
+        return None;
+    }
+    let veto = markrivet_core::git::lock_veto(&project, lock);
+    eprintln!(
+        "opaque waiver refusal: unchanged identity {}; veto {veto:?}",
+        lock.identity
+    );
+    match veto {
+        Some(why) if exited_leader_veto(&why) => Some(why),
+        // A proven transient can end between the CLI refusal and this look.
+        // The unchanged identity still goes through every engine check again.
+        None if observed_exited_leader => {
+            Some("previously observed exited-leader veto is gone".into())
+        }
+        _ => None,
+    }
+}
+
+pub fn fixture_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     fn visit(root: &Path, path: &Path, bytes: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
         for entry in std::fs::read_dir(path).unwrap() {
             let entry = entry.unwrap();

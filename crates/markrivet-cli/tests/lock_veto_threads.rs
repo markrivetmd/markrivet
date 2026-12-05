@@ -276,29 +276,133 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
     recovery_fixture_waits_for_an_exited_leaders_worker();
 }
 
-/// A successful fixture waits out an overlapping process probe without
-/// bypassing the veto or changing the lock identity it originally observed.
+/// Both detailed and opaque fence refusals retain the original identity and
+/// target bytes until the leader's remaining worker exits.
 fn recovery_fixture_waits_for_an_exited_leaders_worker() {
-    let s = Store::new("fixture-quiescence");
-    std::fs::write(s.root.join(".rivet/lock"), "").unwrap();
-    let request = s.locked();
-    let holder = Holder::start(&s, "lingering");
-    holder.main_thread_exited();
-    let before = s.bytes();
-    let mut attempts = 0;
-    let (code, out) = recover_when_quiescent(&s.root, &request, || {
-        attempts += 1;
-        let outcome = finish(s.spawn("commit-pending", &request, &[]));
-        if attempts == 1 {
-            refused(&holder, "fixture first attempt", outcome.clone());
-            assert_eq!(s.bytes(), before);
-            std::fs::write(s.home.join("go"), "").unwrap();
+    for paired in [false, true] {
+        let s = Store::new(if paired {
+            "fixture-pair-quiescence"
+        } else {
+            "fixture-quiescence"
+        });
+        std::fs::write(s.root.join(".rivet/lock"), "").unwrap();
+        let pending;
+        let request = if paired {
+            std::fs::write(
+                s.root.join("pair-a.md"),
+                "# Source\n\n- [ ] Payload <!-- stay:pairUnit -->\n",
+            )
+            .unwrap();
+            std::fs::write(s.root.join("pair-b.md"), "# Destination\n\n").unwrap();
+            s.git(&["add", "pair-a.md", "pair-b.md"]);
+            s.git(&["commit", "-qm", "pair fixture"]);
+            let pause = Pause::new(&s.root, "move_destination_replaced");
+            let mut writer = pause.wait_for(s.spawn("__test-pair", &json!({}), &[pause.env()]));
+            writer.kill().unwrap();
+            writer.wait().unwrap();
+            let records: Vec<_> = std::fs::read_dir(s.root.join(".rivet/pending"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "json")
+                })
+                .collect();
+            assert_eq!(records.len(), 1);
+            pending = records[0].clone();
+            let record: Value = serde_json::from_slice(&std::fs::read(&pending).unwrap()).unwrap();
+            let project = markrivet_core::fs::Project::open(&s.root).unwrap();
+            let locks = markrivet_core::git::list_locks(&project, None).unwrap();
+            let lock = locks.iter().find(|lock| lock.file == LOCK).unwrap();
+            json!({"clear_lock":LOCK,"identity":lock.identity,"op":record["op"]})
+        } else {
+            pending = s.root.join("unused");
+            s.locked()
+        };
+        let pair_bytes: Vec<_> = ["pair-a.md", "pair-b.md"]
+            .iter()
+            .map(|path| std::fs::read(s.root.join(path)).ok())
+            .collect();
+        if paired {
+            for changed_identity in [true, false] {
+                let before = fixture_bytes(&s.root);
+                let mut refused_request = request.clone();
+                let live = if changed_identity {
+                    refused_request["identity"] = json!("synthetic-wrong-identity");
+                    None
+                } else {
+                    Some(Holder::start(&s, "on-signal"))
+                };
+                let mut attempts = 0;
+                let (code, out) = recover_when_quiescent(&s.root, &refused_request, || {
+                    attempts += 1;
+                    finish(s.spawn("commit-pending", &refused_request, &[]))
+                });
+                assert_eq!(code, 2, "{out}");
+                assert_eq!(out["error"]["code"], "clear_lock_refused");
+                assert_eq!(
+                    out["error"]["message"],
+                    "fence identity changed or lock has a veto"
+                );
+                assert_eq!(
+                    attempts, 1,
+                    "identity changes and live holders are not transient: {out}"
+                );
+                assert!(
+                    fixture_bytes(&s.root) == before,
+                    "refused waiver changed bytes"
+                );
+                drop(live);
+            }
         }
-        outcome
-    });
-    assert!(attempts >= 2, "the fixture must first see the veto");
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(out["cleared"], LOCK, "{out}");
-    assert!(!s.root.join(LOCK).exists());
-    drop(holder);
+        let holder = Holder::start(&s, "lingering");
+        holder.main_thread_exited();
+        let before = s.bytes();
+        let mut attempts = 0;
+        let (code, out) = recover_when_quiescent(&s.root, &request, || {
+            attempts += 1;
+            let outcome = finish(s.spawn("commit-pending", &request, &[]));
+            if paired && attempts == 2 {
+                // The first refusal established the exited-leader veto. End
+                // it between the second CLI refusal and fixture inspection.
+                assert_eq!(outcome.0, 2, "{outcome:?}");
+                std::fs::write(s.home.join("go"), "").unwrap();
+            }
+            if attempts == 1 {
+                if paired {
+                    assert_eq!(outcome.0, 2, "{outcome:?}");
+                    assert_eq!(outcome.1["error"]["code"], "clear_lock_refused");
+                    assert_eq!(
+                        outcome.1["error"]["message"],
+                        "fence identity changed or lock has a veto"
+                    );
+                } else {
+                    refused(&holder, "fixture first attempt", outcome.clone());
+                    std::fs::write(s.home.join("go"), "").unwrap();
+                }
+                assert_eq!(s.bytes(), before);
+            }
+            outcome
+        });
+        assert!(
+            attempts >= if paired { 3 } else { 2 },
+            "the fixture must observe the veto and its resolution"
+        );
+        assert_eq!(code, 0, "{out}");
+        if paired {
+            let record: Value = serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
+            assert_eq!(record["fence_waived"], true, "{out}");
+        } else {
+            assert_eq!(out["cleared"], LOCK, "{out}");
+        }
+        assert!(!s.root.join(LOCK).exists());
+        assert_eq!(
+            ["pair-a.md", "pair-b.md"]
+                .iter()
+                .map(|path| std::fs::read(s.root.join(path)).ok())
+                .collect::<Vec<_>>(),
+            pair_bytes
+        );
+        drop(holder);
+    }
 }
