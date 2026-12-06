@@ -81,12 +81,26 @@ fn opt_in_keeps_a_failed_tests_bytes_and_names_its_path() {
 fn live_children_keep_the_fixture_until_the_caller_reaps_them() {
     use std::io::{BufRead, BufReader};
     // CWD and descriptors are independent ways a child can retain a fixture.
-    for mode in ["cwd", "fd", "exited-leader"] {
+    for mode in ["cwd", "fd", "private-worker-fd", "exited-leader"] {
         let (root, mut child) = std::thread::spawn(move || {
             let root = test_support::scratch("cleanup-live-child");
             std::fs::write(root.join("payload"), b"held bytes").unwrap();
             let script = match mode {
                 "fd" => "import os,sys; f=open('payload'); os.chdir('/'); print('ready',flush=True); sys.stdin.read()",
+                "private-worker-fd" => r#"
+import ctypes, os, sys, threading
+def hold():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.unshare(0x400) != 0: # CLONE_FILES: private descriptor table
+        raise OSError(ctypes.get_errno(), 'unshare(CLONE_FILES)')
+    with open('payload'):
+        os.chdir('/')
+        print('ready', flush=True)
+        sys.stdin.read()
+worker = threading.Thread(target=hold)
+worker.start()
+worker.join()
+"#,
                 "exited-leader" => r#"
 import ctypes, os, sys, threading
 def hold():
