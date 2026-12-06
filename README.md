@@ -234,6 +234,16 @@ fixtures. The multi-process tests still run their competing writers concurrently
 with the production deadlines and explicit fault-test deadlines unchanged.
 For a deliberate worker-count experiment, pass `-- --test-threads=N` to Cargo.
 
+Fixture roots and their sibling homes, pause directories and renamed roots live
+in an exclusively reserved container. The allocating test thread removes that
+container when it exits, including after a panic. Set `MARKRIVET_KEEP_FIXTURES=1`
+to keep debugging evidence; teardown prints each retained container path. On
+Linux, cleanup checks newer processes for fixture paths in their arguments,
+working directories, executables and open descriptors, including worker threads.
+A live process or an inspection failure keeps the container and prints the reason.
+Cleanup on other platforms keeps fixtures and reports that process inspection
+requires Linux.
+
 ## Layout
 
 - `crates/markrivet-core`: document model, markstay adapter, planner, filesystem

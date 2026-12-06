@@ -2,6 +2,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod cleanup;
+
 /// Prepare fixture Git with the production KEEP_ENV allowlist and an isolated home.
 /// Return the command so tests can also inspect failures or hold a child open.
 #[allow(dead_code)] // This module is compiled separately into each test binary.
@@ -26,14 +28,20 @@ pub fn git(dir: &Path, home: &Path, args: &[&str]) -> std::process::Command {
     cmd
 }
 
-/// Reserve a fresh directory without deleting any previous run's bytes.
+/// Reserve a fixture and its sidecars until the allocating test thread exits.
+/// The container owns sibling homes, pause handshakes and renamed roots too.
 pub fn scratch(name: &str) -> PathBuf {
     let parent = option_env!("CARGO_TARGET_TMPDIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    scratch_in(&parent, name)
+    let owner = cleanup::Owner::reserve(&parent, name);
+    let root = owner.path().join("fixture");
+    std::fs::create_dir(&root).unwrap();
+    cleanup::register(owner);
+    root
 }
 
+/// Reserve within an already owned parent (also used to test collisions).
 pub fn scratch_in(parent: &Path, name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     std::fs::create_dir_all(parent).unwrap();

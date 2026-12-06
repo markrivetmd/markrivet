@@ -5,21 +5,16 @@ mod build_script;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+#[path = "../../test-support/mod.rs"]
+mod test_support;
 
 const SOURCE: &str = "0123456789abcdef0123456789abcdef01234567";
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "markrivet-build-info-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).unwrap();
+        let root = test_support::scratch("build-fixture");
         Self(root)
     }
 
@@ -58,12 +53,6 @@ impl Fixture {
         self.git(&["add", "."]);
         self.git(&["commit", "-qm", "Synthetic sources", "--allow-empty"]);
         self.git(&["rev-parse", "HEAD"])
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

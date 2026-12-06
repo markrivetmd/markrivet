@@ -4,19 +4,14 @@
 mod build_script;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
+#[path = "../../test-support/mod.rs"]
+mod test_support;
 
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "markrivet-fingerprint-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_support::scratch("build-fingerprint");
         std::fs::create_dir_all(root.join("crates/core/src")).unwrap();
         std::fs::write(root.join("Cargo.toml"), "parser = '1'\n").unwrap();
         std::fs::write(root.join("Cargo.lock"), "resolved parser 1\n").unwrap();
@@ -32,12 +27,6 @@ impl Fixture {
 
     fn fingerprint(&self) -> String {
         build_script::fingerprint(&self.0.join("crates/core"))
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

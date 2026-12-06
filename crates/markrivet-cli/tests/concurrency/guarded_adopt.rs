@@ -498,8 +498,7 @@ fn guarded_adopt_committed_record_after_later_commit_settles_and_repairs_index()
 
 #[test]
 fn guarded_adopt_malformed_certificates_fail_before_opening_a_project() {
-    let root = std::env::temp_dir().join(format!("rivet-guard-no-project-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = scratch("rivet-guard-no-project");
     let valid =
         json!({"revision":format!("rivet:v1:document:{}", "a".repeat(32)), "head":"b".repeat(40)});
     let mut malformed = vec![
