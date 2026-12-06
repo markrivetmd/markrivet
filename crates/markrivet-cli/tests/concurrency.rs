@@ -6555,6 +6555,73 @@ fn history_selection_before_lock_revalidates_the_locked_item() {
 }
 
 #[test]
+fn history_cached_ancestry_accepts_a_rewind_to_the_supplied_tip() {
+    let (s, id, request) = Store::history_fixture("history-cache-rewind", "refuse");
+    s.git(&["commit", "--allow-empty", "-qm", "unrelated empty commit"]);
+    let pause = Pause::new(&s.root, "restore_selected");
+    let restore = s.spawn("revert-item", &request, &[pause.env()]);
+    pause.wait();
+    let tip = request["history_tip"].as_str().unwrap();
+    s.git(&["reset", "--hard", tip]);
+    let before = read(&s.root, WIDGETS);
+    pause.release();
+    let (code, out) = finish(restore);
+    assert_eq!(code, 0, "{out}");
+    let after = read(&s.root, WIDGETS);
+    assert!(!after.contains("Current content."));
+    assert_eq!(
+        history_outside_footprint(&before, &id),
+        history_outside_footprint(&after, &id)
+    );
+}
+
+#[test]
+fn history_cached_ancestry_keeps_the_combined_commit_bound() {
+    let (s, _, request) = Store::history_fixture("history-cache-bound", "refuse");
+    let tip = s.head();
+    let mut input = String::new();
+    // HEAD..supplied-tip contains exactly 10,000 commits, including both ends.
+    for n in 1..10_000 {
+        input.push_str(&format!(
+            "commit refs/heads/main\nmark :{n}\ncommitter Synthetic Tester <tester@example.invalid> {} +0000\ndata 0\nfrom {}\n\n",
+            1_700_000_000 + n,
+            if n == 1 { tip.clone() } else { format!(":{}", n - 1) },
+        ));
+    }
+    let mut child = git_command(&s.root, &s.home, &["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+    let imported = child.wait_with_output().unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let pause = Pause::new(&s.root, "restore_selected");
+    let restore = s.spawn("revert-item", &request, &[pause.env()]);
+    pause.wait();
+    // The suffix has only two entries, but the complete interval now has 10,001.
+    s.git(&[
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "one past the request bound",
+    ]);
+    let before = read(&s.root, WIDGETS);
+    let head = s.head();
+    pause.release();
+    let (code, out) = finish(restore);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "history_resource_limit", "{out}");
+    assert_eq!(read(&s.root, WIDGETS), before);
+    assert_eq!(s.head(), head);
+}
+
+#[test]
 fn history_git_change_back_before_preflight() {
     for sibling_only in [false, true] {
         let (s, _, request) =

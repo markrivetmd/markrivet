@@ -711,9 +711,12 @@ pub(crate) struct Assertion {
     id: String,
     branch: String,
     baseline: State,
-    // The supplied tip through this HEAD already agrees with baseline.
-    // Commit objects are immutable; later checks need only the new suffix.
+    tip: String,
+    // This inclusive tip-to-HEAD interval already agrees with baseline.
+    // Reuse it only when the new chain reaches this HEAD; a rewind or rewrite
+    // instead validates the full chain to the original supplied tip.
     verified: String,
+    distance: usize,
     budget: Arc<ReadBudget>,
 }
 
@@ -732,17 +735,25 @@ impl Assertion {
             ));
         }
         let (mut reader, _) = reader(project, self.budget.clone())?;
-        self.check_with(&mut reader, head)
+        self.check_with(&mut reader, head).map(|_| ())
     }
 
-    fn check_with(&self, reader: &mut Reader, head: Option<&str>) -> Result<(), Diagnostic> {
+    fn check_with(&self, reader: &mut Reader, head: Option<&str>) -> Result<usize, Diagnostic> {
         let head =
             head.ok_or_else(|| Diagnostic::new(ErrorCode::HistoryChanged, "HEAD disappeared"))?;
         if head == self.verified {
-            return Ok(());
+            return Ok(self.distance);
         }
         reader.seed_restore(head, &self.path)?;
-        let chain = reader.chain(head, &self.verified)?;
+        let chain = reader.chain_to_any(head, &[&self.verified, &self.tip])?;
+        let distance = if chain.last().map(String::as_str) == Some(self.verified.as_str()) {
+            self.distance + chain.len() - 1
+        } else {
+            chain.len()
+        };
+        if distance > MAX_COMMITS {
+            return Err(Diagnostic::new(ErrorCode::HistoryResourceLimit, "commits"));
+        }
         for oid in chain {
             let state = reader
                 .snapshot(&oid, &self.path, &self.id)
@@ -756,12 +767,16 @@ impl Assertion {
                 ));
             }
         }
-        Ok(())
+        Ok(distance)
     }
 }
 
 impl Reader {
     fn chain(&self, from: &str, until: &str) -> Result<Vec<String>, Diagnostic> {
+        self.chain_to_any(from, &[until])
+    }
+
+    fn chain_to_any(&self, from: &str, until: &[&str]) -> Result<Vec<String>, Diagnostic> {
         let mut rev = Some(from.to_owned());
         let mut chain = vec![];
         for _ in 0..MAX_COMMITS {
@@ -771,7 +786,7 @@ impl Reader {
                     "supplied OID is not on the selected first-parent chain",
                 )
             })?;
-            let done = oid == until;
+            let done = until.contains(&oid.as_str());
             if !done {
                 rev = self.parent(&oid).map_err(failure)?;
             }
@@ -944,10 +959,12 @@ pub(crate) fn prepare(
         id: request.id.into(),
         branch: branch.into(),
         baseline: (*tip.state).clone(),
+        tip: request.history_tip.into(),
         verified: request.history_tip.into(),
+        distance: 1,
         budget,
     };
-    assertion.check_with(&mut reader, repo.head.as_deref())?;
+    assertion.distance = assertion.check_with(&mut reader, repo.head.as_deref())?;
     assertion.verified = repo.head.clone().expect("HEAD");
     if let Some(rev) = request.rev {
         reader
