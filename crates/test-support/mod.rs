@@ -45,6 +45,9 @@ pub fn scratch(name: &str) -> PathBuf {
 pub fn scratch_in(parent: &Path, name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     std::fs::create_dir_all(parent).unwrap();
+    // /proc resolves symlinks in cwd, executables and descriptors. Own the
+    // same physical path even when the Cargo target directory uses an alias.
+    let parent = std::fs::canonicalize(parent).unwrap();
     // PIDs and local counters can repeat in sandbox namespaces and separate
     // test binaries. Only create_dir's exclusive reservation proves ownership.
     loop {

@@ -15,6 +15,14 @@ fn occupied_names_and_parallel_allocations_keep_their_bytes() {
         .collect();
     let fresh = test_support::scratch_in(&parent, "same");
     assert!(!occupied.contains(&fresh));
+    #[cfg(unix)]
+    {
+        let alias = parent.with_extension("alias");
+        std::os::unix::fs::symlink(&parent, &alias).unwrap();
+        let through_alias = test_support::scratch_in(&alias, "same");
+        assert_eq!(through_alias.parent(), Some(parent.as_path()));
+        assert_ne!(through_alias, fresh);
+    }
     let dirs = std::thread::scope(|s| {
         let handles: Vec<_> = (0..16)
             .map(|i| {
