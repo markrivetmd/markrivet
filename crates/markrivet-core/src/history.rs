@@ -868,6 +868,28 @@ pub(crate) struct Restore<'a> {
     pub history_tip: &'a str,
     pub guard: &'a str,
     pub rev: Option<&'a str>,
+    budget: Arc<ReadBudget>,
+}
+
+impl<'a> Restore<'a> {
+    pub(crate) fn new(
+        collection: &'a str,
+        id: &'a str,
+        history_tip: &'a str,
+        guard: &'a str,
+        rev: Option<&'a str>,
+    ) -> Self {
+        Self {
+            collection,
+            id,
+            history_tip,
+            guard,
+            rev,
+            // Advisory preparation, its locked retry, and landing all spend
+            // the same request allowance.
+            budget: ReadBudget::new(max_bytes()),
+        }
+    }
 }
 
 pub(crate) fn prepare(
@@ -885,7 +907,7 @@ pub(crate) fn prepare(
     }
     no_pending(project, path, "restore")?;
     let (bound, current) = current_bound(project, path, request.collection, doc, request.id)?;
-    let budget = ReadBudget::new(max_bytes());
+    let budget = request.budget.clone();
     let (mut reader, repo) = reader(project, budget.clone())?;
     let branch = repo.branch.as_deref().expect("branch");
     if !valid_oid(request.history_tip, reader.oid_len, OidCase::Canonical)

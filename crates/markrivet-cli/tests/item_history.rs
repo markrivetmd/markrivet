@@ -1316,6 +1316,34 @@ fn revert_inspection_pipe_limits_are_resource_refusals_and_pure() {
 }
 
 #[test]
+fn revert_advisory_retry_shares_the_request_received_byte_budget() {
+    let padded = format!("{A}\n{}\n", "unrelated prose ".repeat(800));
+    let (s, _, request) = Store::restoration(
+        "revert-shared-retry-budget",
+        &padded,
+        &padded.replace("first", "second"),
+    );
+    let calls = s.home.join("blob-calls.log");
+    let shim = s.script(&format!(
+        "if 'cat-file' in sys.argv and 'blob' in sys.argv:\n    with open({:?}, 'a') as f: f.write('blob\\n')\nos.execv('/usr/bin/git', ['git', *sys.argv[1:]])",
+        calls.display().to_string(),
+    ));
+    let mut vars = s.env();
+    vars.push(("RIVET_TEST_GIT", shim));
+    vars.push(("RIVET_TEST_HISTORY_BYTES", "30000".into()));
+    let before = read(&s.root, PATH);
+    let head = s.git(&["rev-parse", "HEAD"]);
+    let (code, out) = finish(spawn(&s.root, "revert-item", &request, &vars));
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "history_resource_limit", "{out}");
+    // The third blob read exhausts the one request allowance. Retrying the
+    // advisory refusal under the lock must not receive those blobs again.
+    assert_eq!(std::fs::read_to_string(calls).unwrap().lines().count(), 3);
+    assert_eq!(read(&s.root, PATH), before);
+    assert_eq!(s.git(&["rev-parse", "HEAD"]), head);
+}
+
+#[test]
 fn batched_history_matches_original_walk_across_moves_archives_and_reverts() {
     let (s, _, _) = Store::restoration("batched-parity", A, &A.replace("first", "second"));
     let mut revisions = vec![

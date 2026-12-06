@@ -355,13 +355,13 @@ pub fn execute(project: Option<&Project>, request: Request) -> Response {
                     lock_timeout_ms,
                     Attribution { message, session },
                     Preconditions {
-                        restore: Some(crate::history::Restore {
-                            collection: &collection,
-                            id: &id,
-                            history_tip: &history_tip,
-                            guard: &guard,
-                            rev: rev.as_deref(),
-                        }),
+                        restore: Some(crate::history::Restore::new(
+                            &collection,
+                            &id,
+                            &history_tip,
+                            &guard,
+                            rev.as_deref(),
+                        )),
                         ..Preconditions::default()
                     },
                 ),
