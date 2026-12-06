@@ -96,6 +96,7 @@ fn move_section_waits_for_destination_writer_and_keeps_its_edit() {
         &[pause.env()],
     ));
     let mover = s.spawn("move", &request, &[]);
+    pause.outlast_lock_timeout();
     pause.release();
     let (code, out) = finish(writer);
     assert_eq!(code, 0, "{out}");

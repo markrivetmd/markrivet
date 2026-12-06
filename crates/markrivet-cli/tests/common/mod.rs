@@ -342,6 +342,13 @@ impl Pause {
         true
     }
 
+    /// Keep a known writer paused beyond the production default lock wait.
+    /// Queued-writer fixtures choose their own longer request budget.
+    pub fn outlast_lock_timeout(&self) {
+        assert!(self.dir.join(format!("{}.reached", self.point)).exists());
+        std::thread::sleep(markrivet_core::fs::DEFAULT_LOCK_TIMEOUT + Duration::from_secs(1));
+    }
+
     pub fn release(&self) {
         std::fs::write(self.dir.join(format!("{}.go", self.point)), "").unwrap();
     }

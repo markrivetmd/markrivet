@@ -199,6 +199,7 @@ fn move_item_concurrent_destination_edit_is_kept_and_source_guard_never_refreshe
         let pause = Pause::new(&s.root, "planned");
         let first = pause.wait_for(s.spawn("set", &edit, &[pause.env()]));
         let second = s.spawn("move", &request, &[]);
+        pause.outlast_lock_timeout();
         pause.release();
         let (code, out) = finish(first);
         assert_eq!(code, 0, "{out}");
