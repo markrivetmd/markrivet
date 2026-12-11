@@ -65,23 +65,32 @@ another way.
 
 ## Protocol
 
-Each command except `init` reads one JSON object on stdin and prints one JSON
+Each command except `init` reads one JSON object and prints one JSON
 object on stdout. Paths in a request are relative to the project root, the directory that
-holds `.rivet/`. Send the request as one line in single quotes, as a
-here-string:
+holds `.rivet/`. For a small request, pass one argument in single quotes:
 
 ```sh
-markrivet get <<< '{"path": "docs/plan.md", "select": {"kind": "heading_path", "path": ["Status"]}}'
+markrivet get --request-json '{"path": "docs/plan.md", "select": {"kind": "heading_path", "path": ["Status"]}}'
 ```
 
 - Keep the JSON on one line. Write a line break inside a JSON string as `\n`.
 - For a single quote inside the JSON, end the shell quote, add an escaped
   quote and open it again: `'\''`. For example, `"it'\''s"` reaches markrivet
   as `"it's"`.
+- For complex content, quotes or large requests, write a UTF-8 JSON file with
+  the tool's file writer in a scratch directory outside the project, then run
+  `markrivet get --request /path/to/request.json`. The filename resolves from
+  the current directory, independently of `--root`. This avoids shell quoting
+  of JSON content. Keep document paths inside the JSON relative to the project.
+- Use only one request option. Stdin remains the default; `--request -`
+  explicitly selects it. File and inline forms refuse any bytes on redirected
+  stdin, even whitespace. With an open pipe they wait for a byte or EOF; pass
+  `< /dev/null` if the enclosing tool leaves stdin open. A terminal is not read.
+- All sources share the 16 MiB byte limit (100 MiB for `verify-delete`). Inline
+  JSON also faces operating system argument limits; use a file for large input.
 - Do not use a heredoc (`<<'EOF'`) or `echo`. Some agent tools refuse a
   heredoc that holds `{"`, or ask the user about each one, and `echo` changes
-  backslashes in some shells. In a shell without here-strings, such as `sh`,
-  use `printf '%s' '<json>' | markrivet get`.
+  backslashes in some shells. These request options work in `sh` too.
 
 | Exit | `status` | Meaning |
 | --- | --- | --- |
@@ -159,7 +168,7 @@ new document `revision`.
 Example: tick a typed item and add a log entry in one batch:
 
 ```sh
-markrivet write <<< '{"path": "docs/plan.md", "ops": [{"op": "update_item", "collection": "actions", "select": {"kind": "position", "heading_path": ["Plan", "Action"], "index": 1}, "guard": "<typed guard>", "set": {"done": true}}, {"op": "insert", "select": {"kind": "heading_path", "path": ["Log"]}, "position": "start", "guard": "<Log section revision>", "content": "### 2026-09-05: fixtures refreshed\n\nRegenerated from the seed."}]}'
+markrivet write --request-json '{"path": "docs/plan.md", "ops": [{"op": "update_item", "collection": "actions", "select": {"kind": "position", "heading_path": ["Plan", "Action"], "index": 1}, "guard": "<typed guard>", "set": {"done": true}}, {"op": "insert", "select": {"kind": "heading_path", "path": ["Log"]}, "position": "start", "guard": "<Log section revision>", "content": "### 2026-09-05: fixtures refreshed\n\nRegenerated from the seed."}]}'
 ```
 
 ## Recover from a conflict

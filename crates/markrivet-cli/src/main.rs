@@ -2,15 +2,17 @@ use markrivet_core::api::{Request, Response, execute};
 use markrivet_core::fs::Project;
 use markrivet_core::{Diagnostic, ErrorCode};
 use serde_json::{Value, json};
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
 
 const MAX_REQUEST: u64 = 16 * 1024 * 1024;
 
-const USAGE: &str = "usage: markrivet [--root DIR] [--pretty] <command> < request.json
+const USAGE: &str = "usage: markrivet [--root DIR] [--pretty] <command> [--request FILE | --request-json JSON]\n       markrivet [--root DIR] [--pretty] <command> < request.json
        markrivet --version
 
-Every command reads one JSON object on stdin and prints one JSON object.
+Every command except init reads one JSON object and prints one JSON object.
+Stdin is the default; --request - selects it explicitly. FILE is relative to cwd.
+File/inline input refuses nonempty redirected stdin (waits for a byte or EOF).
 Exit status: 0 ok, 1 unusable request, 2 refused with nothing changed,
 3 a write that may have been applied (re-read before any retry),
 4 complete doctor findings (errors, or warnings under strict).
@@ -53,6 +55,44 @@ Doctor exit 2 carries an incomplete report; doctor never writes.
 
 Run from inside a project or pass --root. See docs/usage.md.";
 
+enum RequestInput {
+    Stdin,
+    File(PathBuf),
+    Json(Vec<u8>),
+}
+
+impl RequestInput {
+    fn read(self, limit: u64) -> Result<Vec<u8>, String> {
+        if !matches!(self, Self::Stdin) && !io::stdin().is_terminal() {
+            let mut byte = [0];
+            match io::stdin().read(&mut byte) {
+                Ok(0) => {}
+                Ok(_) => return Err("stdin and a request option both carry input".into()),
+                Err(e) => return Err(format!("reading stdin: {e}")),
+            }
+        }
+        let mut input = Vec::new();
+        match self {
+            Self::Stdin => {
+                io::stdin()
+                    .take(limit + 1)
+                    .read_to_end(&mut input)
+                    .map_err(|e| format!("reading stdin: {e}"))?;
+            }
+            Self::File(path) => {
+                std::fs::File::open(&path)
+                    .and_then(|file| file.take(limit + 1).read_to_end(&mut input))
+                    .map_err(|e| format!("reading request file {}: {e}", path.display()))?;
+            }
+            Self::Json(json) => input = json,
+        }
+        if input.len() as u64 > limit {
+            return Err(format!("request exceeds {} MiB", limit / 1024 / 1024));
+        }
+        Ok(input)
+    }
+}
+
 fn main() {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if raw
@@ -61,20 +101,41 @@ fn main() {
     {
         markrivet_core::git::exec_helper(&raw[1..]);
     }
-    let mut args = std::env::args().skip(1);
+    let mut args = raw.into_iter();
     let mut root: Option<PathBuf> = None;
     let mut pretty = false;
     let mut command = None;
+    let mut request_input = None;
     while let Some(arg) = args.next() {
-        match arg.as_str() {
+        match arg.to_str().unwrap_or("") {
             "--root" => {
                 // An option in the directory's place is a missing value, not a directory:
                 // a directory whose name starts with `-` is reached as `./-name`.
                 let dir = args
                     .next()
-                    .filter(|d| !d.starts_with('-'))
+                    .filter(|d| !d.as_encoded_bytes().starts_with(b"-"))
                     .unwrap_or_else(|| usage_error("--root requires a directory"));
                 root = Some(PathBuf::from(dir));
+            }
+            "--request" | "--request-json" => {
+                if request_input.is_some() {
+                    usage_error("only one request option is allowed");
+                }
+                let value = args
+                    .next()
+                    .filter(|v| {
+                        arg == "--request-json"
+                            || !v.as_encoded_bytes().starts_with(b"-")
+                            || v == "-"
+                    })
+                    .unwrap_or_else(|| usage_error("request option requires a value"));
+                request_input = Some(if arg == "--request-json" {
+                    RequestInput::Json(value.into_encoded_bytes())
+                } else if value == "-" {
+                    RequestInput::Stdin
+                } else {
+                    RequestInput::File(PathBuf::from(value))
+                });
             }
             "--pretty" => pretty = true,
             "-h" | "--help" | "help" => {
@@ -89,14 +150,25 @@ fn main() {
                 );
                 return;
             }
-            _ if command.is_none() && !arg.starts_with('-') => command = Some(arg),
+            _ if command.is_none() && !arg.as_encoded_bytes().starts_with(b"-") => {
+                command = Some(
+                    arg.into_string()
+                        .unwrap_or_else(|_| usage_error("command is not UTF-8")),
+                );
+            }
             _ => usage_error(&format!("unexpected argument {arg:?}")),
         }
     }
     let Some(command) = command else {
         usage_error("missing command")
     };
-    let response = std::panic::catch_unwind(|| run(&command, root)).unwrap_or_else(|_| {
+    if command == "init" && request_input.is_some() {
+        usage_error("init does not take a request");
+    }
+    let response = std::panic::catch_unwind(|| {
+        run(&command, root, request_input.unwrap_or(RequestInput::Stdin))
+    })
+    .unwrap_or_else(|_| {
         // A panic is a Rivet defect. Before a rename nothing was written; after
         // one started, the write may have landed.
         let started = markrivet_core::fs::COMMIT_STARTED.load(std::sync::atomic::Ordering::SeqCst);
@@ -140,7 +212,7 @@ fn invalid(message: String) -> Response {
     }
 }
 
-fn run(command: &str, root: Option<PathBuf>) -> Response {
+fn run(command: &str, root: Option<PathBuf>, request_input: RequestInput) -> Response {
     let root_dir = root.clone().unwrap_or_else(|| PathBuf::from("."));
     if command == "init" {
         return match Project::init(&root_dir) {
@@ -163,13 +235,10 @@ fn run(command: &str, root: Option<PathBuf>) -> Response {
     } else {
         MAX_REQUEST
     };
-    let mut input = Vec::new();
-    if let Err(e) = io::stdin().take(max_request + 1).read_to_end(&mut input) {
-        return invalid(format!("reading stdin: {e}"));
-    }
-    if input.len() as u64 > max_request {
-        return invalid(format!("request exceeds {} MiB", max_request / 1024 / 1024));
-    }
+    let input = match request_input.read(max_request) {
+        Ok(input) => input,
+        Err(message) => return invalid(message),
+    };
     if command == "verify-delete" {
         return match markrivet_core::delete_receipt::parse_request(&input) {
             Ok(request) => execute(None, Request::VerifyDelete { request }),

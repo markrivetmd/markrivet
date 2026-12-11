@@ -104,13 +104,33 @@ responsibility to ignore. Add `/journal.jsonl` and `/nudge.jsonl` to
 
 ## Protocol
 
-Every command reads one JSON object on stdin and prints one JSON object on
-stdout. The command names the operation; the request never carries `op`
+Every command except `init` reads one JSON object and prints one JSON object on
+stdout. Stdin is the default. `--request FILE` reads a UTF-8 JSON file;
+`--request -` explicitly reads stdin. `--request-json JSON` takes the JSON as
+one argument. These options work before or after the command. `FILE` resolves
+from the current directory, independently of `--root`, and may be outside the
+project. Reach a filename starting with `-` as `./-name`.
+
+Only one request option is allowed. A file or inline request with any bytes
+on redirected stdin is refused (`invalid_request`, exit 1), even whitespace.
+The check waits for a byte or EOF on redirected stdin; a terminal is not read.
+Use empty stdin (for example, `< /dev/null`) when an enclosing tool leaves a
+pipe open. `init` refuses request options. All sources use the same validation
+and byte limit: 16 MiB, or 100 MiB for `verify-delete`. File read failures,
+invalid UTF-8, malformed JSON, duplicate keys and non-object JSON are
+`invalid_request` with exit 1. Inline requests also face the shell and operating
+system's argument size limits; use a file for large requests.
+
+The command names the operation; the request never carries `op`
 (except inside a batch's `ops`). `--pretty` indents the output.
 
 ```sh
-echo '{"path": "tracking/TRACKING_WIDGETS.md"}' | markrivet map
+markrivet map --request-json '{"path": "tracking/TRACKING_WIDGETS.md"}'
+markrivet map --request request.json
 ```
+
+Here `request.json` holds the same object as the inline example. A file avoids
+shell quoting of JSON content; the inline form still needs normal shell quoting.
 
 A document path has one spelling. Empty and `.` components are dropped
 before anything binds, reads or reports the path, so

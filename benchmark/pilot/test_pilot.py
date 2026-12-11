@@ -1160,8 +1160,9 @@ def test_orientation_subset() -> None:
     # None sends an agent to a command the cut leaves out.
     # The value-encoding link updates the record table wording; native ops
     # remain comparisons in its As column, not new next-step commands.
-    reviewed = {"engine": "646f7fc3fe3c2c70", "minimal": "a3fcd674e5a100fe",
-                "minimal-find": "f12c63d8fcc900f2"}
+    # Request transports name verify-delete only to explain its larger byte limit.
+    reviewed = {"engine": "bc8f4bf31ae8e930", "minimal": "746769c2ecea9f30",
+                "minimal-find": "5ac970dfad6d5ccf"}
     saved = pilot.FULL_GUIDE
     try:
         pilot.FULL_GUIDE = ("## A\nUse `append` or `commit-pending` next.\n"

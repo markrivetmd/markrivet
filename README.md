@@ -208,10 +208,12 @@ install that first.
 | Claude Code | `/plugin marketplace add markrivetmd/markrivet`, then `/plugin install markrivet@markrivet` |
 | Codex CLI | `codex plugin marketplace add markrivetmd/markrivet`, then `codex plugin add markrivet@markrivet` |
 
-The skill sends each request as `markrivet <command> <<< '<json>'`, so in
-Claude Code one allow rule, `Bash(markrivet:*)`, runs it without a prompt
-(the skill's `printf` fallback for shells without here-strings needs its own
-rule). A tool without plugin support can load the folder
+The skill sends small requests as `markrivet <command> --request-json '<json>'`
+and complex requests with `--request FILE`, which avoids shell quoting of the
+JSON content. Both forms start with `markrivet`, so Claude Code's
+`Bash(markrivet:*)` allow rule covers the invocation. Creating the request file
+uses the tool's ordinary scratch-file permissions. A tool without plugin support
+can load the folder
 `plugins/markrivet/skills/markrivet/` from its own skills directory.
 
 ## Documentation
