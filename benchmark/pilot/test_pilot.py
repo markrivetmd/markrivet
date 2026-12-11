@@ -1161,7 +1161,9 @@ def test_orientation_subset() -> None:
     # The value-encoding link updates the record table wording; native ops
     # remain comparisons in its As column, not new next-step commands.
     # Request transports name verify-delete only to explain its larger byte limit.
-    reviewed = {"engine": "bc8f4bf31ae8e930", "minimal": "746769c2ecea9f30",
+    # Writing adds set-key-fields beside the other omitted key operations;
+    # the list remains a protocol inventory, with no next-step pointer.
+    reviewed = {"engine": "393db96587e35a36", "minimal": "746769c2ecea9f30",
                 "minimal-find": "5ac970dfad6d5ccf"}
     saved = pilot.FULL_GUIDE
     try:
