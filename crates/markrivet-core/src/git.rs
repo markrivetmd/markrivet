@@ -29,10 +29,12 @@ pub const MIN_VERSION: (u32, u32) = (2, 36);
 /// The argument that turns the `markrivet` binary into the launch helper.
 pub const HELPER: &str = "__git-exec";
 
-const CONFIG: [&str; 6] = [
+const CONFIG: [&str; 8] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "commit.gpgsign=false",
+    "log.showSignature=false",
+    "log.follow=false",
     "gc.auto=0",
     "maintenance.auto=false",
     "core.fsync=committed,index",

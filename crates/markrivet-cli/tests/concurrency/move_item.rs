@@ -126,6 +126,66 @@ fn move_item_crash_boundaries_and_retry_settle_both_paths() {
 }
 
 #[test]
+fn move_retry_ignores_ambient_log_signature_and_follow_settings() {
+    for setting in ["showSignature", "follow"] {
+        let s = MoveStore::new("tight", false);
+        let request = s.request();
+        s.ok("move", request.clone());
+        let key = s.root.join(".git/signing-key");
+        let output = std::process::Command::new("ssh-keygen")
+            .args([
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                "tester@example.invalid",
+                "-f",
+            ])
+            .arg(&key)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let allowed = s.root.join(".git/allowed-signers");
+        std::fs::write(
+            &allowed,
+            format!(
+                "tester@example.invalid {}",
+                std::fs::read_to_string(key.with_extension("pub")).unwrap()
+            ),
+        )
+        .unwrap();
+        s.git(&["config", "gpg.format", "ssh"]);
+        s.git(&["config", "user.signingKey", key.to_str().unwrap()]);
+        s.git(&[
+            "config",
+            "gpg.ssh.allowedSignersFile",
+            allowed.to_str().unwrap(),
+        ]);
+        s.put(
+            B,
+            &format!("{}\nAn unrelated signed addition.\n", s.read(B)),
+        );
+        s.git(&["add", B]);
+        s.git(&["commit", "-qS", "-m", "Add unrelated signed prose"]);
+        std::fs::write(
+            s.home.join(".gitconfig"),
+            format!("[log]\n{setting} = true\n"),
+        )
+        .unwrap();
+        if setting == "showSignature" {
+            let log = s.git(&["log", "-1", "--format=%H", "--", B]);
+            assert!(log.contains("Good \"git\" signature"), "{log}");
+        }
+        let before = s.snapshot();
+        let out = s.ok("move", request);
+        assert_eq!(out["status"], "unchanged", "{out}");
+        assert_eq!(s.snapshot(), before);
+    }
+}
+
+#[test]
 fn move_item_compensation_and_durability_faults() {
     for fault in [
         "move_source_rename",

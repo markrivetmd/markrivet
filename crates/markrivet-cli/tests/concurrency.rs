@@ -200,6 +200,196 @@ fn stamped(name: &str) -> (std::path::PathBuf, Vec<(String, String, String)>) {
     (root, open)
 }
 
+#[test]
+fn replacement_preserves_group_mode_bytes_and_stays() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: getgroups first measures the buffer; the second call fills it.
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    assert!(count >= 0);
+    let mut groups = vec![0; count as usize];
+    assert_eq!(
+        unsafe { libc::getgroups(count, groups.as_mut_ptr()) },
+        count
+    );
+    // SAFETY: getegid has no preconditions.
+    let effective = unsafe { libc::getegid() };
+    let Some(other) = groups.into_iter().find(|gid| *gid != effective) else {
+        eprintln!("no supplementary group available for replacement group fixture");
+        return;
+    };
+    for inherited in [false, true] {
+        let (root, open) = stamped("replacement-group");
+        let path = root.join(WIDGETS);
+        let parent = path.parent().unwrap();
+        let gid = if inherited { effective } else { other };
+        if let Err(error) = std::os::unix::fs::chown(&path, None, Some(gid)) {
+            if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EPERM)) {
+                eprintln!("supplementary group is unavailable in this namespace: {error}");
+                return;
+            }
+            panic!("supplementary-group fixture: {error}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        if inherited {
+            std::os::unix::fs::chown(parent, None, Some(other)).unwrap();
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o2775)).unwrap();
+        }
+        let before = read(&root, WIDGETS);
+        let guards: Vec<_> = open
+            .iter()
+            .map(|a| item_guard(&root, WIDGETS, &a.1))
+            .collect();
+        let request = json!({"path": WIDGETS, "collection": "actions", "id": open[0].1,
+            "guard": open[0].2, "set": {"done": true}});
+        for fault in ["restore_group", "rename"] {
+            let (code, out) = finish(spawn(
+                &root,
+                "update-item",
+                &request,
+                &[("RIVET_TEST_FAULT", fault.into())],
+            ));
+            assert_eq!(code, 2, "{fault}: {out}");
+            assert_eq!(out["error"]["code"], "io", "{fault}: {out}");
+            assert_eq!(read(&root, WIDGETS), before);
+            let metadata = std::fs::metadata(&path).unwrap();
+            assert_eq!(metadata.gid(), gid);
+            assert_eq!(metadata.mode() & 0o7777, 0o664);
+            assert!(temp_files(&root).is_empty());
+            for (a, guard) in open.iter().zip(&guards) {
+                assert_eq!(&item_guard(&root, WIDGETS, &a.1), guard);
+            }
+        }
+        let pause = Pause::new(&root, "before_rename");
+        let writer = pause.wait_for(spawn(&root, "update-item", &request, &[pause.env()]));
+        assert_eq!(read(&root, WIDGETS), before);
+        pause.release();
+        let (code, out) = finish(writer);
+        assert_eq!(code, 0, "{out}");
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert_eq!(metadata.gid(), gid, "inherited={inherited}");
+        assert_eq!(metadata.mode() & 0o7777, 0o664);
+        let after = read(&root, WIDGETS);
+        let mut expected = before.replacen("- [ ]", "- [x]", 1);
+        let mut refreshed = 0;
+        // Only the selected item and its enclosing list refresh their digests.
+        // Keep every other byte, including stay ids and marker positions, exact.
+        for (old, new) in before.lines().zip(after.lines()) {
+            if old != new && old.contains("<!-- stay:") {
+                let (old_prefix, old_digest) = old.rsplit_once("sha256:").unwrap();
+                let (new_prefix, new_digest) = new.rsplit_once("sha256:").unwrap();
+                assert_eq!(old_prefix, new_prefix);
+                assert_eq!(&old_digest[12..], &new_digest[12..]);
+                expected = expected.replacen(old, new, 1);
+                refreshed += 1;
+            }
+        }
+        assert_eq!(refreshed, 2);
+        assert_eq!(after, expected);
+        assert_eq!(item_guard(&root, WIDGETS, &open[1].1), guards[1]);
+        let (code, got) = rivet(
+            &root,
+            "get",
+            json!({"path": WIDGETS, "select": {"kind": "id", "id": open[0].1}}),
+        );
+        assert_eq!(code, 0, "{got}");
+        assert!(temp_files(&root).is_empty());
+    }
+}
+
+fn write_target_fifo(recovery: bool) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+    let s = Store::new("write-target-fifo", "refuse");
+    let ids = s.items();
+    if recovery {
+        let (code, out) = s.set(
+            &ids[0],
+            "[x] **Ship.** Durable later.",
+            &[("RIVET_TEST_FAULT", "dir_sync".into())],
+        );
+        assert_eq!(code, 3, "{out}");
+    }
+    let before = read(&s.root, WIDGETS);
+    let guards: Vec<_> = ids
+        .iter()
+        .map(|id| item_guard(&s.root, WIDGETS, id))
+        .collect();
+    let pause = Pause::new(&s.root, "write_target_open");
+    let (cmd, request) = if recovery {
+        ("commit-pending", json!({}))
+    } else {
+        (
+            "set",
+            set_item(&ids[0], &guards[0], "[x] Must not publish."),
+        )
+    };
+    let mut writer = pause.wait_for(s.spawn(cmd, &request, &[pause.env()]));
+    let path = s.root.join(WIDGETS);
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a terminated path in this synthetic fixture.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    pause.release();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while writer.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            writer.kill().unwrap();
+            writer.wait().unwrap();
+            panic!("write target open blocked on FIFO, recovery={recovery}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (code, out) = finish(writer);
+    if recovery {
+        assert_eq!(code, 0, "{out}");
+        let result = one_result(&out);
+        assert_eq!(result["result"], "repair_required", "{out}");
+        assert_eq!(result["reason"], "git_error", "{out}");
+        assert!(
+            result["detail"]
+                .as_str()
+                .unwrap()
+                .contains("write target is not a regular file"),
+            "{out}"
+        );
+        assert_eq!(s.record()["state"], "repair_required");
+    } else {
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "target_not_regular", "{out}");
+    }
+    assert!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_fifo()
+    );
+    assert_eq!(std::fs::read(&saved).unwrap(), before.as_bytes());
+    assert!(temp_files(&s.root).is_empty());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(saved, path).unwrap();
+    for (id, guard) in ids.iter().zip(guards) {
+        assert_eq!(item_guard(&s.root, WIDGETS, id), guard);
+    }
+    // A second real process must acquire the lock and finish.
+    let out = s.recover(json!({}), &[]);
+    if recovery {
+        assert_eq!(one_result(&out)["result"], "committed", "{out}");
+    }
+    assert_eq!(read(&s.root, WIDGETS), before);
+}
+
+#[test]
+fn replacement_target_open_refuses_a_fifo_and_releases_the_lock() {
+    write_target_fifo(false);
+}
+
+#[test]
+fn recovery_sync_target_open_refuses_a_fifo_and_releases_the_lock() {
+    write_target_fifo(true);
+}
+
 fn temp_files(root: &Path) -> Vec<String> {
     std::fs::read_dir(root.join("tracking"))
         .unwrap()

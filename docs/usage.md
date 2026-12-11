@@ -190,7 +190,7 @@ read or parse an archive file in the working tree, `path` names that file.
 instead. A refusal while reading or parsing an archive-copy commit's blob names
 the archive in `path` and the commit in its message.
 
-Error codes: `invalid_request`, `path_rejected`, `not_found`,
+Error codes: `invalid_request`, `path_rejected`, `target_not_regular`, `not_found`,
 `unsupported_syntax`, `invalid_content`, `missing_selector`,
 `ambiguous_selector`, `match_not_found`, `ambiguous_match`, `duplicate_id`,
 `guard_conflict`, `collection_conflict`, `invalid_schema`, `missing_binding`,
@@ -2359,9 +2359,9 @@ than delaying the refusal for an unbounded history search.
    with the same live stay markers at their mapped positions, lists changed
    only in the declared items, no stay was lost or re-attached, and no marker
    fault was introduced.
-4. Write a temporary file in the same directory, carry over the permission
-   bits, sync it, check for a live Emacs lock, re-read the target once more,
-   rename over it, then sync the directory.
+4. Write a temporary file in the same directory, carry over the group and
+   permission bits, sync it, check for a live Emacs lock, re-read the target
+   once more, rename over it, then sync the directory.
 
 The project root is opened once and held by descriptor. Every document,
 configuration and lock access walks from it with `O_NOFOLLOW` directory
@@ -2370,6 +2370,18 @@ the checked parent directory, so renaming or replacing a path mid-write cannot
 redirect it. Symlinks, hard-linked targets, files owned by
 another user, special mode bits and extended attributes are refused before
 writing.
+
+Replacement preserves the original file's group, including in a setgid
+directory. If the temporary file's group cannot be restored, the write refuses
+with `io` before replacement and removes the temporary file.
+Document opens for replacement and recovery sync use nonblocking descriptors
+and check that the opened file is regular. A nonregular path found during
+confinement refuses with `path_rejected`; a nonregular descriptor obtained
+after confinement refuses with `target_not_regular`, without changing the
+target. An open failure reports `io`. Recovery keeps its existing report shape: a single-path sync
+failure reports `repair_required` with reason `git_error`, while a move sync
+failure reports `repair_required` with reason `not_durable`. Restore the
+document and retry recovery.
 
 What this does and does not promise:
 

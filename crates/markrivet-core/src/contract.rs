@@ -125,6 +125,8 @@ pub enum ErrorCode {
     MoveRefused,
     PolicyConflict,
     PathRejected,
+    /// A confined document was replaced by a nonregular file before its write-path open.
+    TargetNotRegular,
     NotFound,
     UnsupportedSyntax,
     InvalidContent,

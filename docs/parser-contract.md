@@ -828,13 +828,22 @@ Under the lock a write re-reads the file, plans and verifies, then:
    descriptors and refuses symlinks, non-regular files, hard links, other
    owners, setuid/setgid/sticky bits and extended attributes;
 2. creates `.<name>.rivet-<pid>-<nanos>-<n>.tmp` with `O_EXCL` in the parent
-   descriptor, copies the permission bits, writes and syncs it;
+   descriptor, restores the original group before copying the permission bits,
+   writes and syncs it; a failed group restoration removes the temporary file
+   and refuses with `io`;
 3. refuses with `editor_lock` if `.#<name>` in the parent descriptor is a
    live Emacs lock or does not parse as one (see
    [usage.md](usage.md#write-safety)), then re-reads the target through the
    same descriptor and refuses with `external_change` if it differs from the
    planned preimage;
 4. `renameat` over the target, then `fsync` the directory descriptor.
+
+Replacement and recovery sync open document descriptors with `O_NONBLOCK`
+and recheck their regular-file type after opening. A nonregular descriptor
+obtained after path confinement refuses with `target_not_regular`; a nonregular
+path found during confinement remains `path_rejected`, and an open failure
+reports `io`. Recovery carries a sync diagnostic in its existing repair
+report rather than returning a direct write refusal.
 
 `create` walks to the parent the same way and requires the name to be absent,
 writes the temporary file with mode 0644 and no copied bits, checks the Emacs

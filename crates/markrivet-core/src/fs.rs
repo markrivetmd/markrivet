@@ -737,15 +737,7 @@ impl Project {
     /// durable rename is durable before git reads it.
     pub fn sync_document(&self, rel: &str) -> Result<(), Diagnostic> {
         let loc = self.locate(rel)?;
-        let file = File::from(
-            open_at(
-                loc.dir.as_raw_fd(),
-                &loc.name,
-                libc::O_RDONLY | libc::O_NOFOLLOW,
-                0,
-            )
-            .map_err(|e| io(ErrorCode::Io, rel, e))?,
-        );
+        let file = open_write_target(&loc, rel)?;
         file.sync_all().map_err(|e| io(ErrorCode::Io, rel, e))?;
         // SAFETY: fsync on a held directory descriptor.
         check(unsafe { libc::fsync(loc.dir.as_raw_fd()) })
@@ -1473,14 +1465,19 @@ impl Project {
     ) -> Result<Commit, Diagnostic> {
         let loc = self.locate(rel)?;
         let dir = loc.dir.as_raw_fd();
-        let target = File::from(
-            open_at(dir, &loc.name, libc::O_RDONLY | libc::O_NOFOLLOW, 0)
-                .map_err(|e| io(ErrorCode::Io, rel, e))?,
-        );
-        let mode = check_metadata(&target, rel)?;
+        use std::os::unix::fs::MetadataExt;
+        let target = open_write_target(&loc, rel)?;
+        let metadata = check_metadata(&target, rel)?;
         drop(target);
         let temp = stage_document(&loc, rel, candidate, 0o600, |file| {
-            file.set_permissions(fs::Permissions::from_mode(mode))
+            // A setgid parent can give the temporary inode a different group
+            // even when the original file has the process's effective group.
+            if file.metadata()?.gid() != metadata.gid() {
+                fault("restore_group")?;
+                // SAFETY: a held file descriptor; -1 leaves its uid unchanged.
+                check(unsafe { libc::fchown(file.as_raw_fd(), !0, metadata.gid()) })?;
+            }
+            file.set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o777))
         })?;
         let unlink = || {
             // SAFETY: valid descriptor and NUL-terminated name.
@@ -1727,6 +1724,24 @@ pub(crate) fn open_read(dir: RawFd, name: &CStr) -> std::io::Result<File> {
     .map(File::from)
 }
 
+/// Recheck the opened write target: locate's earlier stat cannot pin its kind.
+fn open_write_target(loc: &Located, rel: &str) -> Result<File, Diagnostic> {
+    hook("write_target_open")?;
+    let file = open_read(loc.dir.as_raw_fd(), &loc.name).map_err(|e| io(ErrorCode::Io, rel, e))?;
+    if !file
+        .metadata()
+        .map_err(|e| io(ErrorCode::Io, rel, e))?
+        .is_file()
+    {
+        return Err(Diagnostic::new(
+            ErrorCode::TargetNotRegular,
+            format!("{rel:?}: write target is not a regular file; nothing written"),
+        )
+        .with_path(rel));
+    }
+    Ok(file)
+}
+
 #[derive(Debug)]
 pub(crate) enum ReadFailure {
     Io(std::io::Error),
@@ -1780,8 +1795,8 @@ fn read_at(loc: &Located, rel: &str) -> Result<String, Diagnostic> {
 }
 
 /// Refuse writes whose replacement could not preserve the file's identity.
-/// Returns the permission bits to carry over.
-fn check_metadata(file: &File, rel: &str) -> Result<u32, Diagnostic> {
+/// Returns the metadata whose group and permission bits must carry over.
+fn check_metadata(file: &File, rel: &str) -> Result<fs::Metadata, Diagnostic> {
     use std::os::unix::fs::MetadataExt;
     let refuse = |why: &str| Diagnostic::new(ErrorCode::PathRejected, format!("{rel:?}: {why}"));
     let meta = file.metadata().map_err(|e| io(ErrorCode::Io, rel, e))?;
@@ -1802,7 +1817,7 @@ fn check_metadata(file: &File, rel: &str) -> Result<u32, Diagnostic> {
     if len > 0 {
         return Err(refuse("extended attributes or ACLs are not preserved"));
     }
-    Ok(meta.mode() & 0o777)
+    Ok(meta)
 }
 
 fn temp_name(target: &CStr) -> CString {
