@@ -891,8 +891,9 @@ was **already** stale before this write, and lists each one.
 ```
 
 `set`, `insert`, `delete`, `stamp`, `update-item`, `insert-item`, `append`,
-`add-key`, `set-key-field`, `delete-key`, `append-key-item`, `rejoin`, `adopt-stay`,
-`replace-in-section` and `remove-paragraph-in-section` are the same request
+`add-key`, `set-key-field`, `set-key-fields`, `delete-key`, `append-key-item`,
+`rejoin`, `adopt-stay`, `replace-in-section` and `remove-paragraph-in-section`
+are the same request
 with one op: put the op's fields beside `path`. `message` and `session` matter
 only in commit mode ([§ Git](#git)); a message line using the trailer keys
 `Rivet-Op` or `Includes-outside-edit` is refused as `invalid_request` either
@@ -1699,6 +1700,34 @@ the block form of that mapping:
 echo '{"path":"tracking/TRACKING_FIELDS.md","select":{"kind":"frontmatter_key","key":"generated"}}' | markrivet get
 # Use the returned revision as <guard>.
 echo '{"path":"tracking/TRACKING_FIELDS.md","key_path":["generated","at"],"value":"2026-11-02T12:00:00+13:00","guard":"<guard>"}' | markrivet set-key-field
+```
+
+### `set_key_fields`
+
+```json
+{"op": "set_key_fields", "key": "generated", "fields": [{"field": "at", "value": "2026-11-02T12:00:00+13:00"}, {"field": "by", "value": "agent/example"}], "guard": "<generated key revision>"}
+```
+
+Changes several existing immediate scalar fields of one top-level mapping in
+one guarded write. `key` and each `field` are literal key names, including
+dots. `fields` is a nonempty list of field/value pairs; duplicate field names,
+even with equal values, return `invalid_request`. Each value has the same
+scalar types, quoting and target restrictions as `set_key_field`.
+
+The guard is the parent key's revision, and the response returns that key's
+new revision. All fields resolve against the same preimage. If any field is
+missing, unsupported or invalid, the entire write is refused and the file
+stays byte-identical. Only the selected scalar tokens change; comments,
+mapping form, other fields, neighbouring keys and stay attachments are kept.
+This is one frontmatter operation within a batch; the batch still permits at
+most one frontmatter operation.
+
+For the same `generated` mapping as above, a provenance bump takes one write:
+
+```sh
+echo '{"path":"tracking/TRACKING_FIELDS.md","select":{"kind":"frontmatter_key","key":"generated"}}' | markrivet get
+# Use the returned revision as <guard>.
+echo '{"path":"tracking/TRACKING_FIELDS.md","key":"generated","fields":[{"field":"at","value":"2026-11-02T12:00:00+13:00"},{"field":"by","value":"agent/example"}],"guard":"<guard>"}' | markrivet set-key-fields
 ```
 
 ### `delete_key`
@@ -3608,7 +3637,8 @@ new engine before adding one.
     mappings). `get` returns the decoded JSON as `value`. `map` reports these
     under `frontmatter.keys` but not under `frontmatter.writable`, and a `set`
     on one is refused with `unsupported_syntax`. `set_key_field` writes an
-    existing immediate scalar field of a top-level mapping in place, preserving
+    existing immediate scalar field of a top-level mapping in place;
+    `set_key_fields` writes several fields of that mapping atomically, preserving
     its rendering. `add_key_yaml` and `set_key_yaml` write a caller's exact
     single-line scalar or flat flow-sequence token to a top-level key. Valid
     plain dates and timestamps stay plain through these raw operations; YAML 1.1

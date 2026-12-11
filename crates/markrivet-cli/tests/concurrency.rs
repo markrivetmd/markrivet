@@ -8975,6 +8975,82 @@ fn yaml_same_key_comment_race() {
     }
 }
 
+fn mapping_fields_write(guard: &str) -> Value {
+    json!({"path": WIDGETS, "ops": [{
+        "op": "set_key_fields", "key": "generated", "guard": guard,
+        "fields": [
+            {"field": "at", "value": "new"},
+            {"field": "by", "value": "agent/example"}
+        ]
+    }]})
+}
+
+#[test]
+fn mapping_fields_are_one_guarded_write_when_another_writer_queues() {
+    let root = yaml_project("mapping-fields-race");
+    let before = read(&root, WIDGETS);
+    let stays = yaml_stays(&root);
+    let guard = yaml_key_guard(&root, "generated");
+    let pause = Pause::new(&root, "planned");
+    let first = spawn(
+        &root,
+        "write",
+        &mapping_fields_write(&guard),
+        &[pause.env()],
+    );
+    pause.wait();
+    assert_eq!(read(&root, WIDGETS), before);
+    let queued = spawn(&root, "write", &mapping_fields_write(&guard), &[]);
+    wait_for_writer_lock(&root, &queued);
+    pause.release();
+    yaml_applied(first);
+    let after = before.replace(
+        "generated: {by: 'process:synthetic', at: old}",
+        "generated: {by: 'agent/example', at: new}",
+    );
+    assert_eq!(read(&root, WIDGETS), after);
+    let out = yaml_refused(queued, "guard_conflict");
+    assert_eq!(out["error"]["current"], yaml_key_guard(&root, "generated"));
+    assert_eq!(read(&root, WIDGETS), after);
+    assert_eq!(yaml_stays(&root), stays);
+}
+
+#[test]
+fn mapping_fields_keep_an_unrelated_edit_after_waiting_for_the_lock() {
+    let root = yaml_project("mapping-fields-sibling");
+    let before = read(&root, WIDGETS);
+    let stays = yaml_stays(&root);
+    let guard = yaml_key_guard(&root, "generated");
+    let pause = Pause::new(&root, "planned");
+    let first = spawn(
+        &root,
+        "write",
+        &yaml_set(
+            "scope",
+            "'new scope'",
+            &yaml_key_guard(&root, "scope"),
+            false,
+        ),
+        &[pause.env()],
+    );
+    pause.wait();
+    let queued = spawn(&root, "write", &mapping_fields_write(&guard), &[]);
+    wait_for_writer_lock(&root, &queued);
+    pause.release();
+    yaml_applied(first);
+    yaml_applied(queued);
+    assert_eq!(
+        read(&root, WIDGETS),
+        before
+            .replace("scope: 'old scope'", "scope: 'new scope'")
+            .replace(
+                "generated: {by: 'process:synthetic', at: old}",
+                "generated: {by: 'agent/example', at: new}"
+            )
+    );
+    assert_eq!(yaml_stays(&root), stays);
+}
+
 #[test]
 fn yaml_sibling_write_survives() {
     // (A's request builder, B's target key, B's old token on its line)
@@ -9198,7 +9274,7 @@ fn yaml_outside_edit_before_rename() {
 #[test]
 fn yaml_replacement_faults_preserve_bytes() {
     type Request = fn(&Path) -> Value;
-    let ops: [(&str, Request, &str, &str); 2] = [
+    let ops: [(&str, Request, &str, &str); 3] = [
         (
             "set",
             |r| yaml_set("scope", "[x, 'y z']", &yaml_key_guard(r, "scope"), true),
@@ -9210,6 +9286,12 @@ fn yaml_replacement_faults_preserve_bytes() {
             |r| yaml_add("added", "[x, 'y z']", &yaml_doc_guard(r)),
             "status: active\n---\n",
             "status: active\nadded: [x, 'y z']\n---\n",
+        ),
+        (
+            "mapping-fields",
+            |r| mapping_fields_write(&yaml_key_guard(r, "generated")),
+            "generated: {by: 'process:synthetic', at: old}",
+            "generated: {by: 'agent/example', at: new}",
         ),
     ];
     for (name, request, old, new) in ops {

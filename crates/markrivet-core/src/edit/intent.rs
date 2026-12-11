@@ -582,7 +582,7 @@ pub(crate) enum Expectation {
     },
     Frontmatter {
         k: usize,
-        field: Option<String>,
+        fields: Option<Vec<String>>,
         key: String,
         expect: Value,
         others: Vec<(String, Value, String)>,
@@ -956,16 +956,23 @@ impl Expectation {
                 vec![*paragraph_span]
             }
             Self::Block { b, .. } => vec![doc.blocks[*b].span],
-            Self::Frontmatter { k, field, .. } => {
+            Self::Frontmatter { k, fields, .. } => {
                 let parent = &doc.scalars()[*k];
-                if let Some(field) = field {
-                    let scalar =
-                        yaml::mapping_field(&doc.source[parent.line.start..parent.line.end], field)
+                if let Some(fields) = fields {
+                    fields
+                        .iter()
+                        .map(|field| {
+                            let scalar = yaml::mapping_field(
+                                &doc.source[parent.line.start..parent.line.end],
+                                field,
+                            )
                             .ok_or_else(|| invalid("mapping field intent has no scalar span"))?;
-                    vec![Span {
-                        start: parent.line.start + scalar.span.start,
-                        end: parent.line.start + scalar.span.end,
-                    }]
+                            Ok(Span {
+                                start: parent.line.start + scalar.span.start,
+                                end: parent.line.start + scalar.span.end,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, Diagnostic>>()?
                 } else {
                     vec![parent.span]
                 }

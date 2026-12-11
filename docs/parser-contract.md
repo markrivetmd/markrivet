@@ -62,8 +62,11 @@ Collections are read because a real tracker's ordinary frontmatter otherwise
 makes the whole block unreadable. Whole-collection `set` writes are refused;
 `Scalar::writable` carries that distinction and `map` reports it. The same
 recursive reader records the byte spans and quote styles of immediate scalar
-fields in a mapping. `set_key_field` uses exactly two literal key path segments,
-checks the parent key's guard, and splices only the selected scalar. Rendering
+fields in a mapping. `set_key_field` uses exactly two literal key path segments;
+`set_key_fields` takes a parent key and a nonempty list of literal field/value
+pairs, refusing duplicate field names. Both check the parent key's guard and
+share the planner that splices only the selected scalars. All fields resolve
+against one preimage and any refusal prevents the whole write. Rendering
 uses the shared scalar candidates and re-parses the original mapping context,
 checking its complete decoded value and the new scalar's exact extent. This
 keeps flow punctuation inside strings quoted and every neighbouring byte intact.

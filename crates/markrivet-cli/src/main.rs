@@ -41,7 +41,7 @@ Doctor exit 2 carries an incomplete report; doctor never writes.
   write                        {\"path\", \"ops\": [...], \"preview\"?, \"message\"?, \"session\"?}
                                single-file batch
   set | insert | delete | stamp | update-item | insert-item | append | add-key
-  set-key-field | delete-key | append-key-item
+  set-key-field | set-key-fields | delete-key | append-key-item
   | rejoin | adopt-stay | refresh | replace-in-section | remove-paragraph-in-section
                                {\"path\", ...op fields} a write with one op;
                                replace-in-section also takes \"top_level\"?
@@ -335,6 +335,7 @@ fn build(command: &str, mut value: Value) -> Result<Request, String> {
         | "insert-item"
         | "add-key"
         | "set-key-field"
+        | "set-key-fields"
         | "delete-key"
         | "append-key-item"
         | "adopt-stay"

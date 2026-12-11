@@ -268,6 +268,85 @@ fn mapping_field_splices_only_its_scalar_in_flow_and_block_renderings() {
 }
 
 #[test]
+fn mapping_fields_splice_each_scalar_and_keep_all_other_bytes_and_stays() {
+    for mapping in [
+        "generated: {by: 'process:example', at: 'old', keep: {nested: [a, b]}} # tail",
+        "'generated': # parent\n  by: 'process:example' # who\n  'at': 'old' # when\n  keep: [a, b]",
+        "generated: {by: 'process:example',\n  at: 'old', # when\n  keep: é😀,}",
+    ] {
+        for nl in ["\n", "\r\n"] {
+            let source = stamped(&format!(
+                "\u{feff}---\n# retained\n{mapping}\nstatus: active # neighbour\n...\n\n# Widgets\n\n- [ ] Synthetic action.\n"
+            ).replace('\n', nl));
+            // Request order deliberately differs from source order.
+            let op: Op = serde_json::from_value(json!({
+                "op": "set_key_fields", "key": "generated",
+                "fields": [
+                    {"field": "at", "value": "2026-11-02T12:00:00+13:00"},
+                    {"field": "by", "value": "agent/example"}
+                ],
+                "guard": guard(&source, "generated")
+            }))
+            .unwrap();
+            let out = run(&source, op).unwrap();
+            assert_eq!(
+                out.candidate,
+                source
+                    .replacen("'old'", "'2026-11-02T12:00:00+13:00'", 1)
+                    .replacen("'process:example'", "'agent/example'", 1)
+            );
+            same_stays(&source, &out.candidate);
+        }
+    }
+}
+
+#[test]
+fn mapping_fields_use_literal_names_and_shared_scalar_rendering() {
+    let source = "---\n'g.en': {'a.t': old, 'é😀': old, flag: false, number: 1}\n---\n# Widgets\n";
+    let op: Op = serde_json::from_value(json!({
+        "op": "set_key_fields", "key": "g.en",
+        "fields": [
+            {"field": "a.t", "value": "a, b: [c]"},
+            {"field": "é😀", "value": null},
+            {"field": "flag", "value": true},
+            {"field": "number", "value": 2}
+        ],
+        "guard": guard(source, "g.en")
+    }))
+    .unwrap();
+    let out = run(source, op).unwrap();
+    assert_eq!(
+        value_of(&out.candidate, "g.en"),
+        json!({"a.t": "a, b: [c]", "é😀": null, "flag": true, "number": 2})
+    );
+}
+
+#[test]
+fn mapping_fields_intent_refuses_an_undeclared_sibling_or_comment_edit() {
+    let source = "---\ngenerated: {at: old, by: old, keep: same} # tail\n---\n# Widgets\n";
+    let op: Op = serde_json::from_value(json!({
+        "op": "set_key_fields", "key": "generated",
+        "fields": [{"field": "at", "value": "new"}, {"field": "by", "value": "agent"}],
+        "guard": guard(source, "generated")
+    }))
+    .unwrap();
+    let doc = Document::parse(source).unwrap();
+    for extra in ["same", "# tail"] {
+        let mut change = Planner::new(&doc).structural(&op).unwrap();
+        let start = source.find(extra).unwrap();
+        change.splices.push(edit::Splice {
+            span: markrivet_core::Span {
+                start,
+                end: start + extra.len(),
+            },
+            text: extra.to_string(),
+        });
+        let error = edit::plan(&doc, vec![change]).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+    }
+}
+
+#[test]
 fn mapping_scalar_rendering_round_trips_in_its_actual_yaml_context() {
     for original in ["old", "'old'", "\"old\""] {
         for value in [

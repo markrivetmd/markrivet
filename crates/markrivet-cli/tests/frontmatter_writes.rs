@@ -180,6 +180,197 @@ fn documented_mapping_and_delete_commands_preserve_bytes_and_check_their_own_gua
 }
 
 #[test]
+fn mapping_fields_documented_command_previews_applies_and_checks_one_parent_guard() {
+    let root = project("mapping-fields-command");
+    for mapping in [
+        "generated: {by: 'process:example', at: 'old', keep: [a, b]} # kept",
+        "generated:\n  by: 'process:example' # who\n  at: 'old' # when\n  keep: [a, b]",
+    ] {
+        for nl in ["\n", "\r\n"] {
+            let source = format!(
+                "---\n{mapping}\nstatus: active\n---\n\n# Widgets\n\n- [ ] Synthetic action.\n"
+            )
+            .replace('\n', nl);
+            std::fs::write(root.join(FILE), source).unwrap();
+            stamp(&root, FILE);
+            let before = read(&root, FILE);
+            let request = json!({
+                "path": FILE, "key": "generated",
+                "fields": [
+                    {"field": "at", "value": "2026-11-02T12:00:00+13:00"},
+                    {"field": "by", "value": "agent/example"}
+                ],
+                "guard": key_guard(&root, "generated")
+            });
+            let mut preview = request.clone();
+            preview["preview"] = json!(true);
+            let (code, out) = rivet(&root, "set-key-fields", preview);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(read(&root, FILE), before);
+            let (code, out) = rivet(&root, "set-key-fields", request.clone());
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(out["status"], "applied");
+            let after = before
+                .replacen("'old'", "'2026-11-02T12:00:00+13:00'", 1)
+                .replacen("'process:example'", "'agent/example'", 1);
+            assert_eq!(read(&root, FILE), after);
+            assert_eq!(out["ops"][0]["revision"], key_guard(&root, "generated"));
+            let (code, out) = rivet(&root, "set-key-fields", request.clone());
+            assert_eq!(code, 2, "{out}");
+            assert_eq!(out["error"]["code"], "guard_conflict");
+            assert_eq!(read(&root, FILE), after);
+            let mut noop = request;
+            noop["guard"] = key_guard(&root, "generated");
+            let (code, out) = rivet(&root, "set-key-fields", noop);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(out["status"], "unchanged");
+            assert_eq!(read(&root, FILE), after);
+        }
+    }
+}
+
+#[test]
+fn mapping_fields_refuses_the_whole_request_if_any_field_is_invalid() {
+    let root = project("mapping-fields-refusals");
+    for (mapping, key, fields, error) in [
+        (
+            "generated: {at: old, by: old}",
+            "generated",
+            json!([]),
+            "invalid_request",
+        ),
+        (
+            "generated: {at: old, by: old}",
+            "generated",
+            json!([
+                {"field": "at", "value": "new"}, {"field": "at", "value": "different"}
+            ]),
+            "invalid_request",
+        ),
+        (
+            "generated: {at: old, by: old}",
+            "generated",
+            json!([
+                {"field": "at", "value": "new"}, {"field": "missing", "value": "agent"}
+            ]),
+            "missing_selector",
+        ),
+        (
+            "generated: {at: old, by: old}",
+            "generated",
+            json!([
+                {"field": "at", "value": "new"}, {"field": "by", "value": ["agent"]}
+            ]),
+            "unsupported_syntax",
+        ),
+        (
+            "generated:\n  at: old\n  by:",
+            "generated",
+            json!([
+                {"field": "at", "value": "new"}, {"field": "by", "value": "agent"}
+            ]),
+            "unsupported_syntax",
+        ),
+        (
+            "generated: {at: old, by: [agent]}",
+            "generated",
+            json!([
+                {"field": "at", "value": "new"}, {"field": "by", "value": "agent"}
+            ]),
+            "unsupported_syntax",
+        ),
+        (
+            "generated: old",
+            "generated",
+            json!([
+                {"field": "at", "value": "new"}
+            ]),
+            "unsupported_syntax",
+        ),
+        (
+            "generated: {at: old}",
+            "missing",
+            json!([
+                {"field": "at", "value": "new"}
+            ]),
+            "missing_selector",
+        ),
+    ] {
+        let source =
+            format!("---\n{mapping}\nstatus: active\n---\n# Widgets\n\n- [ ] Synthetic action.\n");
+        std::fs::write(root.join(FILE), source).unwrap();
+        stamp(&root, FILE);
+        let files = snapshot(&root);
+        for preview in [true, false] {
+            let (code, out) = rivet(
+                &root,
+                "set-key-fields",
+                json!({
+                    "path": FILE, "key": key, "fields": fields,
+                    "guard": key_guard(&root, "generated"), "preview": preview
+                }),
+            );
+            assert_eq!(code, 2, "{out}");
+            assert_eq!(out["error"]["code"], error, "{out}");
+            assert_eq!(snapshot(&root), files);
+        }
+    }
+    for fields in [
+        json!({"at": "new"}),
+        json!([{"value": "new"}]),
+        json!([{"field": "at"}]),
+        json!([{"field": "at", "value": "new", "typo": true}]),
+    ] {
+        let files = snapshot(&root);
+        let (code, out) = rivet(
+            &root,
+            "set-key-fields",
+            json!({
+                "path": FILE, "key": "generated", "fields": fields,
+                "guard": key_guard(&root, "generated")
+            }),
+        );
+        assert_eq!(code, 1, "{out}");
+        assert_eq!(out["error"]["code"], "invalid_request");
+        assert_eq!(snapshot(&root), files);
+    }
+}
+
+#[test]
+fn mapping_fields_requires_its_parent_guard_and_keeps_batch_frontmatter_exclusion() {
+    let root = project("mapping-fields-guards");
+    std::fs::write(root.join(FILE),
+        "---\ngenerated: {at: old, by: old}\nstatus: active\n---\n# Widgets\n\n- [ ] Synthetic action.\n"
+    ).unwrap();
+    stamp(&root, FILE);
+    let files = snapshot(&root);
+    let op = json!({
+        "op": "set_key_fields", "key": "generated",
+        "fields": [{"field": "by", "value": "old"}, {"field": "at", "value": "old"}],
+        "guard": key_guard(&root, "generated")
+    });
+    for guard in [key_guard(&root, "status"), doc_revision(&root)] {
+        let mut wrong = op.clone();
+        wrong["guard"] = guard;
+        let (code, out) = rivet(&root, "write", json!({"path": FILE, "ops": [wrong]}));
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "guard_conflict");
+        assert_eq!(snapshot(&root), files);
+    }
+    let (code, out) = rivet(
+        &root,
+        "write",
+        json!({"path": FILE, "ops": [
+            op, {"op": "set", "select": {"kind": "frontmatter_key", "key": "status"},
+                 "content": "paused", "guard": key_guard(&root, "status")}
+        ]}),
+    );
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "invalid_request");
+    assert_eq!(snapshot(&root), files);
+}
+
+#[test]
 fn refused_frontmatter_writes_leave_files_byte_identical() {
     let root = project("frontmatter-write-refusals");
     for (mapping, key_path, value, expected) in [

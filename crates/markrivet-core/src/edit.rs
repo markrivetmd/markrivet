@@ -22,6 +22,15 @@ const PLACEHOLDER: &str = "000000000000";
 pub struct ListGuard {
     pub guard: String,
 }
+
+/// One literal immediate mapping field and its scalar replacement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyField {
+    pub field: String,
+    pub value: Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
@@ -97,6 +106,13 @@ pub enum Op {
     SetKeyField {
         key_path: Vec<String>,
         value: Value,
+        guard: String,
+    },
+    /// Set several existing immediate scalar fields of one mapping atomically.
+    /// A list preserves duplicate names so they can be refused.
+    SetKeyFields {
+        key: String,
+        fields: Vec<KeyField>,
         guard: String,
     },
     /// Delete a top-level frontmatter key under that key's own guard.
@@ -234,6 +250,7 @@ impl Op {
             Op::Set { .. }
             | Op::AddKey { .. }
             | Op::SetKeyField { .. }
+            | Op::SetKeyFields { .. }
             | Op::DeleteKey { .. }
             | Op::AddKeyYaml { .. }
             | Op::SetKeyYaml { .. }
@@ -2026,7 +2043,7 @@ impl<'a> Planner<'a> {
             | Op::Rejoin { select, guard, .. }
             | Op::Stamp { select, guard, .. } => (doc.resolve(select)?, guard),
             Op::AddKey { guard, .. } | Op::AddKeyYaml { guard, .. } => (Target::Document, guard),
-            Op::SetKeyYaml { key, guard, .. } => (
+            Op::SetKeyYaml { key, guard, .. } | Op::SetKeyFields { key, guard, .. } => (
                 doc.resolve(&Selector::FrontmatterKey { key: key.clone() })?,
                 guard,
             ),
@@ -2189,7 +2206,13 @@ impl<'a> Planner<'a> {
                 let Target::FrontmatterKey(k) = target else {
                     unreachable!()
                 };
-                self.set_key_field(k, &key_path[1], value)
+                self.set_key_fields(k, [(&*key_path[1], value)])
+            }
+            Op::SetKeyFields { fields, .. } => {
+                let Target::FrontmatterKey(k) = target else {
+                    unreachable!()
+                };
+                self.set_key_fields(k, fields.iter().map(|f| (f.field.as_str(), &f.value)))
             }
             Op::DeleteKey { .. } => {
                 let Target::FrontmatterKey(k) = target else {
@@ -2653,7 +2676,7 @@ impl<'a> Planner<'a> {
         };
         change.follow = Some(Follow::FrontmatterKey(key.clone()));
         change.expectation = Some(Expectation::Frontmatter {
-            field: None,
+            fields: None,
             k,
             key,
             expect,
@@ -2662,23 +2685,44 @@ impl<'a> Planner<'a> {
         Ok(change)
     }
 
-    fn set_key_field(
+    fn set_key_fields<'v>(
         &mut self,
         k: usize,
-        field: &str,
-        value: &Value,
+        fields: impl IntoIterator<Item = (&'v str, &'v Value)>,
     ) -> Result<Change, Diagnostic> {
         let doc = self.doc;
         let parent = &doc.scalars()[k];
-        let (splice, expect) = mapping_field_token(doc, k, field, value)?;
+        let fields: Vec<_> = fields.into_iter().collect();
+        if fields.is_empty() {
+            return Err(err(
+                ErrorCode::InvalidRequest,
+                "fields must contain at least one field",
+            ));
+        }
+        let mut names = BTreeSet::new();
+        for (field, _) in &fields {
+            if !names.insert(*field) {
+                return Err(err(
+                    ErrorCode::InvalidRequest,
+                    format!("duplicate mapping field {field:?}"),
+                ));
+            }
+        }
+        let mut expect = parent.value.clone();
+        let mut splices = Vec::with_capacity(fields.len());
+        for (field, value) in &fields {
+            let (splice, _) = mapping_field_token(doc, k, field, value)?;
+            splices.push(splice);
+            expect[*field] = (*value).clone();
+        }
         let others = frontmatter_others(doc, Some(&parent.key));
         Ok(Change {
-            splices: vec![splice],
+            splices,
             follow: Some(Follow::FrontmatterKey(parent.key.clone())),
             expectation: Some(Expectation::Frontmatter {
                 k,
                 key: parent.key.clone(),
-                field: Some(field.to_string()),
+                fields: Some(fields.iter().map(|(f, _)| (*f).to_string()).collect()),
                 expect,
                 others,
             }),
