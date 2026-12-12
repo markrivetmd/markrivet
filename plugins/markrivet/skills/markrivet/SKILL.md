@@ -99,6 +99,10 @@ markrivet get --request-json '{"path": "docs/plan.md", "select": {"kind": "headi
 | 2 | `refused` | Nothing changed. `error.code` says why, for example `guard_conflict`. On `pending_unresolved`, an earlier write's commit is unsettled: tell the user and stop. |
 | 3 | `applied` with `durable: false`, `uncertain` or `pending` | The write may have landed. Read first. |
 
+On `target_not_regular`, the write target became a special file after path
+confinement. Nothing was replaced; restore the regular document before retrying.
+Recovery reports the condition through its existing `repair_required` result.
+
 ## Read
 
 | Command | Request | Gives |
@@ -134,14 +138,20 @@ Each write below is a command of its own. Put the op's fields beside `path`.
 | Change a frontmatter scalar | `set`: `select` with `frontmatter_key`, `content` | The key's `revision` from `get` |
 | Add a frontmatter key with a scalar value | `add-key`: `key`, `value` | The document `revision` from `map` |
 | Change one field of a frontmatter mapping | `set-key-field`: `key_path` (two keys), `value` | The parent key's `revision` from `get` |
+| Change several existing scalar fields of one mapping | `set-key-fields`: `key`, `fields` (a nonempty list of `{field, value}` pairs) | The parent key's `revision` from `get` |
 | Add an entry to a list of mappings | `append-key-item`: `key`, `item` | The key's `revision`, or the document `revision` if the key is absent |
 | Add a new Markdown file | `create`: `content`, optional `"stamp": true` | None. It refuses with `already_exists` if the file exists, so it never replaces one, and with `not_found` if its directory does not exist. |
 
+`set-key-fields` changes only existing immediate scalar fields of one mapping.
+Key and field names are literal. A missing parent or field returns
+`missing_selector`; an empty list or duplicate field name returns
+`invalid_request`. A refusal on any field changes nothing.
+
 To change several units of one file in one step, send `write` with
 `{"path", "ops": [...]}`. Each op names its `op` in snake case (`update_item`,
-`set_key_field`) and carries its own guard. markrivet checks all guards against
-one read of the file and applies all ops or none. Ops that touch the same unit
-or overlap are refused, such as a `set` of a section body and an edit to an
+`set_key_field`, `set_key_fields`) and carries its own guard. markrivet checks
+all guards against one read of the file and applies all ops or none. Ops that
+touch the same unit or overlap are refused, such as a `set` of a section body and an edit to an
 item of that section. The whole frontmatter counts as one unit, so a batch
 holds at most one frontmatter op. An op that adds or deletes a list item
 excludes every other op on that list, so put other changes to that list in a
@@ -223,6 +233,8 @@ rules above and to the OKF specification.
      `{"kind": "frontmatter_key", "key": "stale_after"}`;
    - a field of a mapping, such as `generated.at`: `set-key-field` with
      `"key_path": ["generated", "at"]`;
+   - several fields of that mapping: `set-key-fields` with `"key": "generated"`
+     and a `fields` list of field/value pairs;
    - a new `verified` entry: `append-key-item` with `"key": "verified"` and
      `"item": {"by": "human:<id>", "at": "<RFC 3339 time>"}`;
    - a scalar key that the concept does not have: `add-key`.
@@ -238,9 +250,9 @@ rules above and to the OKF specification.
    `resource` or a fact. Then set `generated.at` to the current time in the
    form `2026-12-06T10:00:00Z` or `2026-12-06T23:00:00+13:00` (uppercase `T`
    and `Z`), and `generated.by` to your own actor,
-   `<tool>/<model>`. These are two `set-key-field` writes, and a batch holds
-   only one frontmatter op, so send them one after the other: the
-   `ops[0].revision` that the first write returns is the guard of the second. Tell the user that
+   `<tool>/<model>`. Change both fields atomically with one `set-key-fields`
+   write: `"key": "generated", "fields": [{"field": "at", "value": "<RFC 3339 time>"}, {"field": "by", "value": "<tool>/<model>"}]`.
+   Use the parent key's `revision` from `get` as the guard. Tell the user that
    the concept needs a new verification.
 4. **Do not change `generated` for any other edit.** Leave it alone for a change
    to `stale_after`, `status`, `tags` or `verified`, a link or a link fix, a
@@ -259,4 +271,4 @@ rules above and to the OKF specification.
    Rules 2 to 5 still apply.
 7. **Change the body like any other file.** Use `replace-in-section`, `set` or
    `append` on a body section, never Edit. A `write` batch can hold the body
-   change and the `generated.at` change together.
+   change and the `set_key_fields` update of both `generated` fields together.
