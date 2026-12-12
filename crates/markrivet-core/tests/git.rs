@@ -482,7 +482,7 @@ fn every_git_child_runs_under_the_policy() {
         "GIT_LITERAL_PATHSPECS=1",
         "GIT_NO_REPLACE_OBJECTS=1",
         "GIT_OPTIONAL_LOCKS=0",
-        "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c commit.gpgsign=false -c gc.auto=0 -c maintenance.auto=false -c core.fsync=committed,index status",
+        "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c commit.gpgsign=false -c log.showSignature=false -c log.follow=false -c gc.auto=0 -c maintenance.auto=false -c core.fsync=committed,index status",
     ] {
         assert!(text.contains(want), "{want}: {text}");
     }
