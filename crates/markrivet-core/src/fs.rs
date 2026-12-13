@@ -155,6 +155,34 @@ fn check(ret: libc::c_int) -> std::io::Result<libc::c_int> {
     }
 }
 
+/// Rename without replacing an existing destination, retaining the kernel's errno.
+/// Use the syscall directly: Rust's bundled musl has no `renameat2` wrapper.
+/// Unsupported kernels or filesystems must fail rather than use a weaker rename.
+pub(crate) fn rename_noreplace(
+    old_dir: RawFd,
+    old_name: &CStr,
+    new_dir: RawFd,
+    new_name: &CStr,
+) -> std::io::Result<()> {
+    // SAFETY: both pathnames are NUL-terminated and live through the call.
+    // Invalid descriptors or paths are rejected by the kernel.
+    let ret = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            old_dir,
+            old_name.as_ptr(),
+            new_dir,
+            new_name.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 fn open_at(
     dir: RawFd,
     name: &CStr,
@@ -1359,18 +1387,8 @@ impl Project {
             File::from(parent).sync_all().map_err(err)?;
         }
         File::from(dir).sync_all().map_err(err)?;
-        // SAFETY: source and destination are components in the held export directory;
         // NOREPLACE prevents overwriting a previous immutable capture.
-        let ret = unsafe {
-            libc::renameat2(
-                exports.as_raw_fd(),
-                temp.as_ptr(),
-                exports.as_raw_fd(),
-                target.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        check(ret).map_err(err)?;
+        rename_noreplace(exports.as_raw_fd(), &temp, exports.as_raw_fd(), &target).map_err(err)?;
         File::from(exports).sync_all().map_err(|e| {
             io(
                 ErrorCode::CommitUncertain,
@@ -1548,19 +1566,7 @@ impl Project {
             unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) };
         };
         COMMIT_STARTED.store(true, Ordering::SeqCst);
-        let renamed = fault("rename").and_then(|()| {
-            // SAFETY: both names are NUL-terminated and relative to one descriptor.
-            check(unsafe {
-                libc::renameat2(
-                    dir,
-                    temp.as_ptr(),
-                    dir,
-                    loc.name.as_ptr(),
-                    libc::RENAME_NOREPLACE,
-                )
-            })
-            .map(drop)
-        });
+        let renamed = fault("rename").and_then(|()| rename_noreplace(dir, &temp, dir, &loc.name));
         if let Err(e) = renamed {
             unlink();
             // EEXIST: the temporary file never took the name, and whatever is

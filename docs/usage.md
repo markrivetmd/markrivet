@@ -19,7 +19,8 @@ which the test suite executes. Anything not implemented is listed under
 
 Linux is supported; CI builds and tests on Linux x86_64, and release builds
 are also tested on Linux aarch64. The release binaries need glibc 2.34 or
-later; musl-based distributions such as Alpine do not build today. macOS is not
+later; musl-based distributions such as Alpine can build from source. CI also
+builds and tests `x86_64-unknown-linux-musl`. macOS is not
 supported yet: Rivet does not build for it, per-write commits and recovery
 read Linux `/proc`, and its durability and path-identity guarantees are
 unchecked on APFS. Windows is not supported (the code imports

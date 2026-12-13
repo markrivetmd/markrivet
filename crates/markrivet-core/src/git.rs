@@ -928,23 +928,8 @@ impl NoReplace {
         let kept = (held.st_dev, held.st_ino);
         crate::fs::hook("move_noreplace_probe")
             .map_err(|d| FenceError::Io(std::io::Error::other(d.detail().to_string())))?;
-        let renamed = crate::fs::fault_errno("move_noreplace_rename").and_then(|()| {
-            // SAFETY: both names are fixed leaves in one held directory.
-            let ret = unsafe {
-                libc::renameat2(
-                    at,
-                    source.as_ptr(),
-                    at,
-                    target.as_ptr(),
-                    libc::RENAME_NOREPLACE,
-                )
-            };
-            if ret != 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
+        let renamed = crate::fs::fault_errno("move_noreplace_rename")
+            .and_then(|()| crate::fs::rename_noreplace(at, source, at, target));
         match renamed.map_err(|e| (e.raw_os_error(), e)) {
             Ok(()) => {}
             Err((Some(libc::EINVAL | libc::ENOSYS), e)) => {
@@ -1083,23 +1068,8 @@ impl IndexLock {
         let renamed = crate::fs::fault("move_fence_noreplace")
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Unsupported, e))
             .and_then(|()| crate::fs::fault("move_fence_rename"))
-            .and_then(|()| {
-                // SAFETY: both names are fixed leaves in one held directory.
-                let ret = unsafe {
-                    libc::renameat2(
-                        at,
-                        staging.as_ptr(),
-                        at,
-                        c"index.lock".as_ptr(),
-                        libc::RENAME_NOREPLACE,
-                    )
-                };
-                if ret != 0 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            });
+            .and_then(|()| crate::fs::fault_errno("move_fence_rename"))
+            .and_then(|()| crate::fs::rename_noreplace(at, &staging, at, c"index.lock"));
         if let Err(e) = renamed {
             // Where cleanup once ran: nothing is removed after this point.
             let _ = crate::fs::hook("move_fence_refused");

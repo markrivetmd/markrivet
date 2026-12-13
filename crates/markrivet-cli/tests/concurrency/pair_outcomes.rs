@@ -837,73 +837,79 @@ fn pair_without_no_replace_rename_stays_pending_with_its_entry_until_the_rename_
     // fence's own rename is then refused as unsupported (a filesystem that
     // answers differently for the fence file). The move has created its entry
     // and published the identity, so it ends pending and the entry stays.
-    let s = fixture("pair-out-noreplace");
-    let before = untouched(&s);
-    let noreplace = [("RIVET_TEST_FAULT", "move_fence_noreplace".to_string())];
-    let (code, out) = s.run("__test-pair", json!({}), &noreplace);
-    assert_eq!(code, 2, "{out}");
-    let record = s.record();
-    let op = record["op"].as_str().unwrap().to_string();
-    assert_eq!(out["pending"], op, "{out}");
-    assert!(record["fence"].is_object(), "{record}");
-    let message = out["error"]["message"].as_str().unwrap();
-    assert!(
-        message.contains("no-replace rename is unsupported"),
-        "{message}"
-    );
-    assert!(message.contains(&format!("rivet-fence-{op}")), "{message}");
-    assert!(message.contains("writers stopped"), "{message}");
-    assert_eq!(std::fs::read(staging(&s, &op)).unwrap(), b"");
-    assert!(!s.root.join(".git/index.lock").exists());
-    assert!(s.receipts().is_empty());
-    assert_eq!(untouched(&s), before);
-    // While the entry is present, recovery reports it and takes no fence.
-    staged_repair(&s, &op);
-    // The operator removes it; on the same filesystem the next recovery needs
-    // the same rename, so it leaves a new entry and refuses again.
-    std::fs::remove_file(staging(&s, &op)).unwrap();
-    let (code, out) = s.run("commit-pending", json!({}), &noreplace);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(out["unresolved"], 1, "{out}");
-    assert_eq!(out["records"][0]["reason"], "stale_git_lock", "{out}");
-    let detail = out["records"][0]["detail"].as_str().unwrap();
-    assert!(
-        detail.contains("no-replace rename is unsupported"),
-        "{detail}"
-    );
-    assert!(staging(&s, &op).is_file());
-    assert_eq!(untouched(&s), before);
-    // Abandonment needs the fence too: refused while the entry is present,
-    // and again on the same filesystem once it is removed.
-    let records = s.records();
-    for remove in [false, true] {
-        if remove {
-            std::fs::remove_file(staging(&s, &op)).unwrap();
-        }
-        let (code, out) = s.run(
-            "commit-pending",
-            json!({"abandon": op, "reason": "no rename"}),
-            &noreplace,
-        );
-        assert_eq!(code, 2, "{remove}: {out}");
-        assert_eq!(out["error"]["code"], "pending_unresolved", "{out}");
+    for fault in [
+        "move_fence_noreplace",
+        "move_fence_rename=EINVAL",
+        "move_fence_rename=ENOSYS",
+    ] {
+        let s = fixture("pair-out-noreplace");
+        let before = untouched(&s);
+        let noreplace = [("RIVET_TEST_FAULT", fault.to_string())];
+        let (code, out) = s.run("__test-pair", json!({}), &noreplace);
+        assert_eq!(code, 2, "{out}");
+        let record = s.record();
+        let op = record["op"].as_str().unwrap().to_string();
+        assert_eq!(out["pending"], op, "{out}");
+        assert!(record["fence"].is_object(), "{record}");
         let message = out["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("no-replace rename is unsupported"),
+            "{message}"
+        );
         assert!(message.contains(&format!("rivet-fence-{op}")), "{message}");
-        assert!(staging(&s, &op).is_file());
-        assert_eq!(s.records().len(), 1);
-        assert_eq!(s.records()[0]["op"], records[0]["op"]);
+        assert!(message.contains("writers stopped"), "{message}");
+        assert_eq!(std::fs::read(staging(&s, &op)).unwrap(), b"");
+        assert!(!s.root.join(".git/index.lock").exists());
         assert!(s.receipts().is_empty());
         assert_eq!(untouched(&s), before);
+        // While the entry is present, recovery reports it and takes no fence.
+        staged_repair(&s, &op);
+        // The operator removes it; on the same filesystem the next recovery needs
+        // the same rename, so it leaves a new entry and refuses again.
+        std::fs::remove_file(staging(&s, &op)).unwrap();
+        let (code, out) = s.run("commit-pending", json!({}), &noreplace);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out["unresolved"], 1, "{out}");
+        assert_eq!(out["records"][0]["reason"], "stale_git_lock", "{out}");
+        let detail = out["records"][0]["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("no-replace rename is unsupported"),
+            "{detail}"
+        );
+        assert!(staging(&s, &op).is_file());
+        assert_eq!(untouched(&s), before);
+        // Abandonment needs the fence too: refused while the entry is present,
+        // and again on the same filesystem once it is removed.
+        let records = s.records();
+        for remove in [false, true] {
+            if remove {
+                std::fs::remove_file(staging(&s, &op)).unwrap();
+            }
+            let (code, out) = s.run(
+                "commit-pending",
+                json!({"abandon": op, "reason": "no rename"}),
+                &noreplace,
+            );
+            assert_eq!(code, 2, "{remove}: {out}");
+            assert_eq!(out["error"]["code"], "pending_unresolved", "{out}");
+            let message = out["error"]["message"].as_str().unwrap();
+            assert!(message.contains(&format!("rivet-fence-{op}")), "{message}");
+            assert!(staging(&s, &op).is_file());
+            assert_eq!(s.records().len(), 1);
+            assert_eq!(s.records()[0]["op"], records[0]["op"]);
+            assert!(s.receipts().is_empty());
+            assert_eq!(untouched(&s), before);
+        }
+        // Once a run can rename without replacing, the operator removes the entry
+        // and recovery settles.
+        std::fs::remove_file(staging(&s, &op)).unwrap();
+        let out = s.recover(json!({}), &[]);
+        assert_eq!(out["unresolved"], 0, "{out}");
+        assert_eq!(out["records"][0]["result"], "not_applied", "{out}");
+        assert!(!s.root.join(".git/index.lock").exists());
+        no_staging(&s);
+        assert_eq!(untouched(&s), before);
     }
-    // Once a run can rename without replacing, the operator removes the entry
-    // and recovery settles.
-    std::fs::remove_file(staging(&s, &op)).unwrap();
-    let out = s.recover(json!({}), &[]);
-    assert_eq!(out["unresolved"], 0, "{out}");
-    assert_eq!(out["records"][0]["result"], "not_applied", "{out}");
-    assert!(!s.root.join(".git/index.lock").exists());
-    no_staging(&s);
-    assert_eq!(untouched(&s), before);
 }
 
 #[test]

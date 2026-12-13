@@ -39,6 +39,19 @@ jobs:
       - name: Offline pilot harness
         run: RIVET=target/debug/markrivet python3 benchmark/pilot/test_pilot.py
 
+  musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.98.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --locked --release --target x86_64-unknown-linux-musl
+      # Debug profile keeps the concurrency suite's pause and fault hooks active.
+      - run: cargo test --locked --workspace --target x86_64-unknown-linux-musl
+
   release-smoke:
     runs-on: ubuntu-latest
     steps:
