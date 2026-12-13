@@ -3870,6 +3870,95 @@ fn commit_a_failed_sync_is_reconciled_not_appended_again() {
 }
 
 #[test]
+fn receipt_log_sync_refuses_a_fifo_without_losing_pending_recovery() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+    let s = Store::new("receipt-sync-fifo", "refuse");
+    let ids = s.items();
+    let (_, out) = s.set(
+        &ids[0],
+        "[x] **Ship.** Sync later.",
+        &[("RIVET_TEST_FAULT", "receipt_sync".into())],
+    );
+    assert_eq!(out["receipt"], "failed", "{out}");
+    let record = s.record();
+    let op = record["op"].as_str().unwrap();
+    let path = s.root.join(".rivet/commits.jsonl");
+    let saved = path.with_extension("saved");
+    let log_bytes = std::fs::read(&path).unwrap();
+    let document = read(&s.root, WIDGETS);
+    let guards: Vec<_> = ids
+        .iter()
+        .map(|id| item_guard(&s.root, WIDGETS, id))
+        .collect();
+    let head = s.head();
+    let index = std::fs::read(s.root.join(".git/index")).unwrap();
+    let pending_path = std::fs::read_dir(s.root.join(".rivet/pending"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    let pending_bytes = std::fs::read(&pending_path).unwrap();
+    let pause = Pause::new(&s.root, "log_sync_open");
+    let mut child = pause.wait_for(s.spawn("commit-pending", &json!({}), &[pause.env()]));
+    std::fs::rename(&path, &saved).unwrap();
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a terminated path in this synthetic fixture.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    pause.release();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("receipt log sync blocked on FIFO");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (code, out) = finish(child);
+    assert_eq!(code, 0, "{out}");
+    let result = one_result(&out);
+    assert_eq!(result["result"], "receipt_failed", "{out}");
+    assert_eq!(result["error"]["code"], "path_rejected", "{out}");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a regular file"),
+        "{out}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_fifo()
+    );
+    assert_eq!(std::fs::read(&saved).unwrap(), log_bytes);
+    assert_eq!(std::fs::read(&pending_path).unwrap(), pending_bytes);
+    assert_eq!(s.record(), record);
+    assert_eq!(read(&s.root, WIDGETS), document);
+    assert_eq!(s.head(), head);
+    assert_eq!(std::fs::read(s.root.join(".git/index")).unwrap(), index);
+    assert!(temp_files(&s.root).is_empty());
+    for (id, guard) in ids.iter().zip(guards) {
+        assert_eq!(item_guard(&s.root, WIDGETS, id), guard);
+    }
+    // Another process acquires the lock even while the FIFO remains.
+    let (code, out) = s.run("commit-pending", json!({"op": "absent"}), &[]);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "not_found", "{out}");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+    let out = s.recover(json!({}), &[]);
+    assert_eq!(one_result(&out)["result"], "reconciled", "{out}");
+    assert!(s.records().is_empty());
+    assert_eq!(s.events(op).len(), 1, "never append a second event");
+    assert_eq!(std::fs::read(&path).unwrap(), log_bytes);
+    assert_eq!(read(&s.root, WIDGETS), document);
+}
+
+#[test]
 fn commit_third_party_bytes_end_applied_unknown() {
     let s = Store::new("commit-third", "skip");
     let ids = s.items();

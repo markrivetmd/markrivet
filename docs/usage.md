@@ -2416,6 +2416,13 @@ failure reports `repair_required` with reason `git_error`, while a move sync
 failure reports `repair_required` with reason `not_durable`. Restore the
 document and retry recovery.
 
+Internal receipt-log opens for append and recovery sync also use nonblocking
+descriptors and require a regular file. A nonregular descriptor refuses with
+`path_rejected`; an open failure reports `io`. When recovery cannot sync an
+existing receipt, its record reports `receipt_failed` and stays pending. The
+saved log and document bytes remain unchanged, and the project lock is released.
+Restore the regular log and retry recovery to reconcile the existing receipt.
+
 What this does and does not promise:
 
 - Writers that use Rivet never overwrite each other's changes, and a stale

@@ -105,6 +105,10 @@ On `target_not_regular`, the write target became a special file after path
 confinement. Nothing was replaced; restore the regular document before retrying.
 Recovery reports the condition through its existing `repair_required` result.
 
+An internal receipt log that opens as a special file is refused with
+`path_rejected`. Recovery reports `receipt_failed` and keeps its pending record;
+restore the regular log before retrying recovery.
+
 ## Read
 
 | Command | Request | Gives |

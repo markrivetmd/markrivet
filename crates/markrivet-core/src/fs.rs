@@ -605,21 +605,18 @@ impl Project {
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => true,
             Err(e) => return Err(fail(e)),
         };
-        let mut file = File::from(
-            open_at(
-                rivet.as_raw_fd(),
-                &cname,
-                libc::O_RDWR | libc::O_APPEND | libc::O_CREAT | libc::O_NOFOLLOW,
-                0o644,
-            )
-            .map_err(fail)?,
-        );
-        if !file.metadata().map_err(fail)?.is_file() {
-            return Err(LogFailure::Append(Diagnostic::new(
+        let mut file = open_regular_at(
+            rivet.as_raw_fd(),
+            &cname,
+            libc::O_RDWR | libc::O_APPEND | libc::O_CREAT,
+            0o644,
+            &shown,
+            Diagnostic::new(
                 ErrorCode::PathRejected,
                 format!("{shown}: not a regular file"),
-            )));
-        }
+            ),
+        )
+        .map_err(LogFailure::Append)?;
         if created {
             // SAFETY: fsync on a held directory descriptor.
             check(unsafe { libc::fsync(rivet.as_raw_fd()) }).map_err(fail)?;
@@ -653,15 +650,18 @@ impl Project {
         let shown = store_shown(None, name);
         let fail = |e: std::io::Error| io(ErrorCode::Io, &shown, e);
         let rivet = self.store_dir(None, false).map_err(fail)?.expect(".rivet");
-        let file = File::from(
-            open_at(
-                rivet.as_raw_fd(),
-                &CString::new(name).expect("static log name"),
-                libc::O_RDONLY | libc::O_NOFOLLOW,
-                0,
-            )
-            .map_err(fail)?,
-        );
+        hook("log_sync_open")?;
+        let file = open_regular_at(
+            rivet.as_raw_fd(),
+            &CString::new(name).expect("static log name"),
+            libc::O_RDONLY,
+            0,
+            &shown,
+            Diagnostic::new(
+                ErrorCode::PathRejected,
+                format!("{shown}: not a regular file"),
+            ),
+        )?;
         fault("receipt_sync")
             .and_then(|()| file.sync_all())
             .map_err(fail)
@@ -1724,22 +1724,41 @@ pub(crate) fn open_read(dir: RawFd, name: &CStr) -> std::io::Result<File> {
     .map(File::from)
 }
 
+/// Open without waiting on a special file, then validate the held descriptor.
+/// O_NONBLOCK has no effect on regular-file I/O and can remain set.
+fn open_regular_at(
+    dir: RawFd,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: libc::c_uint,
+    shown: &str,
+    refusal: Diagnostic,
+) -> Result<File, Diagnostic> {
+    let fail = |e| io(ErrorCode::Io, shown, e);
+    let file = File::from(
+        open_at(dir, name, flags | libc::O_NOFOLLOW | libc::O_NONBLOCK, mode).map_err(fail)?,
+    );
+    if !file.metadata().map_err(fail)?.is_file() {
+        return Err(refusal);
+    }
+    Ok(file)
+}
+
 /// Recheck the opened write target: locate's earlier stat cannot pin its kind.
 fn open_write_target(loc: &Located, rel: &str) -> Result<File, Diagnostic> {
     hook("write_target_open")?;
-    let file = open_read(loc.dir.as_raw_fd(), &loc.name).map_err(|e| io(ErrorCode::Io, rel, e))?;
-    if !file
-        .metadata()
-        .map_err(|e| io(ErrorCode::Io, rel, e))?
-        .is_file()
-    {
-        return Err(Diagnostic::new(
+    open_regular_at(
+        loc.dir.as_raw_fd(),
+        &loc.name,
+        libc::O_RDONLY,
+        0,
+        rel,
+        Diagnostic::new(
             ErrorCode::TargetNotRegular,
             format!("{rel:?}: write target is not a regular file; nothing written"),
         )
-        .with_path(rel));
-    }
-    Ok(file)
+        .with_path(rel),
+    )
 }
 
 #[derive(Debug)]
