@@ -1976,6 +1976,12 @@ mod request_contract_tests {
     fn fixture_request(case: &Value) -> Value {
         let command = case["command"].as_str().unwrap();
         let input = case["input"].clone();
+        if let Some(op) = case["write_op"].as_str() {
+            let mut operation = input.as_object().unwrap().clone();
+            let path = operation.remove("path").unwrap();
+            operation.insert("op".into(), json!(op));
+            return json!({"op":"write","path":path,"ops":[operation]});
+        }
         let mut value = match command {
             "analyze" => json!({"query":input}),
             "archive-copy" | "move" | "verify-delete" | "export" | "drilldown"

@@ -21,5 +21,22 @@
   {"command":"commit-pending","input":{},"paths":[]},
   {"command":"doctor","input":{"paths":["tracking/T.md"]},"paths":[],"strict":["/paths"]},
   {"command":"status","input":{"paths":["tracking/T.md"]},"paths":["/paths"]},
-  {"command":"query","input":{"collection":"actions","paths":["tracking/T.md"]},"paths":["/paths"]}
+  {"command":"query","input":{"collection":"actions","paths":["tracking/T.md"]},"paths":["/paths"]},
+  {"command":"set","write_op":"set","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"guard":"guard","content":"synthetic"},"paths":["/path"]},
+  {"command":"insert","write_op":"insert","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"position":"end","guard":"guard","content":"synthetic"},"paths":["/path"]},
+  {"command":"delete","write_op":"delete","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"guard":"guard"},"paths":["/path"]},
+  {"command":"stamp","write_op":"stamp","input":{"path":"tracking/T.md","guard":"guard"},"paths":["/path"]},
+  {"command":"update-item","write_op":"update_item","input":{"path":"tracking/T.md","collection":"actions","id":"abcdefgh","guard":"guard","set":{"done":true}},"paths":["/path"]},
+  {"command":"insert-item","write_op":"insert_item","input":{"path":"tracking/T.md","collection":"actions","position":"end","guard":"guard","fields":{"title":"Synthetic"}},"paths":["/path"]},
+  {"command":"append","write_op":"append","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"guard":"guard","content":"synthetic"},"paths":["/path"]},
+  {"command":"add-key","write_op":"add_key","input":{"path":"tracking/T.md","key":"example","value":"synthetic","guard":"guard"},"paths":["/path"]},
+  {"command":"set-key-field","write_op":"set_key_field","input":{"path":"tracking/T.md","key_path":["generated","at"],"value":"synthetic","guard":"guard"},"paths":["/path"]},
+  {"command":"set-key-fields","write_op":"set_key_fields","input":{"path":"tracking/T.md","key":"generated","fields":[{"field":"at","value":"synthetic"}],"guard":"guard"},"paths":["/path"]},
+  {"command":"delete-key","write_op":"delete_key","input":{"path":"tracking/T.md","key":"example","guard":"guard"},"paths":["/path"]},
+  {"command":"append-key-item","write_op":"append_key_item","input":{"path":"tracking/T.md","key":"verified","item":{"by":"agent/example"},"guard":"guard"},"paths":["/path"]},
+  {"command":"rejoin","write_op":"rejoin","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"guard":"guard","line":1},"paths":["/path"]},
+  {"command":"adopt-stay","write_op":"adopt_stay","input":{"path":"tracking/T.md","id":"abcdefgh","guard":"guard"},"paths":["/path"]},
+  {"command":"refresh","write_op":"refresh","input":{"path":"tracking/T.md","select":[{"id":"abcdefgh","expect":"000000000000"}],"guard":"guard"},"paths":["/path"]},
+  {"command":"replace-in-section","write_op":"replace_in_section","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"guard":"guard","old":"synthetic","new":"replacement"},"paths":["/path"]},
+  {"command":"remove-paragraph-in-section","write_op":"remove_paragraph_in_section","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"guard":"guard","old":"synthetic"},"paths":["/path"]}
 ]

@@ -1825,6 +1825,10 @@ on the line after the first.
 
 ### `add_key_yaml` and `set_key_yaml`
 
+These are batch-only operations inside `write.ops`. There are no
+`add-key-yaml` or `set-key-yaml` single-operation commands. A `write` batch
+may contain just one of these operations.
+
 ```json
 {"op": "add_key_yaml", "key": "lenses", "yaml": "[a, b]", "guard": "<document revision>"}
 {"op": "set_key_yaml", "key": "scope", "yaml": "'new scope'", "guard": "<scope key revision>", "replace_line": true}

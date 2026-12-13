@@ -1,0 +1,203 @@
+{
+  "add-key": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]}
+  },
+  "adopt": {
+    "refusal": {"code":"not_found","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","ok","ops","path","revision","status"],"ops":[[]],"optional_commit":["hint"]}
+  },
+  "adopt-stay": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]},
+    "refusal": {"code":"invalid_request","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]}
+  },
+  "analyze": {
+    "refusal": {"code":"invalid_schema","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["consistency","contract_version","coverage","denominator","diagnostics","events","facets","fingerprint","groups","ok","omitted_groups","returned_group_rows","rows","scope","status","total","total_groups","unit"]}
+  },
+  "append": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]}
+  },
+  "append-key-item": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]}
+  },
+  "archive-copy": {
+    "refusal": {"code":"guard_conflict","error":["code","current","current_writer","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"commit":["archive_copy","copy_op","op","retries","sha","status"],"exit":0,"keys":["commit","durable","ok","path","status"],"optional_commit":["hint"]}
+  },
+  "archive-mkdir": {
+    "refusal": {"code":"archive_copy_refused","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["ok","path","status"]}
+  },
+  "commit-pending": {
+    "refusal": {"code":"not_found","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["diagnostics","ok","records","status","unresolved"]}
+  },
+  "create": {
+    "refusal": {"code":"already_exists","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","ok","ops","path","revision","status"],"ops":[]}
+  },
+  "delete": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["dropped"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["dropped"]]},
+    "refusal": {"code":"missing_selector","error":["code","id","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["dropped"]]}
+  },
+  "delete-key": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[[]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[[]]},
+    "refusal": {"code":"missing_selector","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[[]]}
+  },
+  "doctor": {
+    "refusal": {"exit":2,"keys":["carrier_groups","collections","complete","config_fingerprint","consistency","counts","diagnostics","files","health","items","ok","omitted_detail","report_version","root","scope","status","summary","traversal_events","unique_items"]},
+    "success": {"exit":0,"keys":["carrier_groups","collections","complete","config_fingerprint","consistency","counts","diagnostics","files","health","items","ok","omitted_detail","report_version","repository","root","scope","status","summary","traversal_events","unique_items"]}
+  },
+  "drilldown": {
+    "refusal": {"code":"external_change","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["consistency","contract_version","coverage","denominator","diagnostics","events","facets","fingerprint","group","groups","keys","measure","ok","omitted_groups","partitions","returned_group_rows","rows","scope","status","total","total_groups","unit"]}
+  },
+  "export": {
+    "refusal": {"code":"invalid_request","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["bundle","bundle_digest","consistency","ok","report","scan_end","scan_start","status"]}
+  },
+  "find": {
+    "refusal": {"code":"not_found","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["diagnostics","files","matches","ok","status","total","truncated"]}
+  },
+  "get": {
+    "refusal": {"code":"not_found","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["checked","content","ok","path","revision","status","target","text","typed"]}
+  },
+  "init": {
+    "refusal": {"code":"path_rejected","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["ok","root","status"]}
+  },
+  "insert": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[[]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[[]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[[]]}
+  },
+  "insert-item": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["collection_revision","id","minted","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["collection_revision","id","minted","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["collection_revision","id","minted","revision"]]}
+  },
+  "inspect": {
+    "refusal": {"code":"invalid_request","error":["code","message"],"exit":1,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["blocks","diagnostics","frontmatter","ok","revision","sections","status"]}
+  },
+  "item-log": {
+    "refusal": {"code":"path_rejected","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["branch","collection","coverage","follows_renames","history_tip","id","ok","path","restore_diagnostic","restore_guard","status","transitions","traversal"]}
+  },
+  "map": {
+    "refusal": {"code":"not_found","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["bytes","collections","diagnostics","frontmatter","lines","next_cursor","ok","outline","path","revision","status","total","truncated"]}
+  },
+  "move": {
+    "refusal": {"code":"guard_conflict","error":["code","current","current_writer","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","destination","durable","id","ok","source","status"],"optional_commit":["hint"]},
+    "unchanged": {"commit":["op","sha","status"],"exit":0,"keys":["commit","current","destination","id","ok","source","status"]}
+  },
+  "prune-snapshot": {
+    "refusal": {"code":"not_found","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["capture_us","ok","snapshot","status"]}
+  },
+  "query": {
+    "refusal": {"code":"invalid_schema","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["collection","consistency","diagnostics","files","items","next_cursor","ok","schema","status","total","truncated"]}
+  },
+  "refresh": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["refreshed"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["refreshed"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["refreshed"]]}
+  },
+  "rejoin": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","drift","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","drift","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["drift","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]}
+  },
+  "remove-paragraph-in-section": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]}
+  },
+  "replace-in-section": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]}
+  },
+  "replay": {
+    "refusal": {"code":"invalid_request","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["consistency","contract_version","coverage","denominator","diagnostics","events","facets","fingerprint","groups","ok","omitted_groups","returned_group_rows","rows","scope","status","total","total_groups","unit"]}
+  },
+  "revert-item": {
+    "refusal": {"code":"guard_conflict","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","content","current","durable","evidence_refreshed","history_tip","ok","ops","path","resolved_rev","restore_guard","revision","selected","status"],"ops":[["id","revision"]],"optional_commit":["hint"]}
+  },
+  "run-view": {
+    "refusal": {"code":"invalid_request","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["consistency","contract_version","coverage","denominator","diagnostics","events","facets","fingerprint","groups","ok","omitted_groups","returned_group_rows","rows","scope","status","total","total_groups","unit"]}
+  },
+  "set": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","revision"]]}
+  },
+  "set-key-field": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]}
+  },
+  "set-key-fields": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]}
+  },
+  "stamp": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["minted"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["minted"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["minted"]]}
+  },
+  "status": {
+    "refusal": {"code":"not_found","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["complete","diagnostics","git","ok","paths","receipts","receipts_read_at","status"]}
+  },
+  "update-item": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["collection_revision","id","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["collection_revision","id","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["collection_revision","id","revision"]]}
+  },
+  "verify-delete": {
+    "refusal": {"code":"invalid_delete_receipt","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["dropped","ok","status","version"]}
+  },
+  "write": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["revision"]]}
+  }
+}

@@ -39,7 +39,7 @@ Doctor exit 2 carries an incomplete report; doctor never writes.
   replay                       {\"bundle\"} replay without live source/config reads
   drilldown                    {\"query\", \"fingerprint\", \"group\", \"measure\"}
   write                        {\"path\", \"ops\": [...], \"preview\"?, \"message\"?, \"session\"?}
-                               single-file batch
+                               single-file batch; add_key_yaml and set_key_yaml are batch-only
   set | insert | delete | stamp | update-item | insert-item | append | add-key
   set-key-field | set-key-fields | delete-key | append-key-item
   | rejoin | adopt-stay | refresh | replace-in-section | remove-paragraph-in-section
@@ -440,14 +440,23 @@ mod tests {
         .unwrap();
         let expected =
             variants(serde_json::from_value::<Request>(json!({"op":"__unknown"})).unwrap_err());
+        let expected_ops = variants(
+            serde_json::from_value::<markrivet_core::edit::Op>(json!({"op":"__unknown"}))
+                .unwrap_err(),
+        );
         let usage: BTreeSet<_> = USAGE.split_whitespace().collect();
         let mut seen = BTreeSet::new();
+        let mut seen_ops = BTreeSet::new();
+        let mut commands = BTreeSet::new();
         for case in cases {
             let command = case["command"].as_str().unwrap();
+            assert!(
+                commands.insert(command.to_owned()),
+                "duplicate command: {command}"
+            );
             assert!(usage.contains(command), "missing USAGE entry: {command}");
             let input = case["input"].clone();
-            // run() deliberately uses a bounded, duplicate-aware transport
-            // parser for verify-delete, before the general build() path.
+            // verify-delete has its own bounded, duplicate-aware transport parser.
             let request = if command == "verify-delete" {
                 Request::VerifyDelete {
                     request: markrivet_core::delete_receipt::parse_request(
@@ -456,16 +465,67 @@ mod tests {
                     .unwrap(),
                 }
             } else {
-                build(command, input).unwrap_or_else(|e| panic!("{command}: {e}"))
+                build(command, input.clone()).unwrap_or_else(|e| panic!("{command}: {e}"))
             };
-            let op = serde_json::to_value(request).unwrap()["op"]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            assert_eq!(op, command.replace('-', "_"));
-            assert!(seen.insert(op));
+            let wire = serde_json::to_value(request).unwrap();
+            if let Some(op) = case["write_op"].as_str() {
+                assert_eq!(wire["op"], "write");
+                assert_eq!(wire["path"], input["path"]);
+                assert_eq!(wire["ops"].as_array().unwrap().len(), 1);
+                assert_eq!(wire["ops"][0]["op"], op);
+                assert_eq!(op, command.replace('-', "_"));
+                assert!(seen_ops.insert(op.to_owned()));
+                for (key, value) in input.as_object().unwrap() {
+                    if key != "path" {
+                        assert_eq!(wire["ops"][0][key], *value, "{command}: {key}");
+                    }
+                }
+                let mut enriched = input.clone();
+                for (key, value) in [
+                    ("preview", json!(true)),
+                    ("lock_timeout_ms", json!(123)),
+                    ("message", json!("synthetic message")),
+                    ("session", json!("agent/example")),
+                    ("require_commit", json!(true)),
+                    ("policy_guard", json!("synthetic policy")),
+                ] {
+                    enriched[key] = value;
+                }
+                let lifted =
+                    serde_json::to_value(build(command, enriched.clone()).unwrap()).unwrap();
+                for key in [
+                    "path",
+                    "preview",
+                    "lock_timeout_ms",
+                    "message",
+                    "session",
+                    "require_commit",
+                    "policy_guard",
+                ] {
+                    assert_eq!(lifted[key], enriched[key], "{command}: {key}");
+                    assert!(lifted["ops"][0].get(key).is_none(), "{command}: {key}");
+                }
+            } else {
+                let op = wire["op"].as_str().unwrap().to_owned();
+                assert_eq!(op, command.replace('-', "_"));
+                assert!(seen.insert(op));
+            }
         }
         assert_eq!(seen, expected, "update the shared request contract table");
+        assert!(USAGE.contains("add_key_yaml and set_key_yaml are batch-only"));
+        // These two operations deliberately have no single-operation CLI command.
+        for op in ["add_key_yaml", "set_key_yaml"] {
+            assert!(
+                build(&op.replace('_', "-"), json!({}))
+                    .unwrap_err()
+                    .contains("unknown command")
+            );
+            assert!(seen_ops.insert(op.to_owned()));
+        }
+        assert_eq!(
+            seen_ops, expected_ops,
+            "update the single-op request contract"
+        );
         let errors = variants(serde_json::from_value::<ErrorCode>(json!("__unknown")).unwrap_err());
         let docs = include_str!("../../../docs/usage.md");
         for code in errors {

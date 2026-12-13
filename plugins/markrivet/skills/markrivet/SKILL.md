@@ -56,7 +56,9 @@ another way.
    check before you do anything else.
 6. **Change the smallest unit.** Change an item, not its section. Change one
    frontmatter key, not the frontmatter block. Put the changes to one file that
-   belong together in one `write` batch.
+   belong together in one `write` batch. `add_key_yaml` and `set_key_yaml`
+   are batch-only: send them inside `write.ops`, including for a single
+   operation.
 7. **Read what the response reports.** `dropped` lists stays that a write removed.
    For every write but `delete`, `ops[n].dropped_links` lists link destinations
    that the file no longer holds. `dangling_citations` lists other places that
