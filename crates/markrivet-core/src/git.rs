@@ -733,18 +733,10 @@ impl Fence {
         if !meta.is_file() {
             return Err(std::io::Error::other("fence is not a regular file"));
         }
-        let unsupported = |e| std::io::Error::new(std::io::ErrorKind::Unsupported, e);
-        crate::fs::fault("move_fence_birth").map_err(unsupported)?;
-        let birth = meta
-            .created()
-            .map_err(unsupported)?
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| unsupported(std::io::Error::other(e)))?;
         Ok(Self {
             dev: meta.dev(),
             ino: meta.ino(),
-            btime_ns: u64::try_from(birth.as_nanos())
-                .map_err(|e| unsupported(std::io::Error::other(e)))?,
+            btime_ns: fence_birth_time(file.as_raw_fd())?,
         })
     }
 
@@ -974,15 +966,12 @@ fn fstat_fd(fd: RawFd) -> std::io::Result<libc::stat> {
     Ok(st)
 }
 
-/// Birth time on the held `.git` directory, checked before creating anything:
-/// a filesystem without it cannot host a fence.
-fn birth_supported(dir: RawFd) -> std::io::Result<()> {
+/// Birth time on a held directory or fence inode. Check the directory before
+/// creating anything: a filesystem without birth time cannot host a fence.
+fn fence_birth_time(fd: RawFd) -> std::io::Result<u64> {
     let unsupported = |e| std::io::Error::new(std::io::ErrorKind::Unsupported, e);
     crate::fs::fault("move_fence_birth").map_err(unsupported)?;
-    std::fs::metadata(format!("/proc/self/fd/{dir}"))?
-        .created()
-        .map_err(unsupported)
-        .map(drop)
+    crate::fs::birth_time_ns(fd).map_err(unsupported)
 }
 
 impl IndexLock {
@@ -1012,7 +1001,7 @@ impl IndexLock {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io(e)),
         }
-        birth_supported(at).map_err(|e| {
+        fence_birth_time(at).map_err(|e| {
             if e.kind() == std::io::ErrorKind::Unsupported {
                 FenceError::Unsupported(e)
             } else {

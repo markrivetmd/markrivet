@@ -28,6 +28,24 @@ pub fn git(dir: &Path, home: &Path, args: &[&str]) -> std::process::Command {
     cmd
 }
 
+/// Independent birth-time oracle using GNU stat, including nanoseconds.
+#[allow(dead_code)] // This module is compiled separately into each test binary.
+pub fn birth_time_ns(path: &Path) -> u64 {
+    let out = std::process::Command::new("stat")
+        .args(["--printf=%W %w", "--"])
+        .arg(path)
+        .env("LC_ALL", "C")
+        .output()
+        .expect("GNU stat for the fence birth-time assertion");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let (seconds, date) = text.split_once(' ').unwrap();
+    let fraction = date.split_once('.').expect("birth-time nanoseconds").1;
+    let nanos = fraction.split_whitespace().next().unwrap();
+    assert_eq!(nanos.len(), 9, "{text}");
+    seconds.parse::<u64>().unwrap() * 1_000_000_000 + nanos.parse::<u64>().unwrap()
+}
+
 /// Reserve a fixture and its sidecars until the allocating test thread exits.
 /// The container owns sibling homes, pause handshakes and renamed roots too.
 pub fn scratch(name: &str) -> PathBuf {

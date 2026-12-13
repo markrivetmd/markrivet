@@ -28,11 +28,7 @@ pub(super) fn fence(s: &MoveStore) {
     assert_eq!(records[0]["fence"]["ino"], meta.ino());
     assert_eq!(
         records[0]["fence"]["btime_ns"],
-        meta.created()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos() as u64
+        common::birth_time_ns(&s.root.join(".git/index.lock"))
     );
     for path in [A, B] {
         let (ok, out) = s.git_try(&["commit", "-qm", "must not split", "--", path]);

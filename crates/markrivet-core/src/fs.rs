@@ -183,6 +183,70 @@ pub(crate) fn rename_noreplace(
     }
 }
 
+// Linux UAPI bit, also needed on musl where the pinned libc omits it.
+const STATX_BTIME: u32 = 0x0800;
+
+// Linux's fixed 256-byte statx ABI, retaining only the birth-time fields.
+// libc exposes its statx struct only on GNU targets, so this layout is shared
+// by GNU and musl. The opaque regions include every other field and reserve.
+#[repr(C)]
+struct BirthStat {
+    mask: u32,
+    before_birth: [u8; 76],
+    seconds: i64,
+    nanoseconds: u32,
+    after_birth: [u8; 164],
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<BirthStat>() == 256);
+    assert!(std::mem::offset_of!(BirthStat, seconds) == 80);
+    assert!(std::mem::offset_of!(BirthStat, nanoseconds) == 88);
+};
+
+impl BirthStat {
+    fn nanos(&self) -> std::io::Result<u64> {
+        let unsupported = || {
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "filesystem birth time is unavailable or outside the fence timestamp range",
+            )
+        };
+        if self.mask & STATX_BTIME == 0 || self.nanoseconds >= 1_000_000_000 {
+            return Err(unsupported());
+        }
+        u64::try_from(self.seconds)
+            .ok()
+            .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+            .and_then(|nanos| nanos.checked_add(u64::from(self.nanoseconds)))
+            .ok_or_else(unsupported)
+    }
+}
+
+/// Birth time of the held inode, including an unlinked file, without pathname lookup.
+/// Missing or unrepresentable birth time is unsupported; never substitute another clock.
+pub(crate) fn birth_time_ns(fd: RawFd) -> std::io::Result<u64> {
+    fault_errno("statx_birth")?;
+    // SAFETY: every field is an integer or byte array, for which all-zero is valid.
+    let mut stat: BirthStat = unsafe { std::mem::zeroed() };
+    // SAFETY: the empty pathname is terminated; stat is an aligned, writable
+    // 256-byte kernel statx buffer. AT_EMPTY_PATH selects the held descriptor.
+    let ret = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            fd,
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            STATX_BTIME,
+            &mut stat as *mut BirthStat,
+        )
+    };
+    if ret != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    stat.nanos()
+}
+
 fn open_at(
     dir: RawFd,
     name: &CStr,
@@ -2225,6 +2289,90 @@ pub fn glob_reachable(pattern: &str, dir: &str) -> bool {
     walk(&p, &s)
 }
 
+#[cfg(test)]
+mod birth_time_tests {
+    use super::*;
+
+    #[test]
+    fn birth_time_rejects_absent_invalid_and_overflowing_fields() {
+        let mut stat = BirthStat {
+            mask: STATX_BTIME,
+            before_birth: [0; 76],
+            seconds: 1,
+            nanoseconds: 2,
+            after_birth: [0; 164],
+        };
+        assert_eq!(stat.nanos().unwrap(), 1_000_000_002);
+        for (mask, seconds, nanoseconds) in [
+            (0, 1, 2),
+            (STATX_BTIME, -1, 0),
+            (STATX_BTIME, 1, 1_000_000_000),
+            (STATX_BTIME, i64::MAX, 0),
+            (
+                STATX_BTIME,
+                (u64::MAX / 1_000_000_000) as i64,
+                (u64::MAX % 1_000_000_000 + 1) as u32,
+            ),
+        ] {
+            stat.mask = mask;
+            stat.seconds = seconds;
+            stat.nanoseconds = nanoseconds;
+            assert_eq!(
+                stat.nanos().unwrap_err().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+        }
+    }
+
+    #[test]
+    fn birth_time_uses_the_held_inode_after_rename_replacement_and_unlink() {
+        let root = crate::test_support::scratch("statx-held");
+        let path = root.join("held.md");
+        let moved = root.join("moved.md");
+        fs::write(&path, b"held bytes").unwrap();
+        let held = File::open(&path).unwrap();
+        let expected = crate::test_support::birth_time_ns(&path);
+        assert_eq!(birth_time_ns(held.as_raw_fd()).unwrap(), expected);
+        fs::rename(&path, &moved).unwrap();
+        fs::write(&path, b"replacement bytes").unwrap();
+        assert_eq!(birth_time_ns(held.as_raw_fd()).unwrap(), expected);
+        fs::remove_file(&moved).unwrap();
+        assert_eq!(birth_time_ns(held.as_raw_fd()).unwrap(), expected);
+        assert_eq!(fs::read(&path).unwrap(), b"replacement bytes");
+        let dir = File::open(&root).unwrap();
+        assert_eq!(
+            birth_time_ns(dir.as_raw_fd()).unwrap(),
+            crate::test_support::birth_time_ns(&root)
+        );
+        assert_eq!(
+            birth_time_ns(-1).unwrap_err().raw_os_error(),
+            Some(libc::EBADF)
+        );
+    }
+
+    #[test]
+    #[cfg(target_env = "gnu")]
+    fn birth_time_layout_matches_the_libc_kernel_buffer() {
+        assert_eq!(STATX_BTIME, libc::STATX_BTIME);
+        assert_eq!(
+            std::mem::size_of::<BirthStat>(),
+            std::mem::size_of::<libc::statx>()
+        );
+        assert_eq!(
+            std::mem::align_of::<BirthStat>(),
+            std::mem::align_of::<libc::statx>()
+        );
+        assert_eq!(
+            std::mem::offset_of!(BirthStat, seconds),
+            std::mem::offset_of!(libc::statx, stx_btime)
+        );
+        assert_eq!(
+            std::mem::offset_of!(BirthStat, nanoseconds),
+            std::mem::offset_of!(libc::statx, stx_btime)
+                + std::mem::offset_of!(libc::statx_timestamp, tv_nsec)
+        );
+    }
+}
 #[cfg(test)]
 mod read_tests {
     use super::*;

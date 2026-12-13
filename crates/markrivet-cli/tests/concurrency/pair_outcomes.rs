@@ -747,6 +747,8 @@ fn pair_preparation_failure_after_the_entry_exists_keeps_it_and_the_record() {
     // hook just before the failing step.
     let cases = [
         ("move_fence_created", "move_fence_birth@2"),
+        ("move_fence_created", "statx_birth@2=ENOSYS"),
+        ("move_fence_created", "statx_birth@2=EINVAL"),
         ("move_fence_identified", "move_fence_staging_sync"),
     ];
     for (point, fault) in cases {
@@ -767,10 +769,19 @@ fn pair_preparation_failure_after_the_entry_exists_keeps_it_and_the_record() {
             assert_eq!(record["op"], op, "{case}: {record}");
             assert!(record["fence"].is_null(), "{case}: nothing was published");
             let message = out["error"]["message"].as_str().unwrap();
-            assert!(
-                message.contains(&format!("injected {fault} fault")),
-                "{message}"
-            );
+            if fault.contains('=') {
+                let errno = if fault.ends_with("ENOSYS") {
+                    libc::ENOSYS
+                } else {
+                    libc::EINVAL
+                };
+                assert!(message.contains(&format!("os error {errno}")), "{message}");
+            } else {
+                assert!(
+                    message.contains(&format!("injected {fault} fault")),
+                    "{message}"
+                );
+            }
             assert!(message.contains(&format!("rivet-fence-{op}")), "{message}");
             assert!(message.contains("writers stopped"), "{message}");
             assert!(message.contains("commit-pending"), "{message}");
@@ -1051,6 +1062,21 @@ fn p1_unsupported_no_replace_rename_refuses_before_any_record() {
         assert_eq!(code, 0, "{errno}: {out}");
         let out = s.recover(json!({}), &[]);
         assert_eq!(out["unresolved"], 0, "{errno}: {out}");
+    }
+}
+
+#[test]
+fn statx_birth_errors_refuse_before_publication_and_preserve_the_documents() {
+    for errno in ["EINVAL", "ENOSYS"] {
+        let s = fixture(&format!("pair-statx-birth-{errno}"));
+        let before = untouched(&s);
+        let fault = format!("statx_birth={errno}");
+        let (code, out) = s.run("__test-pair", json!({}), &[("RIVET_TEST_FAULT", fault)]);
+        refused_unpublished(&s, code, &out, &before);
+        assert_eq!(out["error"]["move_reason"], "fence_unsupported", "{out}");
+        let (code, out) = s.set(&s.items()[0], "[x] Unrelated after the refusal.", &[]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(s.recover(json!({}), &[])["unresolved"], 0);
     }
 }
 

@@ -6,6 +6,8 @@ use std::process::{Child, Command, Stdio};
 #[path = "../../../test-support/mod.rs"]
 mod test_support;
 use std::time::{Duration, Instant};
+#[allow(unused_imports)] // Only the fence assertions use this shared helper.
+pub use test_support::birth_time_ns;
 #[allow(unused_imports)] // Only the Git fixture binaries use this shared helper.
 pub use test_support::git as git_command;
 pub use test_support::scratch;
