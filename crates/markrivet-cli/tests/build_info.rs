@@ -161,6 +161,9 @@ fn cargo_rebuilds_when_an_archive_becomes_a_checkout() {
         "[workspace]\nmembers=['crates/markrivet-cli']\nresolver='3'\n",
     )
     .unwrap();
+    // Start from this workspace's locked versions. A fresh resolve would refuse any of
+    // them that has since been yanked, and offline it has no other version to use.
+    std::fs::write(f.0.join("Cargo.lock"), include_str!("../../../Cargo.lock")).unwrap();
     std::fs::write(f.0.join(".git_archival.txt"), format!("{SOURCE}\n")).unwrap();
     std::fs::write(dir.join("Cargo.toml"), "[package]\nname='build-info-probe'\nversion='0.0.0'\nedition='2024'\n[build-dependencies]\nserde_json='1'\n").unwrap();
     std::fs::write(dir.join("build.rs"), include_str!("../build.rs")).unwrap();
