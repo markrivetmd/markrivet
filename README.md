@@ -76,7 +76,8 @@ frontmatter. The examples here use a task tracker, the busiest case.
   body and every other file in the bundle kept its bytes. Rivet reads and
   writes the frontmatter; it does not compute trust tiers or create concepts.
 - **Frontmatter**: single-line scalars and calendar dates are read and
-  written in place; empty values, lists and mappings are read as JSON. `set`
+  written in place; empty values, lists and mappings are read as JSON, and a
+  block scalar (`|`, `>`) as its text, which no write changes. `set`
   refuses lists and mappings as targets. `add_key_yaml` and `set_key_yaml`
   copy a caller's exact single-line scalar or flat flow-list token, keeping
   or removing the line's trailing comment. `append_key_item` appends one flat

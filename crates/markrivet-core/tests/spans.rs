@@ -105,7 +105,25 @@ fn unsupported_yaml_returns_no_partial_fields() {
         "<<: value",
         "x: !foo value",
         "x: 1\nx: 2",
-        "x: |\n  text",
+        // Multiline plain and quoted scalars, which nothing marks as such.
+        "x: one\n  two",
+        "x: 'one\n  two'",
+        // A block scalar YAML refuses, or one behind a tag or an anchor.
+        "x: |2\n text",
+        "x: |0\n  text",
+        "x: |\n\ttext",
+        "x: |\n  text\n \tmore",
+        "x: !!str |\n  text",
+        "x: &a |\n  text",
+        "<<: |\n  text",
+        "x: |\n  text\nx: |\n  text",
+        // YAML 1.1 ends the line at each of these and 1.2 does not.
+        "x: |\n  a\u{85}b",
+        "x: |\n  a\u{2028}b",
+        "x: |\n  a\u{2029}b",
+        "x: | # a\u{2028}b\n  text",
+        "x: |\n  a\u{feff}b",
+        "x: >\n  a\u{7f}b",
         // What is refused at the top level is refused at any depth.
         "x:\n  a: &y 1",
         "x:\n  a: *y",
@@ -115,6 +133,8 @@ fn unsupported_yaml_returns_no_partial_fields() {
         "x: {a: 1, a: 2}",
         "x:\n- {by: a, by: b}",
         "x:\n  a: |\n    text",
+        "x:\n- |\n  text",
+        "x:\n  - a: >-\n      text",
         "x:\n  a: 0x20",
         "x: [01]",
         // A scalar continuing onto the next line is folded by YAML into one
@@ -355,6 +375,76 @@ fn structured_frontmatter_is_read_but_not_writable() {
     // than read, and the refusal is an ordinary diagnostic, not a crash.
     let deep = format!("---\nx: {}a{}\n---\nbody\n", "[".repeat(64), "]".repeat(64));
     assert!(!inspect(&deep).diagnostics.is_empty());
+}
+
+/// A block scalar as a top-level key's value reads as the text PyYAML
+/// decodes, with LF and CRLF, and is refused wherever PyYAML refuses it. The
+/// reference is `fixtures/yaml/block-scalars.json`.
+#[test]
+fn block_scalars_read_as_the_reference_reads_them() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/yaml/block-scalars.json")).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert!(cases.len() > 400);
+    for case in cases {
+        let payload = case["payload"].as_str().unwrap();
+        for eol in ["\n", "\r\n"] {
+            let source = format!("---\n{payload}---\nbody\n").replace('\n', eol);
+            let r = inspect(&source);
+            if case["value"].is_null() {
+                assert!(!r.diagnostics.is_empty(), "accepted {source:?}");
+                assert!(r.frontmatter.is_empty());
+                continue;
+            }
+            assert!(r.diagnostics.is_empty(), "{source:?}: {:?}", r.diagnostics);
+            let field = &r.frontmatter[0];
+            assert_eq!(field.value, case["value"], "{source:?}");
+            assert!(!field.writable, "{source:?}");
+            // The field is its header and content lines, and the next key is
+            // still its own.
+            let line = field.line.slice(&source).unwrap();
+            assert!(line.starts_with("k: ") && !line.ends_with(['\n', '\r']));
+            assert_eq!(field.span.slice(&source), Some(&line[3..]), "{source:?}");
+            let after = payload.ends_with("\nafter: 1\n");
+            assert_eq!(r.frontmatter.len(), 1 + usize::from(after), "{source:?}");
+            assert!(!after || r.frontmatter[1].writable);
+        }
+    }
+}
+
+/// The field's extent is what a guard covers, so content that looks like a
+/// comment is inside it and a comment after the content is not.
+#[test]
+fn a_block_scalar_extent_is_its_content_and_no_comment_after_it() {
+    for (field, rest) in [
+        ("k: |\n  a\n  # text", "# comment\nafter: 1"),
+        ("k: |\n    a", "  # comment\nafter: 1"),
+        ("k: >-  # note\n  a: 1\n  - b", "after: 1"),
+        ("k: |", "# comment\nafter: 1"),
+        ("'a: |': |1\n  a", "after: 1"),
+    ] {
+        for eol in ["\n", "\r\n"] {
+            let source = format!("---\n{field}\n{rest}\n---\nbody\n").replace('\n', eol);
+            let r = inspect(&source);
+            assert!(r.diagnostics.is_empty(), "{source:?}: {:?}", r.diagnostics);
+            assert_eq!(
+                r.frontmatter[0].line.slice(&source),
+                Some(field.replace('\n', eol).as_str())
+            );
+            assert_eq!(r.frontmatter[1].key, "after");
+        }
+    }
+}
+
+/// Recognition ends frontmatter at a blank line, so a block scalar with one
+/// in its content leaves the file with no frontmatter, as any field does.
+#[test]
+fn a_blank_line_in_a_block_scalar_means_no_frontmatter() {
+    for blank in ["", "  ", "    "] {
+        let source = format!("---\nnow: old\nk: |\n  a\n{blank}\n  b\n---\nbody\n");
+        let r = inspect(&source);
+        assert!(r.frontmatter.is_empty(), "{source:?}");
+    }
 }
 
 /// A duplicated top-level key is the one frontmatter refusal whose fix is an

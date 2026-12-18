@@ -1997,3 +1997,72 @@ fn the_records_walkthrough_passes() {
     );
     assert!(text.ends_with("walkthrough ok\n"), "{text}");
 }
+
+/// A block scalar in a record's frontmatter: typed reads decode it, a write
+/// to another field lands beside it, and no field write reaches it, a removal
+/// and an unchanged value included.
+#[test]
+fn a_record_with_a_block_scalar_reads_and_takes_writes_to_its_other_fields() {
+    let root = records("record-block-scalar");
+    let path = "bundle/folded.md";
+    for nl in ["\n", "\r\n"] {
+        let text = "---\ntype: >-\n  Metric\nnote: |\n  rank: 9\n  # text\nrank: 1\nstatus: draft\nreviewed: >-\n  2026-11-02\n---\n# Folded\n\nBody.\n"
+            .replace('\n', nl);
+        put(&root, path, &text);
+        let out = query(
+            &root,
+            json!({"collection": "concepts", "where": [{"field": "kind", "op": "eq", "value": "Metric"}]}),
+        );
+        assert!(paths(&out).contains(&path.to_string()), "{out}");
+        let item = out["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["path"] == path)
+            .unwrap();
+        assert_eq!(item["fields"]["reviewed"], "2026-11-02", "{item}");
+        assert!(findings(&doctor(&root, json!({})), path).is_empty());
+
+        update(
+            &root,
+            path,
+            json!({"rank": 2, "status": null, "pinned": true}),
+        );
+        let after = text
+            .replacen(
+                &format!("{nl}rank: 1{nl}status: draft"),
+                &format!("{nl}rank: 2"),
+                1,
+            )
+            .replacen(
+                &format!("  2026-11-02{nl}"),
+                &format!("  2026-11-02{nl}pinned: true{nl}"),
+                1,
+            );
+        assert_eq!(read(&root, path), after);
+
+        for set in [
+            json!({"reviewed": "2026-12-01"}),
+            json!({"reviewed": "2026-11-02"}),
+            json!({"reviewed": null}),
+            json!({"rank": 3, "reviewed": null}),
+        ] {
+            let out = refuse(
+                &root,
+                "update-item",
+                json!({"path": path, "collection": "concepts", "set": set,
+                    "guard": record_guard(&root, path, "concepts")}),
+                "unsupported_syntax",
+            );
+            assert!(message(&out).contains("holds a block scalar"), "{out}");
+        }
+    }
+    // A key of another type reads as invalid, never coerced from the text.
+    put(
+        &root,
+        path,
+        "---\ntype: Metric\nrank: |\n  1\n---\n# Folded\n",
+    );
+    let out = doctor(&root, json!({}));
+    assert_eq!(findings(&out, path)[0]["code"], "invalid_item", "{out}");
+}

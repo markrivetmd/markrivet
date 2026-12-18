@@ -3,14 +3,16 @@
 //! boundaries preserve quotes and comments.
 //!
 //! Single-line scalars are writable. Empty values and collections of scalars
-//! (flow or block, sequences or mappings, nested) are readable. A mapping's
+//! (flow or block, sequences or mappings, nested) are readable, and so is a
+//! literal or folded block scalar as a top-level key's whole value, which no
+//! operation writes ([`Scalar::is_block_scalar`]). A mapping's
 //! immediate scalar fields can be rewritten through their exact source spans;
 //! whole collections remain unavailable to `set`. The raw YAML writes copy a
 //! caller's single-line scalar or flat flow-sequence token into one key line,
 //! read through [`key_line_token`] rather than the read spans. An item append
 //! locates its site in a sequence of flat mappings through [`sequence_tail`].
-//! Anchors, aliases, tags, merges, block scalars, multiline scalars and duplicate keys at any depth
-//! stay unsupported.
+//! Anchors, aliases, tags, merges, multiline plain or quoted scalars and duplicate keys at any depth
+//! stay unsupported, and so are block scalars inside a collection.
 use crate::{
     Diagnostic, Span,
     contract::{SyntaxCause, unsupported},
@@ -27,13 +29,25 @@ pub struct Scalar {
     /// Exact value bytes, quotes included.
     pub span: Span,
     /// The field's whole source lines, excluding the last terminator. A block
-    /// list covers its key line and every item line.
+    /// list covers its key line and every item line, a block scalar its key
+    /// line and every content line.
     pub line: Span,
+    /// The scanner's name for a scalar's style, empty for a collection or an
+    /// empty value.
     pub style: String,
     /// A single-line scalar `set` can rewrite in place. Empty values and lists
     /// are read so a document is usable, and refused as `set` targets; the
     /// raw YAML writes decide their own eligibility through `key_line_token`.
     pub writable: bool,
+}
+
+impl Scalar {
+    /// A literal (`|`) or folded (`>`) value: read, and never written. Its
+    /// content can hold lines that look like comments, keys or entries, so no
+    /// rule that works on a field's lines applies to it.
+    pub(crate) fn is_block_scalar(&self) -> bool {
+        matches!(self.style.as_str(), "Literal" | "Folded")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -379,7 +393,7 @@ fn scalars(payload: &str, base: usize) -> Result<Vec<Scalar>, Unreadable> {
         let fail = move || Unreadable {
             diagnostic: unsupported(
                 "frontmatter supports only unique keys whose values are single-line \
-                 JSON-compatible scalars, or lists and mappings of them",
+                 JSON-compatible scalars, lists and mappings of them, or block scalars",
                 Some(whole),
             ),
             at: offset,
@@ -394,13 +408,23 @@ fn scalars(payload: &str, base: usize) -> Result<Vec<Scalar>, Unreadable> {
             i += 1;
             continue;
         }
+        // A block scalar's content is text whatever it looks like, so its
+        // extent comes from indentation alone, before any rule below that
+        // reads a line as a comment, an entry or a key.
+        let block = match block_header(line) {
+            Some(header) => {
+                let (value, taken) = header.read(&raws[i..]).ok_or_else(fail)?;
+                Some((header, value, taken))
+            }
+            None => None,
+        };
         // A `key: scalar` line is a whole field, so nothing after it belongs
         // to it: an indented comment under one is a comment, not a value.
         // Only a key YAML left open takes continuation lines, and a
         // continuation is a block sequence entry or an indented line.
         let single = parse_line(line);
-        let mut last = i;
-        while single.is_none() && last + 1 < raws.len() {
+        let mut last = block.as_ref().map_or(i, |(_, _, taken)| i + taken);
+        while block.is_none() && single.is_none() && last + 1 < raws.len() {
             let next = raws[last + 1].2;
             let indent = &next[..next.len() - next.trim_start_matches([' ', '\t']).len()];
             // YAML forbids a tab in block indentation, and the scanner does
@@ -426,9 +450,17 @@ fn scalars(payload: &str, base: usize) -> Result<Vec<Scalar>, Unreadable> {
             end: raws[last].0 + raws[last].2.len(),
         };
         let text = &payload[field.start - base..field.end - base];
-        let (key, value, span, style, writable) = match single {
-            Some((k, v, s, y)) => (k, v, s, y, true),
-            None => parse_readonly(text)
+        let (key, value, span, style, writable) = match (block, single) {
+            (Some((header, value, _)), _) => {
+                let span = Span {
+                    start: header.start,
+                    end: text.len(),
+                };
+                let style = format!("{:?}", header.style);
+                (header.key, Value::String(value), span, style, false)
+            }
+            (None, Some((k, v, s, y))) => (k, v, s, y, true),
+            (None, None) => parse_readonly(text)
                 .map(|p| (p.key, p.value, p.span, String::new(), false))
                 .ok_or_else(fail)?,
         };
@@ -458,6 +490,136 @@ fn scalars(payload: &str, base: usize) -> Result<Vec<Scalar>, Unreadable> {
         i = last + 1;
     }
     Ok(fields)
+}
+
+/// A key line whose value opens a literal or folded block scalar.
+struct BlockHeader {
+    key: String,
+    style: TScalarStyle,
+    /// Where the `|` or `>` sits in the line.
+    start: usize,
+    /// The explicit indentation indicator.
+    indent: Option<usize>,
+    /// `+` or `-`; `None` clips.
+    chomp: Option<char>,
+}
+
+/// Read `key: |` or `key: >` with its indicators and an optional comment.
+/// `None` when the line is anything else, a header YAML refuses included.
+fn block_header(line: &str) -> Option<BlockHeader> {
+    if line.starts_with([' ', '\t']) {
+        return None;
+    }
+    let mut scanner = Scanner::new(line.chars());
+    let mut tokens = vec![];
+    while let Some(token) = scanner.next_token().ok()? {
+        tokens.push(token.1);
+    }
+    let [
+        TokenType::StreamStart(_),
+        TokenType::BlockMappingStart,
+        TokenType::Key,
+        TokenType::Scalar(key_style, key),
+        TokenType::Value,
+        TokenType::Scalar(style @ (TScalarStyle::Literal | TScalarStyle::Folded), _),
+        TokenType::BlockEnd,
+        TokenType::StreamEnd,
+    ] = tokens.as_slice()
+    else {
+        return None;
+    };
+    if !string_key(key_style, key) {
+        return None;
+    }
+    let (key_end, start) = value_start(line)?;
+    let mut rest = line[start..].strip_prefix(['|', '>'])?;
+    let (mut indent, mut chomp) = (None, None);
+    // One of each at most, in either order.
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '1'..='9' if indent.is_none() => indent = Some(usize::from(c as u8 - b'0')),
+            '+' | '-' if chomp.is_none() => chomp = Some(c),
+            _ => break,
+        }
+        rest = &rest[1..];
+    }
+    // YAML allows a tab around the indicators and PyYAML refuses one, so a
+    // header holding one is not read.
+    let tab = line[key_end..start].contains('\t') || rest.trim_start_matches(' ').starts_with('\t');
+    (!tab && trailing_comment(rest)).then(|| BlockHeader {
+        key: key.clone(),
+        style: *style,
+        start,
+        indent,
+        chomp,
+    })
+}
+
+impl BlockHeader {
+    /// The decoded value and how many of the lines after the key's it takes,
+    /// given the payload's (offset, raw line, line) entries from the key's
+    /// line on. The scanner is not asked: it reads an empty block scalar as a
+    /// line break, and a field's extent leaves out the last terminator, which
+    /// chomping needs. `None` for anything YAML refuses or two YAML versions
+    /// read differently.
+    fn read(&self, raws: &[(usize, &str, &str)]) -> Option<(String, usize)> {
+        fn exact(raw: &str) -> Option<&str> {
+            let line = raw.strip_suffix('\n')?;
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            // YAML 1.1 breaks a line at the last three and 1.2 does not.
+            let refused =
+                |c| invalid_unquoted(c) || matches!(c, '\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+            (!line.contains(refused)).then_some(line)
+        }
+        let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
+        exact(raws[0].1)?;
+        let mut content: Vec<&str> = vec![];
+        let mut indent = self.indent;
+        let mut after = None;
+        for (_, raw, _) in &raws[1..] {
+            let line = exact(raw)?;
+            // Recognition refuses a payload holding one, so how blank lines
+            // fold and chomp is never decided here.
+            if line.bytes().all(ascii_ws) {
+                return None;
+            }
+            // Content sits at least one column in, at the first line's
+            // indentation when the header names none.
+            let indent = *indent.get_or_insert(spaces(line).max(1));
+            if spaces(line) < indent {
+                after = Some(line);
+                break;
+            }
+            content.push(&line[indent..]);
+        }
+        // Less indented than the content, only a comment may still be
+        // indented; a tab is never indentation.
+        if after.is_some_and(|line| {
+            line.starts_with('\t')
+                || (line.starts_with(' ') && !line.trim_start_matches(' ').starts_with('#'))
+        }) {
+            return None;
+        }
+        let mut value = String::new();
+        for (n, line) in content.iter().enumerate() {
+            if n > 0 {
+                // Folding joins two lines with a space unless either is more
+                // indented than the content.
+                let deeper = |l: &str| l.starts_with([' ', '\t']);
+                let folds = matches!(self.style, TScalarStyle::Folded)
+                    && !deeper(content[n - 1])
+                    && !deeper(line);
+                value.push(if folds { ' ' } else { '\n' });
+            }
+            value.push_str(line);
+        }
+        // With no blank line to keep, `+` and the default both end the value
+        // with the last content line's own break.
+        if !content.is_empty() && self.chomp != Some('-') {
+            value.push('\n');
+        }
+        Some((value, content.len()))
+    }
 }
 
 /// Read a collection or empty value, retaining immediate mapping scalar spans.
@@ -756,6 +918,29 @@ fn decode(style: &TScalarStyle, decoded: &str) -> Option<Value> {
     }
 }
 
+/// Where a `key: value` line's key ends and its value starts, the separator
+/// being the first one outside a quoted key.
+fn value_start(line: &str) -> Option<(usize, usize)> {
+    let key_end = if line.starts_with(['\'', '"']) {
+        quoted_end(line)?
+    } else {
+        line.bytes()
+            .enumerate()
+            .find(|(i, b)| {
+                *b == b':'
+                    && line
+                        .as_bytes()
+                        .get(i + 1)
+                        .is_none_or(|next| matches!(next, b' ' | b'\t'))
+            })
+            .map(|(i, _)| i)?
+    };
+    let colon = key_end + line[key_end..].find(':')?;
+    let after = &line[colon + 1..];
+    let start = line.len() - after.trim_start_matches([' ', '\t']).len();
+    Some((key_end, start))
+}
+
 /// Parse one `key: scalar` line into (key, value, value extent, style).
 fn parse_line(line: &str) -> Option<(String, Value, Span, String)> {
     if line.starts_with([' ', '\t']) {
@@ -783,24 +968,7 @@ fn parse_line(line: &str) -> Option<(String, Value, Span, String)> {
     {
         return None;
     }
-    // Locate the separator outside quoted keys; then scan the exact scalar.
-    let key_end = if line.starts_with(['\'', '"']) {
-        quoted_end(line)?
-    } else {
-        line.bytes()
-            .enumerate()
-            .find(|(i, b)| {
-                *b == b':'
-                    && line
-                        .as_bytes()
-                        .get(i + 1)
-                        .is_none_or(|next| matches!(next, b' ' | b'\t'))
-            })
-            .map(|(i, _)| i)?
-    };
-    let colon = key_end + line[key_end..].find(':')?;
-    let start = colon + 1 + line[colon + 1..].len()
-        - line[colon + 1..].trim_start_matches([' ', '\t']).len();
+    let (key_end, start) = value_start(line)?;
     let tail = &line[start..];
     let quoted = matches!(
         style,

@@ -657,7 +657,7 @@ fn marker_diagnostic_severities_are_defined_and_missing_digest_is_not_provenance
         ),
         (
             "frontmatter",
-            "---\ndescription: |\n  multi\n  line\n---\n## Tasks\n\n- [ ] **One**\n",
+            "---\ndescription: &d |\n  multi\n  line\n---\n## Tasks\n\n- [ ] **One**\n",
             "unsupported_frontmatter",
             "info",
             0,

@@ -1741,7 +1741,8 @@ Removes a top-level key and its whole parsed source lines, including its
 value, inline comments, collection continuation lines and final line ending.
 Trailing standalone comments and all other bytes stay unchanged.
 The guard is that key's own revision. A missing key returns `missing_selector`;
-unsupported YAML and deleting the last key return `unsupported_syntax`.
+unsupported YAML, a block scalar (`|` or `>`) and deleting the last key return
+`unsupported_syntax`.
 Deleting the last key would turn the frontmatter fences into Markdown, so it
 is refused. The response has no replacement key revision. Refusals leave the
 file byte-identical.
@@ -2233,6 +2234,7 @@ writes it:
 | key holds a single-line flow list (`list`) | an array of strings | the token, as `[a, b]` with [value encoding](#supported-syntax-and-limits) for each string | `set_key_yaml` |
 | key holds a block list (`list`) | an array | refused `unsupported_syntax` | |
 | key holds an empty value (scalar types) | a scalar | refused `unsupported_syntax` | `set` |
+| key holds a block scalar (`\|` or `>`) | anything, `null` included | refused `unsupported_syntax` | |
 | `field` source, parent and field present | a scalar | the field's token; sibling fields of one key are one edit of its lines | `set_key_field` |
 | `field` source, parent key or field absent | a scalar | refused `missing_selector` | `set_key_field` |
 | `field` source, parent key or field empty | a scalar | refused `unsupported_syntax` | `set_key_field` |
@@ -3660,9 +3662,22 @@ new engine before adding one.
     block sequence of flat mappings, or adds the key holding it. Other block
     and multiline list writes, editing or removing a list item, and
     whole-mapping replacements are refused.
+  - **Read, never written**: a literal (`|`) or folded (`>`) block scalar as a
+    top-level key's whole value, with any chomping (`-`, `+`) and indentation
+    (`1` to `9`) indicator. `get` returns the text YAML decodes, line breaks as
+    `\n` in a CRLF file too, and the key's guard covers its header and content
+    lines but not a comment after them. `map` lists the key as not writable.
+    Writes to other keys leave its bytes alone; a write or removal aimed at the
+    key is refused with `unsupported_syntax`. To change one, write the value as one
+    quoted line in the file first. As anywhere in frontmatter, a blank line in
+    the content means the file has no frontmatter.
   - **Unsupported**, at any depth: anchors, aliases, merge keys, tags, complex
-    keys, a flow mapping key with no value (`{a, b: c}`), block (`|`, `>`) and
-    multiline scalars, a duplicate key (the diagnostic names it), a plain key
+    keys, a flow mapping key with no value (`{a, b: c}`), a block scalar inside
+    a list or mapping, a plain or quoted scalar spread over lines, a block scalar
+    YAML refuses (content indented less than its indicator says, or with a tab)
+    or whose text YAML versions disagree about (a NEL, U+2028 or U+2029
+    character, which YAML 1.1 reads as a line break), a tab beside its `|` or
+    `>`, a duplicate key (the diagnostic names it), a plain key
     YAML reads as something other than text (`32:`, `0x20:`, `true:`, `~:`;
     quote it to mean the string), and a token only YAML reads as a number
     (`0x20`, `01`, `1_000`, `1:30`, `.nan`, `.5`), which is refused rather than
@@ -3681,7 +3696,7 @@ new engine before adding one.
   | Overlapping stay markers | every read and write | second marker | close each stay marker before the next one opens |
   | MDX-form stay marker | every write | marker start | write the marker as an HTML comment, `<!-- stay:ID -->`, keeping its id |
   | Frontmatter control character | frontmatter | that character | remove the control character |
-  | Frontmatter block scalar (value starts `\|` or `>`) | frontmatter | field's first line, column 1 | write the value as one quoted line |
+  | Unreadable frontmatter block scalar (value starts `\|` or `>`) | frontmatter | field's first line, column 1 | write the value as one quoted line |
   | Frontmatter anchor, alias or tag (value starts `&`, `*` or `!`), or `<<` key | frontmatter | field's first line, column 1 | write the value out, without anchors, aliases, tags or merge keys |
   | Frontmatter duplicate key | frontmatter | second occurrence, column 1 | keep one line for the key |
   | Any other unreadable frontmatter field | frontmatter | field's first line, column 1 | write `key: value` on one line, or a list or mapping of single-line scalars; quote a value meant as text |

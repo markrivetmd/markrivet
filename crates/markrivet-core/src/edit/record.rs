@@ -187,6 +187,9 @@ fn legal(
             "field {name} holds entries, which a record write appends to rather than sets"
         )));
     }
+    if let Some(k) = k {
+        refuse_block_scalar(doc, k)?;
+    }
     if let Some(field) = spec.field.as_deref() {
         if value.is_null() {
             return Err(unsupported(format!(

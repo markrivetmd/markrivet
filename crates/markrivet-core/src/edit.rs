@@ -305,6 +305,25 @@ fn frontmatter_key_lines(doc: &Document, k: usize) -> Span {
     }
 }
 
+/// No operation writes or removes a block scalar. Its content is opaque to
+/// the line rules the key writes share: a content line starting with `#` is
+/// text, and [`frontmatter_key_lines`] would leave it behind as a comment.
+pub(crate) fn refuse_block_scalar(doc: &Document, k: usize) -> Result<(), Diagnostic> {
+    let scalar = &doc.scalars()[k];
+    if !scalar.is_block_scalar() {
+        return Ok(());
+    }
+    Err(err(
+        ErrorCode::UnsupportedSyntax,
+        format!(
+            "frontmatter key {} holds a block scalar (`|` or `>`), which Rivet reads but never \
+             changes or removes: write the value as one quoted line in the file, then read the \
+             key again and retry",
+            scalar.key
+        ),
+    ))
+}
+
 /// Where a new top-level key goes (the payload, whose end it is inserted
 /// at), under the rules every key addition shares: recognized, readable
 /// frontmatter, a plain ASCII key name, and no key of that name yet.
@@ -346,6 +365,7 @@ pub(crate) fn scalar_token(doc: &Document, k: usize, value: &Value) -> Result<Sp
 /// Key `k` when `set` can rewrite its value in place: a single-line scalar,
 /// not an empty value, a list or a mapping.
 pub(crate) fn writable_scalar(doc: &Document, k: usize) -> Result<&yaml::Scalar, Diagnostic> {
+    refuse_block_scalar(doc, k)?;
     let scalar = &doc.scalars()[k];
     if !scalar.writable {
         return Err(err(
@@ -396,6 +416,7 @@ pub(crate) fn mapping_field_site(
     k: usize,
     field: &str,
 ) -> Result<yaml::MappingScalar, Diagnostic> {
+    refuse_block_scalar(doc, k)?;
     let parent = &doc.scalars()[k];
     let mapping = parent.value.as_object().ok_or_else(|| {
         err(
@@ -525,6 +546,7 @@ pub(crate) fn yaml_append(
         append_reads_back(doc, &write, key)?;
         return Ok(write);
     };
+    refuse_block_scalar(doc, k)?;
     let scalar = &fields[k];
     let shape = || {
         err(
@@ -738,6 +760,7 @@ pub(crate) fn key_token_site(
     doc: &Document,
     k: usize,
 ) -> Result<(&str, yaml::KeyLineToken), Diagnostic> {
+    refuse_block_scalar(doc, k)?;
     let scalar = &doc.scalars()[k];
     let shape = || {
         err(
@@ -2732,6 +2755,7 @@ impl<'a> Planner<'a> {
 
     fn delete_key(&mut self, k: usize) -> Result<Change, Diagnostic> {
         let doc = self.doc;
+        refuse_block_scalar(doc, k)?;
         keys_remain(doc.scalars().len() - 1)?;
         let scalar = &doc.scalars()[k];
         let span = frontmatter_key_lines(doc, k);

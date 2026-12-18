@@ -5061,7 +5061,7 @@ fn a_file_blocked_by_its_own_syntax_says_where_and_what_to_write() {
         ),
         (
             "block-literal",
-            b"---\nk: v\ntitle: |\n  y\n---\n# T\n",
+            b"---\nk: v\ntitle: |2\n y\n---\n# T\n",
             3,
             1,
             "write the value as one quoted line",
@@ -5069,7 +5069,7 @@ fn a_file_blocked_by_its_own_syntax_says_where_and_what_to_write() {
         ),
         (
             "block-folded",
-            b"\xef\xbb\xbf---\r\n\"a: b\": >-\r\n  y\r\n---\r\n# T\r\n",
+            b"\xef\xbb\xbf---\r\n\"a: b\": >-\r\n\ty\r\n---\r\n# T\r\n",
             2,
             1,
             "write the value as one quoted line",
@@ -5117,7 +5117,7 @@ fn a_file_blocked_by_its_own_syntax_says_where_and_what_to_write() {
         ),
         (
             "key-starting-like-merge",
-            b"---\n<<name: |\n  y\n---\n# T\n",
+            b"---\n<<name: |\n\ty\n---\n# T\n",
             2,
             1,
             "write the value as one quoted line",

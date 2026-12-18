@@ -153,6 +153,12 @@ Key and field names are literal. A missing parent or field returns
 `missing_selector`; an empty list or duplicate field name returns
 `invalid_request`. A refusal on any field changes nothing.
 
+A key whose value is a block scalar (`key: |` or `key: >` with indented lines
+under it) can be read but not changed or removed: such a write returns
+`unsupported_syntax`. Other keys of the file can still be changed. If that
+value must change, tell the user that it must first be written as one quoted
+line, and stop.
+
 To change several units of one file in one step, send `write` with
 `{"path", "ops": [...]}`. Each op names its `op` in snake case (`update_item`,
 `set_key_field`, `set_key_fields`) and carries its own guard. markrivet checks

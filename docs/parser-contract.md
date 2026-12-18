@@ -72,6 +72,28 @@ checking its complete decoded value and the new scalar's exact extent. This
 keeps flow punctuation inside strings quoted and every neighbouring byte intact.
 Empty values and collection-valued fields remain refused as field write targets.
 
+**Block scalars**: a `|` or `>` scalar that is a top-level key's whole value is
+read and never written. `block_header` takes the key, style and indicators from
+the key's line, and `BlockHeader::read` takes the content lines by indentation
+alone, before any rule that reads a line as a comment, an entry or a key, so
+content that looks like one of those is text. Rivet decodes the value itself:
+the scanner reads an empty block scalar as a line break, and a field's extent
+leaves out the terminator that chomping needs. Lines fold with a space unless
+either is more indented than the content, and the value ends with one `\n`
+unless the header strips it or there is no content; recognition admits no blank line, so `+`
+and the default agree. Expected values are PyYAML's, in
+`tests/fixtures/yaml/block-scalars.json`. The field's extent is the header and
+content lines; a comment after the content, which is less indented, is
+standalone. A header or content YAML refuses, a tab beside the indicators,
+which PyYAML refuses, and NEL, U+2028 and U+2029, which YAML 1.1 reads as line
+breaks and 1.2 does not, make the field unsupported. `Scalar::writable` is
+false, and `refuse_block_scalar` stands in front of every write that names an
+existing key, a removal and a record write's `null` included:
+`frontmatter_key_lines` leaves trailing `#` lines behind as comments, and in a
+block scalar they can be content. Deleting the key after one is refused when an
+indented comment left behind would join its content, because its value would
+change.
+
 **Raw YAML token writes**: `add_key_yaml` and `set_key_yaml` copy a caller's
 token, never rendering one, and decide eligibility per write rather than
 through `Scalar::writable`, which keeps describing `set`. The token is read as
@@ -157,7 +179,8 @@ write on one line.
 
 **Unsupported**, making the whole frontmatter `unsupported` with no partial
 fields, at any depth: aliases, anchors, merges, tags, complex keys, a flow
-mapping key with no value, block and multiline scalars, duplicate keys (a
+mapping key with no value, block scalars inside a collection, plain and quoted
+scalars spread over lines, duplicate keys (a
 top-level one named in the diagnostic), a plain key that does not decode as a
 string on the same terms as a value (so `0x20` and `32`, one integer to YAML,
 never become two JSON keys), and a token only YAML reads as a number (hex,

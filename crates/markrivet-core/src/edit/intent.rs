@@ -977,7 +977,10 @@ impl Expectation {
                     vec![parent.span]
                 }
             }
-            Self::DeletedKey { k, .. } => vec![frontmatter_key_lines(doc, *k)],
+            Self::DeletedKey { k, .. } => {
+                refuse_block_scalar(doc, *k)?;
+                vec![frontmatter_key_lines(doc, *k)]
+            }
             Self::AddKeyYaml { .. } | Self::SetKeyYaml { .. } => {
                 vec![self.yaml_write(doc)?.splice.span]
             }

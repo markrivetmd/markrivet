@@ -920,3 +920,35 @@ fn planning_gate_accepts_only_the_record_guard_for_a_record_change() {
         assert!(error.message.contains("guard subject"), "{error:?}");
     }
 }
+
+/// A removal built without the planner names its key by index, so the gate
+/// refuses a block scalar itself, whichever extent the change claims for it.
+#[test]
+fn planning_gate_refuses_to_delete_a_block_scalar() {
+    let source = "---\nnow: old\ngated_on: |\n  a\n  # text\n---\n# T\n";
+    let doc = Document::parse(source).unwrap();
+    for removed in ["gated_on: |\n  a\n  # text\n", "gated_on: |\n  a\n"] {
+        let start = source.find(removed).unwrap();
+        let change = Change {
+            splices: vec![Splice {
+                span: Span {
+                    start,
+                    end: start + removed.len(),
+                },
+                text: String::new(),
+            }],
+            expectation: Some(Expectation::DeletedKey {
+                k: 1,
+                key: "gated_on".into(),
+                others: frontmatter_others(&doc, Some("gated_on")),
+            }),
+            guard: Some(Guard::new(
+                GuardSubject::Native(Target::FrontmatterKey(1)),
+                &doc.target_revision(Target::FrontmatterKey(1)),
+            )),
+            ..Change::default()
+        };
+        let error = plan(&doc, vec![change]).unwrap_err();
+        assert!(error.message.contains("holds a block scalar"), "{error:?}");
+    }
+}

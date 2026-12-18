@@ -1028,3 +1028,222 @@ fn append_key_item_commits_in_per_write_mode_like_other_key_writes() {
             .contains("  - {by: 'claude/b', at: '2026-11-21T10:00:00+13:00'}\n")
     );
 }
+
+// ---------------------------------------------------------------------------
+// A block scalar beside the key being edited
+
+/// Content holding everything a line rule could mistake for its own.
+const BLOCK_FIELDS: [&str; 5] = [
+    "gated_on: >-\n  Waits on the\n  synthetic release.",
+    "gated_on: |\n  now: not a key\n  - not an entry\n  # not a comment",
+    "gated_on: |+2 # header note\n    deeper\n  # last line is text",
+    "gated_on: >\n \ttab after the indentation",
+    "gated_on: |-",
+];
+
+/// Every key write aimed at another key lands as that edit alone, with the
+/// block scalar first, between keys and last before the closing fence.
+#[test]
+fn key_writes_beside_a_block_scalar_change_only_their_own_key() {
+    let root = project("block-scalar-beside");
+    for block in BLOCK_FIELDS {
+        for place in 0..3 {
+            for nl in ["\n", "\r\n"] {
+                let mut fields = vec![
+                    "now: old # kept\nby: {who: a}",
+                    "log: [{by: a}]\nretired: x",
+                ];
+                fields.insert(place, block);
+                let source = format!(
+                    "---\n{}\n---\n# Widgets\n\n- [ ] Synthetic action.\n",
+                    fields.join("\n")
+                )
+                .replace('\n', nl);
+                std::fs::write(root.join(FILE), source).unwrap();
+                stamp(&root, FILE);
+                let before = read(&root, FILE);
+                let held = key_guard(&root, "gated_on");
+                let fence = format!("{nl}---{nl}# Widgets");
+                let select = |key: &str| json!({"kind": "frontmatter_key", "key": key});
+                for (command, request, old, new) in [
+                    (
+                        "set",
+                        json!({"select": select("now"), "content": "new", "guard": key_guard(&root, "now")}),
+                        "now: old".to_string(),
+                        "now: new".to_string(),
+                    ),
+                    (
+                        "set_key_yaml",
+                        json!({"key": "now", "yaml": "'new'", "replace_line": true, "guard": key_guard(&root, "now")}),
+                        "now: old # kept".into(),
+                        "now: 'new'".into(),
+                    ),
+                    (
+                        "set_key_field",
+                        json!({"key_path": ["by", "who"], "value": "b", "guard": key_guard(&root, "by")}),
+                        "{who: a}".into(),
+                        "{who: b}".into(),
+                    ),
+                    (
+                        "append_key_item",
+                        json!({"key": "log", "item": {"by": "b"}, "guard": key_guard(&root, "log")}),
+                        "[{by: a}]".into(),
+                        "[{by: a}, {by: b}]".into(),
+                    ),
+                    (
+                        "delete_key",
+                        json!({"key": "retired", "guard": key_guard(&root, "retired")}),
+                        format!("retired: x{nl}"),
+                        String::new(),
+                    ),
+                    (
+                        "add_key",
+                        json!({"key": "now_at", "value": "soon", "guard": doc_revision(&root)}),
+                        fence.clone(),
+                        format!("{nl}now_at: soon{fence}"),
+                    ),
+                    (
+                        "add_key_yaml",
+                        json!({"key": "now_at", "yaml": "2026-12-14", "guard": doc_revision(&root)}),
+                        fence.clone(),
+                        format!("{nl}now_at: 2026-12-14{fence}"),
+                    ),
+                ] {
+                    std::fs::write(root.join(FILE), &before).unwrap();
+                    let mut op = request;
+                    op["op"] = json!(command);
+                    let (code, out) = rivet(&root, "write", json!({"path": FILE, "ops": [op]}));
+                    assert_eq!(code, 0, "{command} {block:?}: {out}");
+                    assert_eq!(before.matches(&old).count(), 1, "{old:?}");
+                    assert_eq!(
+                        read(&root, FILE),
+                        before.replacen(&old, &new, 1),
+                        "{command} {block:?} at {place}"
+                    );
+                    // Its guard still holds: the same lines, read the same.
+                    assert_eq!(key_guard(&root, "gated_on"), held, "{command} {block:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Nothing writes or removes a block scalar, and every refusal says what to
+/// write instead.
+#[test]
+fn writes_aimed_at_a_block_scalar_are_refused_byte_identically() {
+    let root = project("block-scalar-target");
+    for block in BLOCK_FIELDS {
+        for nl in ["\n", "\r\n"] {
+            let source =
+                format!("---\nnow: old\n{block}\n---\n# Widgets\n\n- [ ] Synthetic action.\n")
+                    .replace('\n', nl);
+            std::fs::write(root.join(FILE), source).unwrap();
+            stamp(&root, FILE);
+            let files = snapshot(&root);
+            let guard = key_guard(&root, "gated_on");
+            let select = json!({"kind": "frontmatter_key", "key": "gated_on"});
+            for (command, request) in [
+                ("set", json!({"select": select, "content": "x"})),
+                ("set_key_yaml", json!({"key": "gated_on", "yaml": "x"})),
+                (
+                    "set_key_yaml",
+                    json!({"key": "gated_on", "yaml": "x", "replace_line": true}),
+                ),
+                (
+                    "set_key_field",
+                    json!({"key_path": ["gated_on", "by"], "value": "x"}),
+                ),
+                (
+                    "append_key_item",
+                    json!({"key": "gated_on", "item": {"by": "x"}}),
+                ),
+                ("delete_key", json!({"key": "gated_on"})),
+            ] {
+                for preview in [true, false] {
+                    let mut op = request.clone();
+                    op["op"] = json!(command);
+                    op["guard"] = guard.clone();
+                    let (code, out) = rivet(
+                        &root,
+                        "write",
+                        json!({"path": FILE, "ops": [op], "preview": preview}),
+                    );
+                    assert_eq!(code, 2, "{command} {block:?}: {out}");
+                    assert_eq!(out["error"]["code"], "unsupported_syntax", "{out}");
+                    let message = out["error"]["message"].as_str().unwrap();
+                    assert!(
+                        message.contains("gated_on holds a block scalar")
+                            && message.contains("write the value as one quoted line"),
+                        "{command}: {message}"
+                    );
+                    assert_eq!(snapshot(&root), files, "{command} {block:?}");
+                }
+            }
+            // The key exists, so adding it is refused as for any other key.
+            let (code, out) = rivet(
+                &root,
+                "add-key",
+                json!({"path": FILE, "key": "gated_on", "value": "x", "guard": doc_revision(&root)}),
+            );
+            assert_eq!(code, 2, "{out}");
+            assert_eq!(out["error"]["code"], "already_exists");
+            assert_eq!(snapshot(&root), files);
+        }
+    }
+}
+
+/// `map` lists the key as read and not writable, and `get` decodes it under
+/// a guard that covers its content.
+#[test]
+fn a_block_scalar_reads_through_map_and_get() {
+    let root = project("block-scalar-reads");
+    let text = |last: &str| {
+        format!("---\nnow: old\ngated_on: >-\n  one\n  {last}\n  # three\n---\n# Widgets\n")
+    };
+    std::fs::write(root.join(FILE), text("two")).unwrap();
+    let (code, map) = rivet(&root, "map", json!({"path": FILE}));
+    assert_eq!(code, 0, "{map}");
+    assert_eq!(
+        map["frontmatter"],
+        json!({"status": "ok", "keys": ["now", "gated_on"], "writable": ["now"]})
+    );
+    let (code, got) = rivet(
+        &root,
+        "get",
+        json!({"path": FILE, "select": {"kind": "frontmatter_key", "key": "gated_on"}}),
+    );
+    assert_eq!(code, 0, "{got}");
+    assert_eq!(got["value"], "one two # three");
+    std::fs::write(root.join(FILE), text("2")).unwrap();
+    assert_ne!(key_guard(&root, "gated_on"), got["revision"]);
+}
+
+/// An indented comment under a deleted key would become the block scalar's
+/// content once nothing stands between them.
+#[test]
+fn a_delete_that_would_feed_a_block_scalar_is_refused() {
+    let root = project("block-scalar-absorb");
+    for nl in ["\n", "\r\n"] {
+        for tail in ["  # indented comment\n", " # less indented\n", "# c\n"] {
+            let before =
+                format!("---\ngated_on: |\n  text\nretired: x\n{tail}now: old\n---\n# Widgets\n")
+                    .replace('\n', nl);
+            std::fs::write(root.join(FILE), &before).unwrap();
+            let (code, out) = rivet(
+                &root,
+                "delete-key",
+                json!({"path": FILE, "key": "retired", "guard": key_guard(&root, "retired")}),
+            );
+            if tail.starts_with("  ") {
+                assert_eq!(code, 2, "{out}");
+                assert_eq!(read(&root, FILE), before);
+            } else {
+                // Less indented than the content, it stays a comment.
+                assert_eq!(code, 0, "{out}");
+                let retired = format!("retired: x{nl}");
+                assert_eq!(read(&root, FILE), before.replacen(&retired, "", 1));
+            }
+        }
+    }
+}
