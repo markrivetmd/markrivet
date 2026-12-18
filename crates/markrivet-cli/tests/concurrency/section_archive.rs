@@ -676,6 +676,16 @@ fn an_unticked_or_stayed_task_anywhere_refuses_the_whole_section() {
         ),
         ("- Plain.\n  1. [ ] Nested open.", "unticked task-list item"),
         ("> - [ ] Quoted open.", "unticked task-list item"),
+        // Only a definition outside the section makes these checkboxes.
+        ("- [x] Done.\n- [ ]![ref] Open.", "unticked task-list item"),
+        (
+            "- [x] Done.\n\n#### Child\n\n> 1. [x] Done.\n>    - [ ]![ref] Open.",
+            "unticked task-list item",
+        ),
+        (
+            "- [x]![ref] Stayed. <!-- stay:Checked1 subhash=sha256:111111111111 -->",
+            "ticked task-list item Checked1 with its own stay",
+        ),
         (
             "- [x] Done.\n\n#### Child\n\n* [ ] Open in a child.",
             "unticked task-list item",
@@ -692,7 +702,7 @@ fn an_unticked_or_stayed_task_anywhere_refuses_the_whole_section() {
         let s = matrix_store("section-task-refusal", true);
         source_stamped(
             &s,
-            &format!("# Synthetic\n\n## Log\n\n### Entry\n\n{body}\n"),
+            &format!("# Synthetic\n\n[ref]: /synthetic\n\n## Log\n\n### Entry\n\n{body}\n"),
             &[json!({"kind":"collections"})],
         );
         if reason.contains("own stay") {

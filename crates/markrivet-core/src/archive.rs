@@ -483,16 +483,7 @@ fn heading_item(
 /// Refuse open work, and any ticked task a wait could name.
 fn section_tasks(doc: &Document, section: usize) -> Result<(), Diagnostic> {
     let whole = doc.sections[section].whole;
-    // Include nested tasks, which the top-level item model intentionally omits.
-    let arena = comrak::Arena::new();
-    let root = comrak::parse_document(
-        &arena,
-        whole.slice(&doc.source).expect("section"),
-        &crate::markdown::options(crate::markdown::ParseMode::Document),
-    );
-    if root.descendants().any(|n| {
-        matches!(&n.data.borrow().value, comrak::nodes::NodeValue::TaskItem(t) if t.symbol.is_none())
-    }) {
+    if crate::markdown::has_open_task(doc, whole) {
         return Err(refused(
             "section archive cannot contain an unticked task-list item",
         ));

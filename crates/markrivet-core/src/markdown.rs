@@ -155,6 +155,23 @@ pub(crate) fn block_layout(doc: &Document) -> Vec<SourceBlock> {
     blocks
 }
 
+/// Whether an unticked task starts inside `within`, at any depth: the item model
+/// omits nested and quoted ones. The whole body is parsed, since a reference
+/// definition outside `within` can decide whether `[ ]` reads as a checkbox.
+pub(crate) fn has_open_task(doc: &Document, within: Span) -> bool {
+    let arena = Arena::new();
+    let root = parse_document(
+        &arena,
+        &doc.source[doc.body_start..],
+        &options(ParseMode::Document),
+    );
+    root.descendants().any(|node| {
+        let data = node.data.borrow();
+        matches!(&data.value, NodeValue::TaskItem(task) if task.symbol.is_none())
+            && within.contains(doc.lines[data.sourcepos.start.line - 1])
+    })
+}
+
 #[derive(Default)]
 struct PrefixCursor {
     byte: usize,
