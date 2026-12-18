@@ -3676,8 +3676,8 @@ new engine before adding one.
     a list or mapping, a plain or quoted scalar spread over lines, a block scalar
     YAML refuses (content indented less than its indicator says, or with a tab)
     or whose text YAML versions disagree about (a NEL, U+2028 or U+2029
-    character, which YAML 1.1 reads as a line break), a tab beside its `|` or
-    `>`, a duplicate key (the diagnostic names it), a plain key
+    character, which YAML 1.1 reads as a line break), a tab in its plain key or
+    beside its `:`, `|` or `>`, a duplicate key (the diagnostic names it), a plain key
     YAML reads as something other than text (`32:`, `0x20:`, `true:`, `~:`;
     quote it to mean the string), and a token only YAML reads as a number
     (`0x20`, `01`, `1_000`, `1:30`, `.nan`, `.5`), which is refused rather than

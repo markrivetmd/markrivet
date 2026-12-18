@@ -403,8 +403,13 @@ fn block_scalars_read_as_the_reference_reads_them() {
             // The field is its header and content lines, and the next key is
             // still its own.
             let line = field.line.slice(&source).unwrap();
-            assert!(line.starts_with("k: ") && !line.ends_with(['\n', '\r']));
-            assert_eq!(field.span.slice(&source), Some(&line[3..]), "{source:?}");
+            assert!(source.starts_with(&format!("---{eol}{line}{eol}")));
+            let header = line.find(['|', '>']).unwrap();
+            assert_eq!(
+                field.span.slice(&source),
+                Some(&line[header..]),
+                "{source:?}"
+            );
             let after = payload.ends_with("\nafter: 1\n");
             assert_eq!(r.frontmatter.len(), 1 + usize::from(after), "{source:?}");
             assert!(!after || r.frontmatter[1].writable);

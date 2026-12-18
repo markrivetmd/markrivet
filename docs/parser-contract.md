@@ -84,8 +84,8 @@ unless the header strips it or there is no content; recognition admits no blank 
 and the default agree. Expected values are PyYAML's, in
 `tests/fixtures/yaml/block-scalars.json`. The field's extent is the header and
 content lines; a comment after the content, which is less indented, is
-standalone. A header or content YAML refuses, a tab beside the indicators,
-which PyYAML refuses, and NEL, U+2028 and U+2029, which YAML 1.1 reads as line
+standalone. A header or content YAML refuses, a tab in a plain key or beside
+the separator or the indicators, which PyYAML refuses, and NEL, U+2028 and U+2029, which YAML 1.1 reads as line
 breaks and 1.2 does not, make the field unsupported. `Scalar::writable` is
 false, and `refuse_block_scalar` stands in front of every write that names an
 existing key, a removal and a record write's `null` included:

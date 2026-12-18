@@ -51,8 +51,12 @@ BODIES = {
 }
 
 
-def case(header, body, tail):
-    payload = "\n".join([f"k: {header}", *body, *tail]) + "\n"
+# What stands before the header; the key still decodes as `k`.
+ODD_KEYS = ["k : ", "k:  ", "'k': ", '"k" : ', "k\t: ", "k:\t", "'k'\t: ", "'k':\t"]
+
+
+def case(header, body, tail, key="k: "):
+    payload = "\n".join([key + header, *body, *tail]) + "\n"
     try:
         loaded = yaml.load(payload, yaml.BaseLoader)
         value = loaded["k"]
@@ -71,6 +75,9 @@ for body in BODIES.values():
 for header in ODD_HEADERS:
     for tail in ([], ["after: 1"]):
         cases.append(case(header, ["  one", "  two"], tail))
+for key in ODD_KEYS:
+    for header in ("|", ">-"):
+        cases.append(case(header, ["  one", "  two"], ["after: 1"], key))
 
 out = Path(__file__).with_name("block-scalars.json")
 lines = ",\n".join("  " + json.dumps(c, ensure_ascii=False) for c in cases)

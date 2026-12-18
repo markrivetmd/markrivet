@@ -543,9 +543,11 @@ fn block_header(line: &str) -> Option<BlockHeader> {
         }
         rest = &rest[1..];
     }
-    // YAML allows a tab around the indicators and PyYAML refuses one, so a
-    // header holding one is not read.
-    let tab = line[key_end..start].contains('\t') || rest.trim_start_matches(' ').starts_with('\t');
+    // YAML allows a tab in a plain key and around the separator and the
+    // indicators. PyYAML refuses each, so a header holding one is not read.
+    let quoted = line.starts_with(['\'', '"']);
+    let unquoted = &line[if quoted { key_end } else { 0 }..start];
+    let tab = unquoted.contains('\t') || rest.trim_start_matches(' ').starts_with('\t');
     (!tab && trailing_comment(rest)).then(|| BlockHeader {
         key: key.clone(),
         style: *style,

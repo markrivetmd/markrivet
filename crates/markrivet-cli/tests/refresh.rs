@@ -634,7 +634,7 @@ fn a_write_blocker_makes_drift_unrefreshable_in_doctor_and_refresh() {
 /// with.
 #[test]
 fn unsupported_frontmatter_refuses_the_key_write_and_leaves_refresh_working() {
-    let text = "---\ntitle: |\n  x\n---\n\n# Head\n<!-- stay:hd000001 hash=sha256:000000000000 -->\n\nProse. \u{2713}\n";
+    let text = "---\ntitle: |\n\tx\n---\n\n# Head\n<!-- stay:hd000001 hash=sha256:000000000000 -->\n\nProse. \u{2713}\n";
     let root = put("refresh-unsupported-frontmatter", text);
     let (exit, out) = rivet(
         &root,

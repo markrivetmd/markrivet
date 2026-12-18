@@ -482,5 +482,21 @@
   {"payload": "k: |\t\n  one\n  two\n", "value": null},
   {"payload": "k: |\t\n  one\n  two\nafter: 1\n", "value": null},
   {"payload": "k: >-\t# note\n  one\n  two\n", "value": null},
-  {"payload": "k: >-\t# note\n  one\n  two\nafter: 1\n", "value": null}
+  {"payload": "k: >-\t# note\n  one\n  two\nafter: 1\n", "value": null},
+  {"payload": "k : |\n  one\n  two\nafter: 1\n", "value": "one\ntwo\n"},
+  {"payload": "k : >-\n  one\n  two\nafter: 1\n", "value": "one two"},
+  {"payload": "k:  |\n  one\n  two\nafter: 1\n", "value": "one\ntwo\n"},
+  {"payload": "k:  >-\n  one\n  two\nafter: 1\n", "value": "one two"},
+  {"payload": "'k': |\n  one\n  two\nafter: 1\n", "value": "one\ntwo\n"},
+  {"payload": "'k': >-\n  one\n  two\nafter: 1\n", "value": "one two"},
+  {"payload": "\"k\" : |\n  one\n  two\nafter: 1\n", "value": "one\ntwo\n"},
+  {"payload": "\"k\" : >-\n  one\n  two\nafter: 1\n", "value": "one two"},
+  {"payload": "k\t: |\n  one\n  two\nafter: 1\n", "value": null},
+  {"payload": "k\t: >-\n  one\n  two\nafter: 1\n", "value": null},
+  {"payload": "k:\t|\n  one\n  two\nafter: 1\n", "value": null},
+  {"payload": "k:\t>-\n  one\n  two\nafter: 1\n", "value": null},
+  {"payload": "'k'\t: |\n  one\n  two\nafter: 1\n", "value": null},
+  {"payload": "'k'\t: >-\n  one\n  two\nafter: 1\n", "value": null},
+  {"payload": "'k':\t|\n  one\n  two\nafter: 1\n", "value": null},
+  {"payload": "'k':\t>-\n  one\n  two\nafter: 1\n", "value": null}
 ]}
