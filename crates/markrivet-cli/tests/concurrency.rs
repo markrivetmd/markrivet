@@ -26,6 +26,9 @@ mod guarded_adopt;
 #[path = "concurrency/refresh.rs"]
 mod refresh;
 
+#[path = "concurrency/label.rs"]
+mod label;
+
 #[path = "concurrency/lock_veto.rs"]
 mod lock_veto;
 

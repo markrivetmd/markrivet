@@ -1549,25 +1549,39 @@ impl Project {
         let dir = loc.dir.as_raw_fd();
         use std::os::unix::fs::MetadataExt;
         let target = open_write_target(&loc, rel)?;
-        let metadata = check_metadata(&target, rel)?;
+        let Carried { metadata, label } = check_metadata(&target, rel)?;
         drop(target);
         let temp = stage_document(&loc, rel, candidate, 0o600, |file| {
-            // A setgid parent can give the temporary inode a different group
-            // even when the original file has the process's effective group.
-            if file.metadata()?.gid() != metadata.gid() {
-                fault("restore_group")?;
-                // SAFETY: a held file descriptor; -1 leaves its uid unchanged.
-                check(unsafe { libc::fchown(file.as_raw_fd(), !0, metadata.gid()) })?;
-            }
-            file.set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o777))
+            let mode = (|| {
+                // A setgid parent can give the temporary inode a different group
+                // even when the original file has the process's effective group.
+                if file.metadata()?.gid() != metadata.gid() {
+                    fault("restore_group")?;
+                    // SAFETY: a held file descriptor; -1 leaves its uid unchanged.
+                    check(unsafe { libc::fchown(file.as_raw_fd(), !0, metadata.gid()) })?;
+                }
+                file.set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o777))
+            })();
+            mode.map_err(staging_failed)?;
+            // Before any content: the candidate never sits under another label.
+            apply_label(file, label.as_deref(), rel)
         })?;
         let unlink = || {
             // SAFETY: valid descriptor and NUL-terminated name.
             unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) };
         };
-        // Best-effort outside-edit check; the gap to rename remains.
-        match read_at(&loc, rel) {
-            Ok(now) if now == expected => {}
+        // Best-effort outside-edit check; the gap to rename remains. The
+        // label comes from the descriptor the bytes were read through.
+        match read_labelled(&loc, rel) {
+            Ok((now, now_label)) if now == expected => {
+                if now_label != label {
+                    unlink();
+                    return Err(Diagnostic::new(
+                        ErrorCode::ExternalChange,
+                        "the file's SELinux label changed outside Rivet while this write was prepared; nothing written",
+                    ));
+                }
+            }
             Ok(_) => {
                 unlink();
                 return Err(Diagnostic::new(
@@ -1660,30 +1674,33 @@ impl Project {
 }
 
 /// Write and sync a candidate, then check the editor lock before publication.
-/// Callers choose the creation mode and any permission adjustment before writing.
+/// Callers choose the creation mode and any group, permission or label
+/// adjustment, made before the content is written.
 /// On success they own cleanup of the returned temporary name.
 fn stage_document(
     loc: &Located,
     rel: &str,
     candidate: &str,
     mode: libc::c_uint,
-    permissions: impl FnOnce(&File) -> std::io::Result<()>,
+    adjust: impl FnOnce(&File) -> Result<(), Diagnostic>,
 ) -> Result<CString, Diagnostic> {
     let dir = loc.dir.as_raw_fd();
     let temp = temp_name(&loc.name);
-    let written = (|| {
-        let mut file = File::from(open_at(
-            dir,
-            &temp,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-            mode,
-        )?);
-        permissions(&file)?;
-        file.write_all(candidate.as_bytes())?;
-        file.sync_all()
-    })();
+    let written = open_at(
+        dir,
+        &temp,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+        mode,
+    )
+    .map_err(staging_failed)
+    .and_then(|fd| {
+        let mut file = File::from(fd);
+        adjust(&file)?;
+        file.write_all(candidate.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(staging_failed)
+    });
     let ready = written
-        .map_err(|e| io(ErrorCode::Io, "write temporary file", e))
         .and_then(|()| hook("before_rename"))
         // An Emacs buffer with unsaved changes would later save its stale
         // copy over this write, including when the file does not exist yet.
@@ -1694,6 +1711,10 @@ fn stage_document(
         return Err(e);
     }
     Ok(temp)
+}
+
+fn staging_failed(e: std::io::Error) -> Diagnostic {
+    io(ErrorCode::Io, "write temporary file", e)
 }
 
 /// The new bytes are visible; a sync failure cannot be retry-safe.
@@ -1866,6 +1887,18 @@ pub(crate) fn read_regular(file: File, cap: u64) -> Result<(Vec<u8>, fs::Metadat
 
 fn read_at(loc: &Located, rel: &str) -> Result<String, Diagnostic> {
     let file = open_read(loc.dir.as_raw_fd(), &loc.name).map_err(|e| io(ErrorCode::Io, rel, e))?;
+    read_text(file, rel)
+}
+
+/// [`read_at`] with the SELinux label of the same opened file.
+fn read_labelled(loc: &Located, rel: &str) -> Result<(String, Option<Vec<u8>>), Diagnostic> {
+    let file = open_read(loc.dir.as_raw_fd(), &loc.name).map_err(|e| io(ErrorCode::Io, rel, e))?;
+    let held = file.try_clone().map_err(|e| io(ErrorCode::Io, rel, e))?;
+    let text = read_text(file, rel)?;
+    Ok((text, read_label(&held, rel)?))
+}
+
+fn read_text(file: File, rel: &str) -> Result<String, Diagnostic> {
     let (bytes, _) = read_regular(file, MAX_FILE_BYTES).map_err(|e| {
         e.diagnostic(
             rel,
@@ -1883,30 +1916,156 @@ fn read_at(loc: &Located, rel: &str) -> Result<String, Diagnostic> {
     })
 }
 
+/// What a replacement takes over from the file it replaces: the group and
+/// permission bits in `metadata`, and the SELinux label.
+struct Carried {
+    metadata: fs::Metadata,
+    label: Option<Vec<u8>>,
+}
+
 /// Refuse writes whose replacement could not preserve the file's identity.
-/// Returns the metadata whose group and permission bits must carry over.
-fn check_metadata(file: &File, rel: &str) -> Result<fs::Metadata, Diagnostic> {
+/// An SELinux label is the one extended attribute a replacement carries over.
+fn check_metadata(file: &File, rel: &str) -> Result<Carried, Diagnostic> {
     use std::os::unix::fs::MetadataExt;
     let refuse = |why: &str| Diagnostic::new(ErrorCode::PathRejected, format!("{rel:?}: {why}"));
-    let meta = file.metadata().map_err(|e| io(ErrorCode::Io, rel, e))?;
-    if meta.nlink() != 1 {
+    let metadata = file.metadata().map_err(|e| io(ErrorCode::Io, rel, e))?;
+    if metadata.nlink() != 1 {
         return Err(refuse("hard-linked files are not written"));
     }
     // SAFETY: geteuid has no preconditions.
-    if meta.uid() != unsafe { libc::geteuid() } {
+    if metadata.uid() != unsafe { libc::geteuid() } {
         return Err(refuse(
             "owned by another user; replacement would change ownership",
         ));
     }
-    if meta.mode() & 0o7000 != 0 {
+    if metadata.mode() & 0o7000 != 0 {
         return Err(refuse("setuid, setgid or sticky bits are not preserved"));
     }
-    // SAFETY: a null buffer with size 0 asks only for the list length.
-    let len = unsafe { libc::flistxattr(file.as_raw_fd(), std::ptr::null_mut(), 0) };
-    if len > 0 {
+    let names = attribute_names(file)
+        .map_err(|e| refuse(&format!("its extended attributes cannot be listed: {e}")))?;
+    let names: Vec<&[u8]> = names.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
+    let carried = label_attribute();
+    // Under a test's stand-in, an SELinux host still lists the real label.
+    if names
+        .iter()
+        .any(|name| *name != carried.to_bytes() && *name != SELINUX_LABEL.to_bytes())
+    {
         return Err(refuse("extended attributes or ACLs are not preserved"));
     }
-    Ok(meta)
+    let label = read_label(file, rel)?;
+    if label.is_none() && names.contains(&carried.to_bytes()) {
+        return Err(refuse("its SELinux label is listed but cannot be read"));
+    }
+    Ok(Carried { metadata, label })
+}
+
+const SELINUX_LABEL: &CStr = c"security.selinux";
+
+/// The attribute a replacement carries: the SELinux label. Setting it needs SELinux or
+/// privilege, so debug tests name an unprivileged `user.` stand-in.
+fn label_attribute() -> CString {
+    #[cfg(debug_assertions)]
+    if let Some(name) = std::env::var("RIVET_TEST_LABEL")
+        .ok()
+        .filter(|name| name.starts_with("user."))
+        .and_then(|name| CString::new(name).ok())
+    {
+        return name;
+    }
+    SELINUX_LABEL.to_owned()
+}
+
+/// The kernel's limit on one attribute's value and on a file's whole name
+/// list (`XATTR_SIZE_MAX`, `XATTR_LIST_MAX`): a buffer this long always fits.
+const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+
+/// NUL-terminated attribute names; empty where the filesystem has none.
+fn attribute_names(file: &File) -> std::io::Result<Vec<u8>> {
+    let mut names = vec![0u8; MAX_ATTRIBUTE_BYTES];
+    // SAFETY: a held descriptor and a writable buffer of the given length.
+    let len = unsafe { libc::flistxattr(file.as_raw_fd(), names.as_mut_ptr().cast(), names.len()) };
+    match usize::try_from(len) {
+        Ok(len) => {
+            names.truncate(len);
+            Ok(names)
+        }
+        Err(_) => match std::io::Error::last_os_error() {
+            e if e.raw_os_error() == Some(libc::ENOTSUP) => Ok(vec![]),
+            e => Err(e),
+        },
+    }
+}
+
+/// The label SELinux reports for the held file, or the stored one where
+/// SELinux is off; `None` when there is neither.
+fn read_label(file: &File, rel: &str) -> Result<Option<Vec<u8>>, Diagnostic> {
+    let name = label_attribute();
+    let mut label = vec![0u8; MAX_ATTRIBUTE_BYTES];
+    let read = fault_errno("label_read").and_then(|()| {
+        // SAFETY: a held descriptor, a NUL-terminated name and a writable
+        // buffer of the given length.
+        let len = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                label.as_mut_ptr().cast(),
+                label.len(),
+            )
+        };
+        usize::try_from(len).map_err(|_| std::io::Error::last_os_error())
+    });
+    match read {
+        Ok(len) => {
+            label.truncate(len);
+            Ok(Some(label))
+        }
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) => Ok(None),
+        Err(e) => Err(Diagnostic::new(
+            ErrorCode::PathRejected,
+            format!("{rel:?}: its SELinux label cannot be read: {e}"),
+        )),
+    }
+}
+
+/// Give the temporary file the original's label. One that already matches, as
+/// it does when the original has its directory's default, is left alone: a
+/// confined process may create such a file but not relabel it.
+fn apply_label(file: &File, label: Option<&[u8]>, rel: &str) -> Result<(), Diagnostic> {
+    let Some(label) = label else {
+        return Ok(());
+    };
+    if read_label(file, rel)?.as_deref() == Some(label) {
+        return Ok(());
+    }
+    let refuse = |why: String| {
+        Diagnostic::new(
+            ErrorCode::PathRejected,
+            format!("{rel:?}: its SELinux label cannot be given to the replacement: {why}"),
+        )
+    };
+    let name = label_attribute();
+    fault_errno("label_apply")
+        .and_then(|()| {
+            // SAFETY: a held descriptor, a NUL-terminated name and a readable
+            // buffer of the given length.
+            check(unsafe {
+                libc::fsetxattr(
+                    file.as_raw_fd(),
+                    name.as_ptr(),
+                    label.as_ptr().cast(),
+                    label.len(),
+                    0,
+                )
+            })
+        })
+        .map_err(|e| refuse(e.to_string()))?;
+    hook("label_applied")?;
+    if read_label(file, rel)?.as_deref() != Some(label) {
+        return Err(refuse(
+            "the kernel reports another label after setting it".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn temp_name(target: &CStr) -> CString {

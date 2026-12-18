@@ -2398,17 +2398,28 @@ than delaying the refusal for an unbounded history search.
    with the same live stay markers at their mapped positions, lists changed
    only in the declared items, no stay was lost or re-attached, and no marker
    fault was introduced.
-4. Write a temporary file in the same directory, carry over the group and
-   permission bits, sync it, check for a live Emacs lock, re-read the target
-   once more, rename over it, then sync the directory.
+4. Write a temporary file in the same directory, carry over the group,
+   permission bits and SELinux label, sync it, check for a live Emacs lock,
+   re-read the target once more, rename over it, then sync the directory.
 
 The project root is opened once and held by descriptor. Every document,
 configuration and lock access walks from it with `O_NOFOLLOW` directory
 descriptors, and the temporary file, recheck and rename all work relative to
 the checked parent directory, so renaming or replacing a path mid-write cannot
 redirect it. Symlinks, hard-linked targets, files owned by
-another user, special mode bits and extended attributes are refused before
-writing.
+another user, special mode bits, ACLs and every extended attribute except the
+SELinux label are refused before writing.
+
+On an SELinux host the replacement takes the original's label
+(`security.selinux`) before any content is written to it, so a file relabelled
+with `chcon` keeps its label and the new bytes never sit under another one. A
+label that cannot be read or applied refuses with `path_rejected`, and one that
+changes while the write is prepared refuses with `external_change`; either way
+the target is unchanged and the temporary file is removed. A new document takes
+the label its directory gives it. So do the bookkeeping files under `.rivet/`
+and `.git/` that are created or replaced whole; the lock, the logs and
+`.rivet/.gitignore` are opened or appended to in place and keep the label they
+have.
 
 Replacement preserves the original file's group, including in a setgid
 directory. If the temporary file's group cannot be restored, the write refuses

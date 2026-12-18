@@ -854,16 +854,20 @@ Under the lock a write re-reads the file, plans and verifies, then:
 
 1. walks to the file from the project root with `O_NOFOLLOW` directory
    descriptors and refuses symlinks, non-regular files, hard links, other
-   owners, setuid/setgid/sticky bits and extended attributes;
+   owners, setuid/setgid/sticky bits, and every extended attribute or ACL
+   except the SELinux label, `security.selinux`, which it records;
 2. creates `.<name>.rivet-<pid>-<nanos>-<n>.tmp` with `O_EXCL` in the parent
    descriptor, restores the original group before copying the permission bits,
-   writes and syncs it; a failed group restoration removes the temporary file
-   and refuses with `io`;
+   gives it the recorded label, then writes and syncs it. A failed group
+   restoration removes the temporary file and refuses with `io`; a label that
+   cannot be read, set or read back as set does the same with `path_rejected`.
+   A temporary file created with the recorded label already is not relabelled,
+   so a process without relabel permission can still write it;
 3. refuses with `editor_lock` if `.#<name>` in the parent descriptor is a
    live Emacs lock or does not parse as one (see
    [usage.md](usage.md#write-safety)), then re-reads the target through the
    same descriptor and refuses with `external_change` if it differs from the
-   planned preimage;
+   planned preimage or its label from the recorded one;
 4. `renameat` over the target, then `fsync` the directory descriptor.
 
 Replacement and recovery sync open document descriptors with `O_NONBLOCK`
@@ -874,11 +878,16 @@ reports `io`. Recovery carries a sync diagnostic in its existing repair
 report rather than returning a direct write refusal.
 
 `create` walks to the parent the same way and requires the name to be absent,
-writes the temporary file with mode 0644 and no copied bits, checks the Emacs
+writes the temporary file with mode 0644 and no copied bits or label, checks the Emacs
 lock as in step 3, and publishes
 it with `renameat2(RENAME_NOREPLACE)`: `EEXIST` there means another writer
 created the name first, so the temporary file is removed and the create is
 refused as `already_exists` with nothing of it visible.
+
+Files under `.rivet/` and the Git index are Rivet's and Git's own: the lock,
+the logs and `.rivet/.gitignore` are opened or appended to in place and keep
+their label, and files published by rename take the default of the directory
+they are staged in.
 
 A candidate larger than the 8 MiB read limit is refused before step 1. Errors
 before step 4 remove the temporary file and leave the target unchanged. A
