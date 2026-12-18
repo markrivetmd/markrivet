@@ -16,17 +16,41 @@ fn commit_fixture(s: &Store) {
 }
 
 fn source(s: &Store, text: &str) {
+    source_stamped(s, text, &[json!({"kind":"document"})]);
+}
+
+/// Each selector is one `stamp`, guarded by the unit it names.
+fn source_stamped(s: &Store, text: &str, selects: &[Value]) {
     s.configure(json!({"commit":"off"}));
     std::fs::write(s.root.join(WIDGETS), text).unwrap();
-    let (_, mapped) = s.run("map", json!({"path":WIDGETS}), &[]);
-    let (code, out) = s.run(
-        "stamp",
-        json!({"path":WIDGETS,"guard":mapped["revision"],"select":{"kind":"document"}}),
-        &[],
-    );
-    assert_eq!(code, 0, "{out}");
+    for select in selects {
+        let guard = if select["kind"] == "heading_path" {
+            s.run("get", json!({"path":WIDGETS,"select":select}), &[]).1["revision"].clone()
+        } else {
+            s.run("map", json!({"path":WIDGETS}), &[]).1["revision"].clone()
+        };
+        let (code, out) = s.run(
+            "stamp",
+            json!({"path":WIDGETS,"guard":guard,"select":select}),
+            &[],
+        );
+        assert_eq!(code, 0, "{out}");
+    }
     s.configure(json!({"commit":"per-write","on_dirty":"refuse"}));
     commit_fixture(s);
+}
+
+/// The default stamp leaves history tasks without stays; `Detail` holds no
+/// task, so its list items get theirs.
+fn source_with_ticked_tasks(s: &Store, text: &str) {
+    source_stamped(
+        s,
+        text,
+        &[
+            json!({"kind":"collections"}),
+            json!({"kind":"heading_path","path":["Detail"]}),
+        ],
+    );
 }
 
 pub(super) fn matrix_store(name: &str, section: bool) -> Store {
@@ -37,9 +61,9 @@ pub(super) fn matrix_store(name: &str, section: bool) -> Store {
             c["section_archives"] =
                 json!({"history":{"files":["tracking/*.md"],"archive":["archive/**/*.md"]}});
         });
-        source(
+        source_with_ticked_tasks(
             &s,
-            "# Synthetic\n\n## Action\n\n- [ ] **Keep.** A task.\n\n## Log\n\n### Earlier\n\nEarlier history.\n\n### Entry\n\nRefresh the fixtures.\n\n- A plain list\n  - A nested plain item\n\n#### Detail\n\nNested prose.\n",
+            "# Synthetic\n\n## Action\n\n- [ ] **Keep.** A task.\n\n## Log\n\n### Earlier\n\nEarlier history.\n\n### Entry\n\nRefresh the fixtures.\n\n- [x] A ticked task\n  - [X] A nested ticked task\n\n#### Detail\n\n- A plain list\n  - A nested plain item\n\nNested prose.\n",
         );
     }
     s
@@ -595,47 +619,207 @@ fn eligibility_refusals_leave_every_write_surface_identical() {
 }
 
 #[test]
-fn section_task_refusal_keeps_readiness_unchanged_even_for_nested_checked_tasks() {
-    for task in [
-        "- [x] **Finished.** <!-- stay:Checked1 subhash=sha256:111111111111 -->",
-        "- plain\n  - [x] checked nested task",
-    ] {
+fn section_task_refusal_keeps_readiness_unchanged_for_a_stayed_ticked_task() {
+    for mark in ["x", "X"] {
         let s = matrix_store("section-readiness", true);
         let schema_path = s.root.join(".rivet/schemas/tracker-action.json");
         let mut schema: Value =
             serde_json::from_str(&std::fs::read_to_string(&schema_path).unwrap()).unwrap();
         schema["fields"]["waits"] = json!({"type":"string","from":"label","label":"Waits"});
         std::fs::write(schema_path, schema.to_string()).unwrap();
-        source(
+        source_stamped(
             &s,
             &format!(
-                "# Synthetic\n\n## Action\n\n- [ ] **Waiter.**\n  **Waits**: item:Checked1\n\n## Log\n\n### Entry\n\n{task}\n"
+                "# Synthetic\n\n## Action\n\n- [ ] **Waiter.**\n  **Waits**: item:Checked1\n\n## Log\n\n### Entry\n\n- [x] No stay.\n- [{mark}] **Finished.** <!-- stay:Checked1 subhash=sha256:111111111111 -->\n"
             ),
+            &[json!({"kind":"collections"})],
         );
-        if task.contains("Checked1") {
-            let doc = Document::parse(&read(&s.root, WIDGETS)).unwrap();
-            let i = doc
-                .markers
-                .iter()
-                .position(|m| m.lexical.id.as_deref() == Some("Checked1"))
-                .unwrap();
-            let (fresh, _) = doc.marker_evidence(i).unwrap();
-            let text = doc.source.replace("111111111111", &fresh[..12]);
-            std::fs::write(s.root.join(WIDGETS), text).unwrap();
-            commit_fixture(&s);
-        }
+        refresh_item(&s, "Checked1");
         let query = json!({"collection":"actions","paths":[WIDGETS],"ready":{"field":"waits"}});
         let before = s.run("query", query.clone(), &[]);
         assert_eq!(before.0, 0, "{}", before.1);
-        if task.contains("Checked1") {
-            assert_eq!(before.1["readiness"]["ready"], 1, "{}", before.1);
-            assert_eq!(before.1["items"][0]["wait"]["on"]["id"], "Checked1");
-        } else {
-            assert_eq!(before.1["readiness"]["unresolved"], 1, "{}", before.1);
+        assert_eq!(before.1["readiness"]["ready"], 1, "{}", before.1);
+        assert_eq!(before.1["items"][0]["wait"]["on"]["id"], "Checked1");
+        let request = archive_request(&s, &section_id(&s, "Entry"));
+        unchanged(
+            &s,
+            "archive-copy",
+            request,
+            "ticked task-list item Checked1 with its own stay",
+        );
+        assert_eq!(s.run("query", query, &[]), before);
+    }
+}
+
+/// Replace a synthetic item digest with the item's real one.
+fn refresh_item(s: &Store, id: &str) {
+    let doc = Document::parse(&read(&s.root, WIDGETS)).unwrap();
+    let i = doc
+        .markers
+        .iter()
+        .position(|m| m.lexical.id.as_deref() == Some(id))
+        .unwrap();
+    let (fresh, _) = doc.marker_evidence(i).unwrap();
+    let text = doc.source.replace("111111111111", &fresh[..12]);
+    std::fs::write(s.root.join(WIDGETS), text).unwrap();
+    commit_fixture(s);
+}
+
+#[test]
+fn an_unticked_or_stayed_task_anywhere_refuses_the_whole_section() {
+    for (body, reason) in [
+        ("- [ ] Open.", "unticked task-list item"),
+        ("- [x] Done.\n- [ ] Open.", "unticked task-list item"),
+        (
+            "- [x] Done.\n  - [ ] Nested open.",
+            "unticked task-list item",
+        ),
+        ("- Plain.\n  1. [ ] Nested open.", "unticked task-list item"),
+        ("> - [ ] Quoted open.", "unticked task-list item"),
+        (
+            "- [x] Done.\n\n#### Child\n\n* [ ] Open in a child.",
+            "unticked task-list item",
+        ),
+        (
+            "- [x] Done.\n\n#### Child\n\n1. [x] Stayed. <!-- stay:Checked1 subhash=sha256:111111111111 -->",
+            "ticked task-list item Checked1 with its own stay",
+        ),
+        (
+            "- [x] Done.\n  - [x] Stayed. <!-- stay:Checked1 subhash=sha256:111111111111 -->",
+            "unaddressed stay Checked1",
+        ),
+    ] {
+        let s = matrix_store("section-task-refusal", true);
+        source_stamped(
+            &s,
+            &format!("# Synthetic\n\n## Log\n\n### Entry\n\n{body}\n"),
+            &[json!({"kind":"collections"})],
+        );
+        if reason.contains("own stay") {
+            refresh_item(&s, "Checked1");
         }
         let request = archive_request(&s, &section_id(&s, "Entry"));
-        unchanged(&s, "archive-copy", request, "task-list item");
-        assert_eq!(s.run("query", query, &[]), before);
+        unchanged(&s, "archive-copy", request, reason);
+    }
+}
+
+/// `[x]`, `[X]`, nested, ordered and quoted tasks with no stay of their own,
+/// beside every kind of stay a section can carry. `[-]` is text to the parser.
+#[test]
+fn a_ticked_section_archives_replays_deletes_and_comes_back_exactly() {
+    for nl in ["\n", "\r\n"] {
+        for crash in [false, true] {
+            let s = matrix_store("section-ticked", true);
+            source_with_ticked_tasks(
+                &s,
+                &"# Synthetic\n\n## Action\n\n- [ ] **Keep.** A task.\n\n## Log\n\n### Before\n\n- [ ] Open work next door.\n\n### Entry\n\nStayed prose. <!-- stay:Para0001 -->\n\n- [x] Done.\n  - [X] Nested done.\n- [X] Also done.\n- [-] Dropped.\n<!-- stay:List0001 -->\n\n1. [x] Ordered.\n\n> - [x] Quoted.\n\n#### Detail\n\n- A plain list\n- A second item\n\n### After\n\n- [ ] Open work after it.\n"
+                    .replace('\n', nl),
+            );
+            s.configure(json!({"commit":"off"}));
+            std::fs::write(
+                s.root.join(ARCHIVE),
+                "# Archive\n\n## Closed\n\n### Older\n\nKept.\n\n## Following\n\nKeep.\n"
+                    .replace('\n', nl),
+            )
+            .unwrap();
+            stamp(&s.root, ARCHIVE);
+            s.configure(json!({"commit":"per-write","on_dirty":"refuse"}));
+            commit_fixture(&s);
+
+            let id = section_id(&s, "Entry");
+            let original = read(&s.root, WIDGETS);
+            let envelope = read(&s.root, ARCHIVE);
+            let doc = Document::parse(&original).unwrap();
+            let Target::Section(i) = doc.resolve(&Selector::Id { id: id.clone() }).unwrap() else {
+                panic!("Entry is a section");
+            };
+            let whole = doc.sections[i].whole;
+            let content = original[whole.start..whole.end].trim_end();
+            let request = archive_request(&s, &id);
+
+            if crash {
+                s.kill_at("after_rename", "archive-copy", &request, &[]);
+                let out = s.recover(json!({}), &[]);
+                assert_eq!(one_result(&out)["result"], "committed", "{out}");
+            } else {
+                let (code, out) = s.run("archive-copy", request.clone(), &[]);
+                assert_eq!(code, 0, "{out}");
+                assert_eq!(out["commit"]["status"], "committed", "{out}");
+            }
+            assert_eq!(read(&s.root, WIDGETS), original);
+            let archive = read(&s.root, ARCHIVE);
+            // Only the copy was inserted, at the end of `Closed`.
+            let at = envelope.find("## Following").unwrap();
+            let inserted = archive
+                .strip_prefix(&envelope[..at])
+                .and_then(|rest| rest.strip_suffix(&envelope[at..]))
+                .unwrap();
+            assert_eq!(inserted.trim(), content, "{archive}");
+
+            // Every stay arrived once, on the same kind of unit, still verifying.
+            let copied = Document::parse(&archive).unwrap();
+            let ids: Vec<String> = doc
+                .markers
+                .iter()
+                .filter(|m| whole.contains(m.lexical.span.start))
+                .map(|m| m.lexical.id.clone().unwrap())
+                .collect();
+            let kinds = attachments(&doc, &ids);
+            for kind in ["section", "item", "block"] {
+                assert!(kinds.contains(&kind), "{kinds:?}");
+            }
+            assert_eq!(attachments(&copied, &ids), kinds);
+            for id in &ids {
+                let marks: Vec<_> = (0..copied.markers.len())
+                    .filter(|m| copied.markers[*m].lexical.id.as_ref() == Some(id))
+                    .collect();
+                assert_eq!(marks.len(), 1, "{id}");
+                if let Some((fresh, Some(stored))) = copied.marker_evidence(marks[0]) {
+                    assert!(fresh.starts_with(&stored), "{id}");
+                }
+            }
+
+            // A replayed copy answers with the committed one.
+            let (code, copy) = s.run("archive-copy", request.clone(), &[]);
+            assert_eq!(code, 0, "{copy}");
+            assert_eq!(copy["status"], "unchanged", "{copy}");
+            assert_eq!(read(&s.root, ARCHIVE), archive);
+
+            let delete = deletion(&s, &id, &copy);
+            let op = if crash {
+                s.kill_at("after_rename", "delete", &delete, &[]);
+                let op = s.record()["op"].as_str().unwrap().to_string();
+                let out = s.recover(json!({}), &[]);
+                assert_eq!(one_result(&out)["result"], "committed", "{out}");
+                op
+            } else {
+                let (code, out) = s.run("delete", delete, &[]);
+                assert_eq!(code, 0, "{out}");
+                out["commit"]["op"].as_str().unwrap().to_string()
+            };
+            let removed = format!("{}{}", &original[..whole.start], &original[whole.end..]);
+            assert_eq!(read(&s.root, WIDGETS), removed);
+            assert_eq!(read(&s.root, ARCHIVE), archive);
+            let receipt = &s.events(&op)[0]["delete_receipt"];
+            let (code, verified) = s.run(
+                "verify-delete",
+                json!({"parent":original,"candidate":removed,"receipt":receipt}),
+                &[],
+            );
+            assert_eq!(code, 0, "{verified}");
+
+            // Git brings the section back; its committed copy still proves it.
+            s.git(&["revert", "--no-edit", "HEAD"]);
+            assert_eq!(read(&s.root, WIDGETS), original);
+            let (code, again) = s.run("archive-copy", request, &[]);
+            assert_eq!(code, 0, "{again}");
+            assert_eq!(again["status"], "unchanged", "{again}");
+            assert_eq!(again["commit"]["sha"], copy["commit"]["sha"]);
+            let (code, out) = s.run("delete", deletion(&s, &id, &again), &[]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(read(&s.root, WIDGETS), removed);
+            assert_eq!(read(&s.root, ARCHIVE), archive);
+        }
     }
 }
 

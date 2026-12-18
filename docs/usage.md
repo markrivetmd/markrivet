@@ -1481,7 +1481,10 @@ copied subtree becomes its direct child after any existing descendants. The
 engine refuses level-1 titles, unstamped sections, overlap with any collection's
 whole protected subtree (including excluded batches and the bound heading),
 legacy-only descendant headings, unaddressed or outside-duplicated stays,
-drifted evidence, and any checked or open task-list item, including nested tasks.
+drifted evidence, any unticked task-list item, including nested tasks, and any
+ticked one that carries its own stay. A wait (`item:<id>`) can name that stay, and
+[`ready`](#ready-work) does not read section archives. Ticked tasks (`[x]` or `[X]`)
+without their own stay are copied with the rest of the section.
 A section ending without a physical line terminator, or in an unterminated
 fence or parser-owned HTML block, refuses explicitly. A consumed EOF indentation
 also refuses because its ownership cannot be proved. Repair and evidence refresh

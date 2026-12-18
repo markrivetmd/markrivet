@@ -480,6 +480,41 @@ fn heading_item(
     Ok(())
 }
 
+/// Refuse open work, and any ticked task a wait could name.
+fn section_tasks(doc: &Document, section: usize) -> Result<(), Diagnostic> {
+    let whole = doc.sections[section].whole;
+    // Include nested tasks, which the top-level item model intentionally omits.
+    let arena = comrak::Arena::new();
+    let root = comrak::parse_document(
+        &arena,
+        whole.slice(&doc.source).expect("section"),
+        &crate::markdown::options(crate::markdown::ParseMode::Document),
+    );
+    if root.descendants().any(|n| {
+        matches!(&n.data.borrow().value, comrak::nodes::NodeValue::TaskItem(t) if t.symbol.is_none())
+    }) {
+        return Err(refused(
+            "section archive cannot contain an unticked task-list item",
+        ));
+    }
+    // `item:<id>` resolves through an item's own stay, and readiness does not
+    // read section archives. A stay on a nested task addresses no unit, so
+    // `native::markers` has refused it already.
+    for m in &doc.markers {
+        if let Attach::Item { list, item } = m.attach
+            && whole.start <= m.lexical.span.start
+            && m.lexical.span.end <= whole.end
+            && doc.lists[list].items[item].checkbox.is_some()
+        {
+            return Err(refused(format!(
+                "section archive cannot contain ticked task-list item {} with its own stay: `query` `ready` does not read section archives, so a wait on it would stop resolving",
+                m.lexical.id.as_deref().unwrap_or("<unidentified>")
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn native_unit(
     project: &Project,
     source: &str,
@@ -516,21 +551,8 @@ fn native_unit(
             guard: guard.into(),
         })?;
         edit::plan(doc, vec![change])?;
-        let whole = doc.sections[s].whole;
         crate::native::markers(doc, target)?;
-        // Include nested tasks, which the top-level item model intentionally omits.
-        let arena = comrak::Arena::new();
-        let root = comrak::parse_document(
-            &arena,
-            whole.slice(&doc.source).expect("section"),
-            &crate::markdown::options(crate::markdown::ParseMode::Document),
-        );
-        if root
-            .descendants()
-            .any(|n| matches!(n.data.borrow().value, comrak::nodes::NodeValue::TaskItem(_)))
-        {
-            return Err(refused("section archive cannot contain any task-list item"));
-        }
+        section_tasks(doc, s)?;
         unit_span(doc, target)?;
         section_markers(doc, s)?;
         Ok(target)

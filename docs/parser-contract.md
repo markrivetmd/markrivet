@@ -628,9 +628,11 @@ blank lines owned by no block. Reference definitions and every other nonblank
 line remain. An unterminated final physical line, unclosed fence or terminal
 parser-owned HTML refuses. A legacy-only child heading, unaddressed or
 outside-duplicated stay, or drifted marker evidence refuses in both import
-paths. Section archive also refuses any task-list item and overlap with any
-bound collection's whole protected subtree. Section move accepts task-list
-content when every descendant retains its collection membership.
+paths. Section archive also refuses overlap with any bound collection's whole
+protected subtree, any unticked task-list item at any depth, and any ticked one
+with its own stay: readiness resolves `item:<id>` through that stay and does not
+read section archives. Other ticked tasks are copied. Section move accepts
+task-list content when every descendant retains its collection membership.
 The shared native import check requires supported plain attributes and valid
 child evidence on every item-owned stay, including aliases; a scanner-recognized
 but invalid digest is refused rather than treated as missing evidence.
