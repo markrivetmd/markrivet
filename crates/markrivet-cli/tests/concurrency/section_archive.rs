@@ -721,6 +721,57 @@ fn a_wait_on_a_stayed_ticked_task_reads_ready_at_every_step_of_its_archive() {
     }
 }
 
+/// A definition outside the section decides whether `[x]![ref]` is a checkbox.
+/// The bytes copy the same either way, so the task state is compared too.
+#[test]
+fn a_copy_whose_tasks_would_read_differently_in_the_archive_refuses() {
+    const DEFINITION: &str = "[ref]: /synthetic\n\n";
+    const STAYED: &str = "- [x]![ref] Done. <!-- stay:Checked1 subhash=sha256:111111111111 -->";
+    for (body, in_source, in_archive, refusal) in [
+        (STAYED, true, false, Some("task state")),
+        (STAYED, false, true, Some("task state")),
+        ("- [ ]![ref] Text here.", false, true, Some("unticked task")),
+        (STAYED, true, true, None),
+    ] {
+        let s = matrix_store("section-task-context", true);
+        let definition = |on: bool| if on { DEFINITION } else { "" };
+        source_stamped(
+            &s,
+            &format!(
+                "# Synthetic\n\n{}## Log\n\n### Entry\n\n{body}\n",
+                definition(in_source)
+            ),
+            &[json!({"kind":"collections"})],
+        );
+        if body == STAYED {
+            refresh_item(&s, "Checked1");
+        }
+        s.configure(json!({"commit":"off"}));
+        std::fs::write(
+            s.root.join(ARCHIVE),
+            format!("# Archive\n\n{}## Closed\n", definition(in_archive)),
+        )
+        .unwrap();
+        stamp(&s.root, ARCHIVE);
+        s.configure(json!({"commit":"per-write","on_dirty":"refuse"}));
+        commit_fixture(&s);
+        let id = section_id(&s, "Entry");
+        let request = archive_request(&s, &id);
+        if let Some(reason) = refusal {
+            unchanged(&s, "archive-copy", request, reason);
+            continue;
+        }
+        let (code, copy) = s.run("archive-copy", request.clone(), &[]);
+        assert_eq!(code, 0, "{copy}");
+        // The definition leaves the archive afterwards: the source stays.
+        let text = read(&s.root, ARCHIVE).replace(DEFINITION, "");
+        std::fs::write(s.root.join(ARCHIVE), text).unwrap();
+        commit_fixture(&s);
+        unchanged(&s, "archive-copy", request, "task state");
+        unchanged(&s, "delete", deletion(&s, &id, &copy), "task state");
+    }
+}
+
 /// A prune policy reads its bundle, not the project, so the bundle carries
 /// what a wait resolves from: the section archive, committed and unchanged.
 #[test]
@@ -771,6 +822,18 @@ fn a_prune_snapshot_captures_section_archives_and_binds_their_bytes() {
         "{read_back}"
     );
     std::fs::remove_dir_all(&scratch).unwrap();
+
+    // A source `ready` cannot read refuses capture; a hidden one is in neither.
+    std::fs::write(s.root.join("notes/.hidden.md"), "# Hidden\n").unwrap();
+    let (code, hidden) = s.run("prune-snapshot", json!({}), &[]);
+    assert_eq!(code, 0, "{hidden}");
+    assert_eq!(hidden["snapshot"]["revision"], out["snapshot"]["revision"]);
+    let link = s.root.join("notes/LINK.md");
+    std::os::unix::fs::symlink(s.root.join(notes), &link).unwrap();
+    let (code, refused) = s.run("prune-snapshot", json!({}), &[]);
+    assert_eq!(code, 2, "{refused}");
+    assert_eq!(refused["error"]["path"], "notes/LINK.md", "{refused}");
+    std::fs::remove_file(&link).unwrap();
 
     // A changed section archive invalidates the guard; a dirty one refuses.
     let mut request = receipted_request(&s, &s.items()[0]);

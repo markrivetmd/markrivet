@@ -1025,3 +1025,65 @@ fn a_ready_cursor_goes_stale_when_a_section_archive_or_source_changes() {
         assert_eq!(out["error"]["code"], "stale_cursor", "{path}: {out}");
     }
 }
+
+/// Discovery is part of what a cursor covers: an unlisted path moves a wait
+/// out of `ready`, which shifts every later row.
+#[cfg(unix)]
+#[test]
+fn a_ready_cursor_goes_stale_when_a_path_becomes_unlisted_or_listed() {
+    let root = history_project("ready-history-unlisted-cursor");
+    put(&root, HISTORY, GONE);
+    put(&root, NOTES, "Nothing here.");
+    let link = root.join("notes/LINK.md");
+    let request = json!({"collection": "actions", "limit": 1,
+                         "ready": {"field": "waits", "include": ALL}});
+    let text = read(&root, ALPHA).replace("\n## Log", "\n- [ ] **Second.** b\n\n## Log");
+    std::fs::write(root.join(ALPHA), text).unwrap();
+    for linked in [false, true] {
+        let _ = std::fs::remove_file(&link);
+        if linked {
+            std::os::unix::fs::symlink(root.join(BETA), &link).unwrap();
+        }
+        let mut next = request.clone();
+        next["cursor"] = ready(&root, request.clone())["next_cursor"].clone();
+        ready(&root, next.clone());
+        if linked {
+            std::fs::remove_file(&link).unwrap();
+        } else {
+            std::os::unix::fs::symlink(root.join(BETA), &link).unwrap();
+        }
+        let (code, out) = rivet(&root, "query", next);
+        assert_eq!(code, 2, "linked={linked}: {out}");
+        assert_eq!(out["error"]["code"], "stale_cursor", "{out}");
+    }
+}
+
+/// A hidden file is outside every binding, so it hides no carrier; a snapshot
+/// skips it too and reads the same.
+#[test]
+fn a_hidden_source_does_not_hold_back_a_section_archive() {
+    let root = history_project("ready-history-hidden");
+    put(&root, HISTORY, GONE);
+    put(&root, "notes/.hidden.md", &GONE.replace("[x]", "[ ]"));
+    let (verdict, out) = follow(&root);
+    assert_eq!(verdict, class("ready"), "{out}");
+}
+
+/// A section source stays live where the collection's archive glob matches it,
+/// as the citation check reads it.
+#[test]
+fn a_section_source_the_collection_archive_also_matches_is_live() {
+    let root = history_project("ready-history-overlap");
+    let mut config: Value = serde_json::from_str(&read(&root, ".rivet/project.json")).unwrap();
+    config["section_archives"]["history"]["files"] = json!(["archive/*/*_CLOSED_ITEMS_*.md"]);
+    std::fs::write(root.join(".rivet/project.json"), config.to_string()).unwrap();
+    put(&root, HISTORY, GONE);
+    for (mark, expected) in [("[ ]", class("waiting")), ("[x]", class("ready"))] {
+        put(&root, ARCHIVE, &GONE.replace("[x]", mark));
+        let (verdict, out) = follow(&root);
+        assert_eq!(verdict, expected, "{out}");
+        let on = &out["items"][0]["wait"]["on"];
+        assert_eq!(on["path"], ARCHIVE, "{out}");
+        assert_eq!(on["archived"], false, "{out}");
+    }
+}

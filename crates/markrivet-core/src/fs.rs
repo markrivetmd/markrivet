@@ -1149,6 +1149,30 @@ impl Project {
         (files, errors)
     }
 
+    /// [`Self::documents`], with the sorted paths whose stay ids the walk leaves
+    /// unknown: what a strict walk of the same globs refuses. A hidden or build
+    /// entry is outside every binding, so it is reported and not unknown.
+    pub(crate) fn documents_and_unread(
+        &self,
+        globs: &[String],
+    ) -> (
+        Vec<String>,
+        Vec<Diagnostic>,
+        std::collections::BTreeSet<String>,
+    ) {
+        let (files, events) = self.observe_with(globs, None, &WalkFaults::default());
+        let errors = events
+            .iter()
+            .filter_map(|e| e.document_diagnostic(globs))
+            .collect();
+        let unread = events
+            .iter()
+            .filter(|e| e.strict_diagnostic(globs).is_some())
+            .map(|e| e.path.clone().unwrap_or_default())
+            .collect();
+        (files, errors, unread)
+    }
+
     /// Injection is explicit and local to this call, so deterministic coverage tests
     /// work as root without changing process environment or relying on chmod.
     fn observe_policy(

@@ -3286,12 +3286,20 @@ pub(crate) fn validate_path_bindings(config: &ProjectConfig, path: &str) -> Resu
 /// Markdown documents matching any glob, sorted, with diagnostics for relevant
 /// traversal gaps and policy exclusions.
 pub fn files(project: &Project, globs: &[String]) -> (Vec<String>, Vec<Diagnostic>) {
-    let (files, mut diagnostics) =
-        project.documents(globs, None, &crate::fs::WalkFaults::default());
+    let (files, diagnostics, _) = files_and_unread(project, globs);
+    (files, diagnostics)
+}
+
+/// [`files`], with the paths whose stay ids the walk leaves unknown.
+pub(crate) fn files_and_unread(
+    project: &Project,
+    globs: &[String],
+) -> (Vec<String>, Vec<Diagnostic>, BTreeSet<String>) {
+    let (files, mut diagnostics, unread) = project.documents_and_unread(globs);
     if let Err(d) = validate_file_patterns(globs) {
         diagnostics.push(d);
     }
-    (files, diagnostics)
+    (files, diagnostics, unread)
 }
 
 /// Stamp under `Selector::Collections`: every section in the document, and

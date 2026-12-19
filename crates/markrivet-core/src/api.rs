@@ -1675,8 +1675,8 @@ fn query(
             }
         }
     }
-    let (mut files, mut diagnostics) = schema::files(project, &bound.config.files);
-    let unlisted: Vec<String> = diagnostics.iter().filter_map(|d| d.path.clone()).collect();
+    let (mut files, mut diagnostics, mut unlisted) =
+        schema::files_and_unread(project, &bound.config.files);
     files.retain(|f| bound.config.selects(f));
     let every = files.clone();
     if let Some(only) = &paths {
@@ -1729,12 +1729,11 @@ fn query(
         let histories: Vec<String> = sections.values().flat_map(|b| b.archive.clone()).collect();
         digest.update(serde_json::to_vec(&(&sources, &histories)).expect("json"));
         let globs = [bound.config.archive.as_slice(), &sources, &histories].concat();
-        let (found, errors) = schema::files(project, &globs);
+        let (found, errors, gaps) = schema::files_and_unread(project, &globs);
+        unlisted.extend(gaps);
+        digest.update(serde_json::to_vec(&unlisted).expect("json"));
         let mut resolver = crate::ready::Resolver::default();
-        for path in unlisted
-            .iter()
-            .chain(errors.iter().filter_map(|d| d.path.as_ref()))
-        {
+        for path in &unlisted {
             resolver.unread(path);
         }
         for e in errors {
@@ -1745,10 +1744,10 @@ fn query(
         }
         let (mut live, mut archived) = (vec![], vec![]);
         for path in found.into_iter().filter(|p| !every.contains(p)) {
-            if schema::matches_file_patterns(&bound.config.archive, &path) {
-                archived.push((path, Role::Archive));
-            } else if schema::matches_file_patterns(&sources, &path) {
+            if schema::matches_file_patterns(&sources, &path) {
                 live.push((path, Role::Live));
+            } else if schema::matches_file_patterns(&bound.config.archive, &path) {
+                archived.push((path, Role::Archive));
             } else {
                 archived.push((path, Role::SectionArchive));
             }

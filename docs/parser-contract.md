@@ -631,7 +631,9 @@ outside-duplicated stay, or drifted marker evidence refuses in both import
 paths. Section archive also refuses overlap with any bound collection's whole
 protected subtree and any unticked task-list item at any depth. Ticked tasks are
 copied, their own stays included: readiness resolves `item:<id>` through such a
-stay in a section archive. Section move accepts
+stay in a section archive. Each stayed item's checkbox state is compared with the
+source wherever marker ownership is, since a definition outside the section can
+decide it, and the archived section is rechecked for unticked tasks. Section move accepts
 task-list content when every descendant retains its collection membership.
 The shared native import check requires supported plain attributes and valid
 child evidence on every item-owned stay, including aliases; a scanner-recognized

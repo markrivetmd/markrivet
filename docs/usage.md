@@ -692,7 +692,8 @@ every source and archive file of a
 [section archive binding](#section_archives), whatever `paths` lists,
 so a wait on an item that was pruned into an archive file, or on a ticked box
 that went into history with its section, still resolves. A live carrier (in a
-collection file or a section archive's source) takes precedence over archive
+collection file, or a section archive's source even where the collection's
+`archive` also matches it) takes precedence over archive
 copies, including during the interval between copying an item or section into an
 archive and deletion. Multiple live
 carriers, or multiple archive carriers with no live carrier, are ambiguous. Carrier selection
@@ -703,8 +704,8 @@ archived task. Any task item carrying the id counts, member or not. The reasons 
 disagree over it), `not_an_item` (the id names a section,
 a block or a list item that is not a task, such as a `[-]` one, which
 CommonMark reads as text), `unread` (the only carrier is a ticked box in a
-section archive, but a file in the lookup could not be listed, read or parsed, and
-it may hold a live or second carrier; the message names it; a box in the
+section archive, but a file in the lookup could not be listed, read or parsed, or
+is a symlink, and it may hold a live or second carrier; the message names it; a box in the
 collection's own `archive` files answers without this check), `cycle` (following open blockers leads back to the
 item; an item that only leads into another item's loop stays `waiting`; only
 collection members' waits are followed, so a loop through a blocker outside
@@ -721,7 +722,8 @@ The response lists `ready` items only, each with `wait`: its `readiness`, raw
 open items `where` and `paths` let through, and `resolved_from` is the number of
 files read and parsed only to resolve waits, section archives and their sources
 included. Done items are never listed. A cursor goes stale when any scanned file
-changes, archive files included. A file
+changes, archive files included, and when a path in the lookup stops or starts
+being listable. A file
 read only to resolve waits that cannot be read, decoded or parsed is a
 diagnostic and resolves nothing. A collection file with a missing or ambiguous
 bound section reports `missing_binding` or `ambiguous_selector`, with its path
@@ -1493,7 +1495,9 @@ drifted evidence and any unticked task-list item, including nested tasks. Ticked
 tasks (`[x]` or `[X]`) are copied with the rest of the section, with or without
 their own stay. A wait (`item:<id>`) on such a stay keeps resolving, since
 [`ready`](#ready-work) reads section archives. A stay on a nested task addresses
-no unit and refuses like any other unaddressed stay.
+no unit and refuses like any other unaddressed stay. A copy refuses when the
+archive's reference definitions would read a stayed task's checkbox differently, or
+make copied text an unticked task.
 A section ending without a physical line terminator, or in an unterminated
 fence or parser-owned HTML block, refuses explicitly. A consumed EOF indentation
 also refuses because its ownership cannot be proved. Repair and evidence refresh
