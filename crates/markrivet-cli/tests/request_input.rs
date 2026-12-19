@@ -1,7 +1,6 @@
 mod common;
 use common::*;
 use serde_json::{Value, json};
-use std::io::Write;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
@@ -14,9 +13,7 @@ fn run(root: &Path, args: &[&str], input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    if let Err(e) = child.stdin.take().unwrap().write_all(input) {
-        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
-    }
+    send_request(&mut child, input);
     child.wait_with_output().unwrap()
 }
 

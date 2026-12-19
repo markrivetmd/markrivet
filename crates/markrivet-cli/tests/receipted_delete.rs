@@ -146,6 +146,13 @@ impl Fixture {
     }
 }
 
+/// The engine read the request and refused it with `error`. A nonzero exit
+/// alone would also pass for a child that died before reading.
+fn refused((code, out): (i32, Value), error: &str, case: &str) {
+    assert_ne!(code, 0, "{case}: {out}");
+    assert_eq!(out["error"]["code"], error, "{case}: {out}");
+}
+
 fn old_verifier(request: &Value) -> Option<(i32, Value)> {
     let old = std::env::var_os("RIVET_V1_VERIFIER")?;
     let version = std::process::Command::new(&old)
@@ -162,13 +169,7 @@ fn old_verifier(request: &Value) -> Option<(i32, Value)> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped());
     let mut child = command.spawn().unwrap();
-    use std::io::Write;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.to_string().as_bytes())
-        .unwrap();
+    send_request(&mut child, request.to_string().as_bytes());
     Some(finish(child))
 }
 
@@ -574,20 +575,32 @@ fn verifier_rejects_extra_edits_and_receipt_tampering_without_a_project() {
             "path" => json!("tracking/./other.md"),
             _ => json!("bad"),
         };
-        assert_ne!(s.run("verify-delete", request).0, 0, "{field}");
+        refused(
+            s.run("verify-delete", request),
+            "invalid_delete_receipt",
+            field,
+        );
     }
     let mut extra = base.clone();
     extra["candidate"] = json!(candidate.replace("suffix", "changed suffix"));
     extra["receipt"]["candidate_sha256"] = json!(markrivet_core::delete_receipt::hash(
         extra["candidate"].as_str().unwrap().as_bytes()
     ));
-    assert_ne!(s.run("verify-delete", extra).0, 0);
+    refused(
+        s.run("verify-delete", extra),
+        "invalid_delete_receipt",
+        "extra edit",
+    );
     let mut duplicate = base.clone();
     duplicate["receipt"]["operation"]["dropped"] = json!([
         receipt.operation.dropped()[0],
         receipt.operation.dropped()[0]
     ]);
-    assert_ne!(s.run("verify-delete", duplicate).0, 0);
+    refused(
+        s.run("verify-delete", duplicate),
+        "invalid_delete_receipt",
+        "duplicate id",
+    );
     let state = s.state();
     for line in [
         "Rivet-Delete: forged",
@@ -597,7 +610,7 @@ fn verifier_rejects_extra_edits_and_receipt_tampering_without_a_project() {
     ] {
         let mut request = s.delete(1);
         request["message"] = json!(format!("subject\n\n{line}"));
-        assert_ne!(s.run("delete", request).0, 0);
+        refused(s.run("delete", request), "invalid_request", line);
         assert_eq!(s.state(), state);
     }
     let text = serde_json::to_string(&base).unwrap().replacen(
@@ -606,14 +619,8 @@ fn verifier_rejects_extra_edits_and_receipt_tampering_without_a_project() {
         1,
     );
     let mut child = command(&s.root, "verify-delete", &[]).spawn().unwrap();
-    use std::io::Write;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .unwrap();
-    assert_ne!(finish(child).0, 0);
+    send_request(&mut child, text.as_bytes());
+    refused(finish(child), "invalid_request", "duplicate field");
 }
 
 #[test]
@@ -786,8 +793,14 @@ fn archive_and_commit_precondition_refusals_preserve_source_archive_index_and_he
             _ => unreachable!(),
         }
         let state = s.state();
-        let (code, out) = s.run("archive-copy", request);
-        assert_ne!(code, 0, "{variant}: {out}");
+        let answer = s.run("archive-copy", request);
+        let error = match variant {
+            "source_guard" | "destination_guard" | "newline" | "dirty_archive" => "guard_conflict",
+            "missing_archive" | "symlink" => "archive_copy_refused",
+            "supplied_content" => "invalid_request",
+            _ => "commit_refused",
+        };
+        refused(answer, error, variant);
         assert_eq!(s.state(), state, "{variant}");
     }
 }
@@ -1326,13 +1339,12 @@ fn verifier_transport_accepts_escaped_near_eight_mib_inputs_and_refuses_raw_deco
     assert_eq!(code, 2, "{out}");
     assert_eq!(out["error"]["code"], "limit_exceeded");
 
-    use std::io::Write;
     for (cmd, bytes) in [
         ("verify-delete", vec![b' '; 100 * 1024 * 1024 + 1]),
         ("inspect", vec![b' '; 16 * 1024 * 1024 + 1]),
     ] {
         let mut child = command(&s.root, cmd, &[]).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        send_request(&mut child, &bytes);
         let (code, out) = finish(child);
         assert_eq!(code, 1, "{out}");
         assert!(
@@ -1345,12 +1357,7 @@ fn verifier_transport_accepts_escaped_near_eight_mib_inputs_and_refuses_raw_deco
     let tiny = json!({"parent":"","candidate":"","receipt":receipt}).to_string();
     let framed = format!("{}{}", " ".repeat(1024 * 1024 + 1), tiny);
     let mut child = command(&s.root, "verify-delete", &[]).spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(framed.as_bytes())
-        .unwrap();
+    send_request(&mut child, framed.as_bytes());
     let (code, out) = finish(child);
     assert_ne!(code, 0);
     assert!(
@@ -1389,14 +1396,8 @@ fn receipt_budget_uses_canonical_bytes_when_transport_escapes_unicode() {
     let wire = json!({"parent":source,"candidate":read(&s.root,WIDGETS),"receipt":receipt})
         .to_string()
         .replace('é', "\\u00e9");
-    use std::io::Write;
     let mut child = command(&s.root, "verify-delete", &[]).spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(wire.as_bytes())
-        .unwrap();
+    send_request(&mut child, wire.as_bytes());
     let (code, verified) = finish(child);
     assert_eq!(code, 0, "{verified}");
     assert_eq!(verified["status"], "verified");

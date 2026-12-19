@@ -14,10 +14,7 @@ fn raw(args: &[&str], input: &[u8]) -> std::process::Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Oversized requests may close stdin after the limit has been read.
-    if let Err(e) = child.stdin.take().unwrap().write_all(input) {
-        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
-    }
+    send_request(&mut child, input);
     child.wait_with_output().unwrap()
 }
 
@@ -1080,12 +1077,7 @@ fn unlistable_directories_are_reported() {
 /// Send a request verbatim, for JSON that serde_json values cannot express.
 fn rivet_raw(root: &std::path::Path, cmd: &str, request: &str) -> (i32, serde_json::Value) {
     let mut child = common::command(root, cmd, &[]).spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.as_bytes())
-        .unwrap();
+    send_request(&mut child, request.as_bytes());
     common::finish(child)
 }
 
@@ -4566,12 +4558,7 @@ fn from_a_child_pid_namespace_only_a_pid_that_cannot_exist_is_dead() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
+        send_request(&mut child, request.to_string().as_bytes());
         let (code, out) = finish(child);
         if !refused {
             assert_eq!(code, 0, "{case}: {out}");

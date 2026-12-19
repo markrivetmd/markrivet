@@ -4440,13 +4440,7 @@ fn write_sequence(bin: &Path, root: &Path) -> Value {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
+        send_request(&mut child, request.to_string().as_bytes());
         let out = child.wait_with_output().unwrap();
         json!([
             out.status.code(),
