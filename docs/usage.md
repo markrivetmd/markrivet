@@ -687,10 +687,14 @@ its wait value: one word, optionally followed by one parenthesised note.
 | `unresolved` | an `item:` wait Rivet cannot follow, with a `reason` below |
 
 `<id>` is a stay id. It is looked up in every file of the collection and of
-its `archive` binding (see [§ Typed collections](#typed-collections)), whatever
-`paths` lists, so a wait on an item that was pruned into an archive file still
-resolves. A live carrier takes precedence over archive copies, including during
-the interval between copying an item into an archive and deletion. Multiple live
+its `archive` binding (see [§ Typed collections](#typed-collections)), and in
+every source and archive file of a
+[section archive binding](#section_archives), whatever `paths` lists,
+so a wait on an item that was pruned into an archive file, or on a ticked box
+that went into history with its section, still resolves. A live carrier (in a
+collection file or a section archive's source) takes precedence over archive
+copies, including during the interval between copying an item or section into an
+archive and deletion. Multiple live
 carriers, or multiple archive carriers with no live carrier, are ambiguous. Carrier selection
 precedes task-state checks, so a live non-task carrier cannot fall back to an
 archived task. Any task item carrying the id counts, member or not. The reasons an
@@ -698,7 +702,10 @@ archived task. Any task item carrying the id counts, member or not. The reasons 
 `ambiguous` (more than one unit does, or a heading's `{#id}` and stay
 disagree over it), `not_an_item` (the id names a section,
 a block or a list item that is not a task, such as a `[-]` one, which
-CommonMark reads as text), `cycle` (following open blockers leads back to the
+CommonMark reads as text), `unread` (the only carrier is a ticked box in a
+section archive, but a file in the lookup could not be listed, read or parsed, and
+it may hold a live or second carrier; the message names it; a box in the
+collection's own `archive` files answers without this check), `cycle` (following open blockers leads back to the
 item; an item that only leads into another item's loop stays `waiting`; only
 collection members' waits are followed, so a loop through a blocker outside
 the collection reads as `waiting` on that blocker) and
@@ -712,14 +719,15 @@ The response lists `ready` items only, each with `wait`: its `readiness`, raw
 `line`, `done` and `archived`). `include` lists other classes too
 (`"include": ["ready", "waiting"]`). `readiness` counts every class over the
 open items `where` and `paths` let through, and `resolved_from` is the number of
-files read and parsed only to resolve waits. Done items are never listed. A
-cursor goes stale when any scanned file changes, archive files included. A file
+files read and parsed only to resolve waits, section archives and their sources
+included. Done items are never listed. A cursor goes stale when any scanned file
+changes, archive files included. A file
 read only to resolve waits that cannot be read, decoded or parsed is a
 diagnostic and resolves nothing. A collection file with a missing or ambiguous
 bound section reports `missing_binding` or `ambiguous_selector`, with its path
 and collection, even when read only to resolve waits. The read still succeeds
 and its stay ids still resolve task targets, but its member waits cannot be
-followed. Archive files need no bound section. Invalid items are
+followed. Archive files and section archive sources need no bound section. Invalid items are
 reported for listed files only, as without `ready`; `doctor` reads archive files
 only for the stay ids its citation check resolves.
 
@@ -1391,8 +1399,8 @@ archive glob. Configuration loading checks intersection of the glob languages,
 even in empty directories. Section source globs may overlap collection sources.
 Citation resolution reads both kinds of live and archive namespaces and prefers
 live carriers during the copy/delete overlap. `archive-mkdir` recognizes both
-archive namespaces, including projects with no collections. Readiness and
-`prune-snapshot` continue to discover collection archives only.
+archive namespaces, including projects with no collections. [`ready`](#ready-work)
+resolves waits in both, and `prune-snapshot` captures both.
 
 History files use `archive/<YYYY-MM>/history/<NAME>_HISTORY_<YYYY-MM>.md`.
 The `history/` directory keeps this namespace disjoint from collection archives
@@ -1481,10 +1489,11 @@ copied subtree becomes its direct child after any existing descendants. The
 engine refuses level-1 titles, unstamped sections, overlap with any collection's
 whole protected subtree (including excluded batches and the bound heading),
 legacy-only descendant headings, unaddressed or outside-duplicated stays,
-drifted evidence, any unticked task-list item, including nested tasks, and any
-ticked one that carries its own stay. A wait (`item:<id>`) can name that stay, and
-[`ready`](#ready-work) does not read section archives. Ticked tasks (`[x]` or `[X]`)
-without their own stay are copied with the rest of the section.
+drifted evidence and any unticked task-list item, including nested tasks. Ticked
+tasks (`[x]` or `[X]`) are copied with the rest of the section, with or without
+their own stay. A wait (`item:<id>`) on such a stay keeps resolving, since
+[`ready`](#ready-work) reads section archives. A stay on a nested task addresses
+no unit and refuses like any other unaddressed stay.
 A section ending without a physical line terminator, or in an unterminated
 fence or parser-owned HTML block, refuses explicitly. A consumed EOF indentation
 also refuses because its ownership cannot be proved. Repair and evidence refresh
@@ -1523,14 +1532,18 @@ No executable or reader policy runs inside core.
 `snapshot`: revision, captured full HEAD, sorted `live`, `policy` and `archives`
 membership, raw UTF-8 `inputs`, and a manifest of byte lengths and SHA-256 hashes.
 It captures all live bound files, including excluded batches' bytes, project
-configuration, bound schemas, and every collection's archive bindings. Archives
+configuration, bound schemas, and every collection's archive bindings. It also
+captures what a `ready` wait can resolve from in each `section_archives` binding:
+its archives and its live sources, in `inputs` and the manifest only. `live` and
+`archives` name collection files, so a reader that checks those lists against the
+collections' globs needs no change. Archives of both kinds
 must be regular committed files with working bytes identical to their blobs at
 the captured HEAD. Untracked, missing or dirty archives refuse; staged-only
 archive changes with working bytes still equal to HEAD are not policy inputs.
 Overlapping bindings do not duplicate archive membership.
 
-Discovery walks the union of `prune.files`, live file patterns and archive
-patterns. Unrelated helper symlinks and undecodable names outside that namespace
+Discovery walks the union of `prune.files` and the live file and archive
+patterns of collections and section archives. Unrelated helper symlinks and undecodable names outside that namespace
 are ignored. Unreadable relevant paths, relevant symlinks, nonregular entries,
 undecodable names and incomplete enumeration refuse. A traversal gap never
 becomes an absent member. Live discovery retains normal hidden/build exclusions;

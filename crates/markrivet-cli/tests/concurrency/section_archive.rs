@@ -40,8 +40,8 @@ fn source_stamped(s: &Store, text: &str, selects: &[Value]) {
     commit_fixture(s);
 }
 
-/// The default stamp leaves history tasks without stays; `Detail` holds no
-/// task, so its list items get theirs.
+/// The default stamp leaves history tasks without stays; `Detail` is stamped
+/// whole, so its top-level list items, ticked tasks included, get their own.
 fn source_with_ticked_tasks(s: &Store, text: &str) {
     source_stamped(
         s,
@@ -63,7 +63,7 @@ pub(super) fn matrix_store(name: &str, section: bool) -> Store {
         });
         source_with_ticked_tasks(
             &s,
-            "# Synthetic\n\n## Action\n\n- [ ] **Keep.** A task.\n\n## Log\n\n### Earlier\n\nEarlier history.\n\n### Entry\n\nRefresh the fixtures.\n\n- [x] A ticked task\n  - [X] A nested ticked task\n\n#### Detail\n\n- A plain list\n  - A nested plain item\n\nNested prose.\n",
+            "# Synthetic\n\n## Action\n\n- [ ] **Keep.** A task.\n\n## Log\n\n### Earlier\n\nEarlier history.\n\n### Entry\n\nRefresh the fixtures.\n\n- [x] A ticked task\n  - [X] A nested ticked task\n\n#### Detail\n\n- [x] A stayed ticked task\n  - A nested plain item\n- A plain list\n\nNested prose.\n",
         );
     }
     s
@@ -618,37 +618,173 @@ fn eligibility_refusals_leave_every_write_surface_identical() {
     }
 }
 
+/// A synthetic store whose one open action waits on `Checked1`, a ticked box
+/// with its own stay in the Log entry `Entry`.
+fn waiting_store(name: &str, mark: &str) -> Store {
+    let s = matrix_store(name, true);
+    let schema_path = s.root.join(".rivet/schemas/tracker-action.json");
+    let mut schema: Value =
+        serde_json::from_str(&std::fs::read_to_string(&schema_path).unwrap()).unwrap();
+    schema["fields"]["waits"] = json!({"type":"string","from":"label","label":"Waits"});
+    std::fs::write(schema_path, schema.to_string()).unwrap();
+    source_stamped(
+        &s,
+        &format!(
+            "# Synthetic\n\n## Action\n\n- [ ] **Waiter.**\n  **Waits**: item:Checked1\n- [ ] **Other.** No wait label.\n\n## Log\n\n### Entry\n\n- [x] No stay.\n- [{mark}] **Finished.** <!-- stay:Checked1 subhash=sha256:111111111111 -->\n\n### Kept\n\nAfter it.\n"
+        ),
+        &[json!({"kind":"collections"})],
+    );
+    refresh_item(&s, "Checked1");
+    s
+}
+
+/// The wait on `Checked1` reads ready from `path`, and the citation resolves.
+fn waiter_is_ready(s: &Store, path: &str, at: &str) {
+    let (code, out) = s.run(
+        "query",
+        json!({"collection":"actions","ready":{"field":"waits"}}),
+        &[],
+    );
+    assert_eq!(code, 0, "{at}: {out}");
+    assert_eq!(out["readiness"]["ready"], 1, "{at}: {out}");
+    assert_eq!(out["diagnostics"], json!([]), "{at}: {out}");
+    let on = &out["items"][0]["wait"]["on"];
+    assert_eq!(on["id"], "Checked1", "{at}: {out}");
+    assert_eq!(on["path"], path, "{at}: {out}");
+    assert_eq!(on["done"], true, "{at}: {out}");
+    assert_eq!(on["archived"], path == ARCHIVE, "{at}: {out}");
+    let (code, out) = s.run("doctor", json!({}), &[]);
+    assert_eq!(code, 0, "{at}: {out}");
+    assert!(!out.to_string().contains("Checked1"), "{at}: {out}");
+}
+
 #[test]
-fn section_task_refusal_keeps_readiness_unchanged_for_a_stayed_ticked_task() {
-    for mark in ["x", "X"] {
-        let s = matrix_store("section-readiness", true);
-        let schema_path = s.root.join(".rivet/schemas/tracker-action.json");
-        let mut schema: Value =
-            serde_json::from_str(&std::fs::read_to_string(&schema_path).unwrap()).unwrap();
-        schema["fields"]["waits"] = json!({"type":"string","from":"label","label":"Waits"});
-        std::fs::write(schema_path, schema.to_string()).unwrap();
-        source_stamped(
-            &s,
-            &format!(
-                "# Synthetic\n\n## Action\n\n- [ ] **Waiter.**\n  **Waits**: item:Checked1\n\n## Log\n\n### Entry\n\n- [x] No stay.\n- [{mark}] **Finished.** <!-- stay:Checked1 subhash=sha256:111111111111 -->\n"
-            ),
-            &[json!({"kind":"collections"})],
-        );
-        refresh_item(&s, "Checked1");
-        let query = json!({"collection":"actions","paths":[WIDGETS],"ready":{"field":"waits"}});
-        let before = s.run("query", query.clone(), &[]);
-        assert_eq!(before.0, 0, "{}", before.1);
-        assert_eq!(before.1["readiness"]["ready"], 1, "{}", before.1);
-        assert_eq!(before.1["items"][0]["wait"]["on"]["id"], "Checked1");
-        let request = archive_request(&s, &section_id(&s, "Entry"));
-        unchanged(
-            &s,
-            "archive-copy",
-            request,
-            "ticked task-list item Checked1 with its own stay",
-        );
-        assert_eq!(s.run("query", query, &[]), before);
+fn a_wait_on_a_stayed_ticked_task_reads_ready_at_every_step_of_its_archive() {
+    for (mark, crash) in [
+        ("x", None),
+        ("X", None),
+        ("x", Some("before_rename")),
+        ("x", Some("after_rename")),
+        ("x", Some("committed")),
+    ] {
+        let s = waiting_store("section-readiness", mark);
+        waiter_is_ready(&s, WIDGETS, "before");
+        let id = section_id(&s, "Entry");
+        let original = read(&s.root, WIDGETS);
+        let request = archive_request(&s, &id);
+        if let Some(point) = crash {
+            s.kill_at(point, "archive-copy", &request, &[]);
+            waiter_is_ready(&s, WIDGETS, &format!("copy killed at {point}"));
+            s.recover(json!({}), &[]);
+            waiter_is_ready(&s, WIDGETS, &format!("copy recovered from {point}"));
+        } else {
+            // Another process reads while the copy is written but not committed.
+            let pause = Pause::new(&s.root, "after_rename");
+            let child = pause.wait_for(s.spawn("archive-copy", &request, &[pause.env()]));
+            waiter_is_ready(&s, WIDGETS, "during the copy");
+            pause.release();
+            let (code, out) = finish(child);
+            assert_eq!(code, 0, "{out}");
+        }
+        // Replays the committed copy, or makes the one the crash prevented.
+        let (code, copy) = s.run("archive-copy", request, &[]);
+        assert_eq!(code, 0, "{copy}");
+        assert_eq!(read(&s.root, WIDGETS), original);
+        let archive = read(&s.root, ARCHIVE);
+        waiter_is_ready(&s, WIDGETS, "in both files");
+
+        let delete = deletion(&s, &id, &copy);
+        if let Some(point) = crash {
+            s.kill_at(point, "delete", &delete, &[]);
+            let gone = read(&s.root, WIDGETS) != original;
+            let carrier = if gone { ARCHIVE } else { WIDGETS };
+            waiter_is_ready(&s, carrier, &format!("delete killed at {point}"));
+            s.recover(json!({}), &[]);
+            waiter_is_ready(&s, carrier, &format!("delete recovered from {point}"));
+            if !gone {
+                let (code, out) = s.run("delete", delete, &[]);
+                assert_eq!(code, 0, "{out}");
+            }
+        } else {
+            let pause = Pause::new(&s.root, "after_rename");
+            let child = pause.wait_for(s.spawn("delete", &delete, &[pause.env()]));
+            waiter_is_ready(&s, ARCHIVE, "during the delete");
+            pause.release();
+            let (code, out) = finish(child);
+            assert_eq!(code, 0, "{out}");
+            assert!(out["dangling_citations"].is_null(), "{out}");
+        }
+        waiter_is_ready(&s, ARCHIVE, "archived");
+        assert!(!read(&s.root, WIDGETS).contains("stay:Checked1"));
+        assert_eq!(read(&s.root, ARCHIVE), archive);
+        assert!(s.records().is_empty());
     }
+}
+
+/// A prune policy reads its bundle, not the project, so the bundle carries
+/// what a wait resolves from: the section archive, committed and unchanged.
+#[test]
+fn a_prune_snapshot_captures_section_archives_and_binds_their_bytes() {
+    let s = waiting_store("section-snapshot", "x");
+    let notes = "notes/CLOSED.md";
+    config(&s, |c| {
+        c["section_archives"]["history"]["files"] = json!(["tracking/*.md", "notes/*.md"]);
+    });
+    std::fs::create_dir_all(s.root.join("notes")).unwrap();
+    std::fs::write(s.root.join(notes), "# Notes\n").unwrap();
+    commit_fixture(&s);
+    let id = section_id(&s, "Entry");
+    let (code, copy) = s.run("archive-copy", archive_request(&s, &id), &[]);
+    assert_eq!(code, 0, "{copy}");
+    let (code, out) = s.run("prune-snapshot", json!({}), &[]);
+    assert_eq!(code, 0, "{out}");
+    let snapshot: markrivet_core::prune_snapshot::Snapshot =
+        serde_json::from_value(out["snapshot"].clone()).unwrap();
+    snapshot.verify().unwrap();
+    assert_eq!(snapshot.inputs[ARCHIVE], read(&s.root, ARCHIVE));
+    assert_eq!(snapshot.inputs[notes], "# Notes\n");
+    // A version-2 reader recomputes both lists from the collections' globs.
+    assert_eq!(snapshot.archives, Vec::<String>::new());
+    assert!(snapshot.live.contains(&WIDGETS.into()));
+    assert!(!snapshot.live.contains(&notes.into()));
+
+    // The bundle alone answers the wait once the source section is gone.
+    let (code, out) = s.run("delete", deletion(&s, &id, &copy), &[]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.run("prune-snapshot", json!({}), &[]);
+    assert_eq!(code, 0, "{out}");
+    let scratch = s.root.join("../section-snapshot-scratch");
+    let _ = std::fs::remove_dir_all(&scratch);
+    for (path, text) in out["snapshot"]["inputs"].as_object().unwrap() {
+        let target = scratch.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text.as_str().unwrap()).unwrap();
+    }
+    let (code, read_back) = rivet(
+        &scratch,
+        "query",
+        json!({"collection":"actions","ready":{"field":"waits"}}),
+    );
+    assert_eq!(code, 0, "{read_back}");
+    assert_eq!(
+        read_back["items"][0]["wait"]["on"]["path"], ARCHIVE,
+        "{read_back}"
+    );
+    std::fs::remove_dir_all(&scratch).unwrap();
+
+    // A changed section archive invalidates the guard; a dirty one refuses.
+    let mut request = receipted_request(&s, &s.items()[0]);
+    request["policy_guard"] = out["snapshot"]["revision"].clone();
+    let text = read(&s.root, ARCHIVE);
+    std::fs::write(s.root.join(ARCHIVE), format!("{text}\nLater.\n")).unwrap();
+    let source = read(&s.root, WIDGETS);
+    for (command, request) in [("prune-snapshot", json!({})), ("delete", request)] {
+        let (code, out) = s.run(command, request, &[]);
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "policy_conflict", "{out}");
+        assert_eq!(out["error"]["path"], ARCHIVE, "{out}");
+    }
+    assert_eq!(read(&s.root, WIDGETS), source);
 }
 
 /// Replace a synthetic item digest with the item's real one.
@@ -666,7 +802,7 @@ fn refresh_item(s: &Store, id: &str) {
 }
 
 #[test]
-fn an_unticked_or_stayed_task_anywhere_refuses_the_whole_section() {
+fn an_unticked_task_or_nested_stay_anywhere_refuses_the_whole_section() {
     for (body, reason) in [
         ("- [ ] Open.", "unticked task-list item"),
         ("- [x] Done.\n- [ ] Open.", "unticked task-list item"),
@@ -683,16 +819,16 @@ fn an_unticked_or_stayed_task_anywhere_refuses_the_whole_section() {
             "unticked task-list item",
         ),
         (
-            "- [x]![ref] Stayed. <!-- stay:Checked1 subhash=sha256:111111111111 -->",
-            "ticked task-list item Checked1 with its own stay",
+            "- [x] Stayed. <!-- stay:Checked1 subhash=sha256:111111111111 -->\n- [ ]![ref] Open.",
+            "unticked task-list item",
         ),
         (
             "- [x] Done.\n\n#### Child\n\n* [ ] Open in a child.",
             "unticked task-list item",
         ),
         (
-            "- [x] Done.\n\n#### Child\n\n1. [x] Stayed. <!-- stay:Checked1 subhash=sha256:111111111111 -->",
-            "ticked task-list item Checked1 with its own stay",
+            "- [x] Stayed. <!-- stay:Checked1 subhash=sha256:111111111111 -->\n  - [ ] Open under it.",
+            "unticked task-list item",
         ),
         (
             "- [x] Done.\n  - [x] Stayed. <!-- stay:Checked1 subhash=sha256:111111111111 -->",
@@ -705,7 +841,7 @@ fn an_unticked_or_stayed_task_anywhere_refuses_the_whole_section() {
             &format!("# Synthetic\n\n[ref]: /synthetic\n\n## Log\n\n### Entry\n\n{body}\n"),
             &[json!({"kind":"collections"})],
         );
-        if reason.contains("own stay") {
+        if body.starts_with("- [x] Stayed.") {
             refresh_item(&s, "Checked1");
         }
         let request = archive_request(&s, &section_id(&s, "Entry"));
@@ -713,8 +849,9 @@ fn an_unticked_or_stayed_task_anywhere_refuses_the_whole_section() {
     }
 }
 
-/// `[x]`, `[X]`, nested, ordered and quoted tasks with no stay of their own,
-/// beside every kind of stay a section can carry. `[-]` is text to the parser.
+/// `[x]`, `[X]`, nested, ordered and quoted tasks, with and without their own
+/// stay, beside every kind of stay a section can carry. `[-]` is text to the
+/// parser.
 #[test]
 fn a_ticked_section_archives_replays_deletes_and_comes_back_exactly() {
     for nl in ["\n", "\r\n"] {
@@ -722,7 +859,7 @@ fn a_ticked_section_archives_replays_deletes_and_comes_back_exactly() {
             let s = matrix_store("section-ticked", true);
             source_with_ticked_tasks(
                 &s,
-                &"# Synthetic\n\n## Action\n\n- [ ] **Keep.** A task.\n\n## Log\n\n### Before\n\n- [ ] Open work next door.\n\n### Entry\n\nStayed prose. <!-- stay:Para0001 -->\n\n- [x] Done.\n  - [X] Nested done.\n- [X] Also done.\n- [-] Dropped.\n<!-- stay:List0001 -->\n\n1. [x] Ordered.\n\n> - [x] Quoted.\n\n#### Detail\n\n- A plain list\n- A second item\n\n### After\n\n- [ ] Open work after it.\n"
+                &"# Synthetic\n\n## Action\n\n- [ ] **Keep.** A task.\n\n## Log\n\n### Before\n\n- [ ] Open work next door.\n\n### Entry\n\nStayed prose. <!-- stay:Para0001 -->\n\n- [x] Done.\n  - [X] Nested done.\n- [X] Also done.\n- [-] Dropped.\n<!-- stay:List0001 -->\n\n1. [x] Ordered.\n\n> - [x] Quoted.\n\n#### Detail\n\n- [x] Stayed and done.\n  - [x] Nested under it.\n- A second item\n\n1) [X] Stayed and ordered.\n\n### After\n\n- [ ] Open work after it.\n"
                     .replace('\n', nl),
             );
             s.configure(json!({"commit":"off"}));
@@ -779,6 +916,16 @@ fn a_ticked_section_archives_replays_deletes_and_comes_back_exactly() {
                 assert!(kinds.contains(&kind), "{kinds:?}");
             }
             assert_eq!(attachments(&copied, &ids), kinds);
+            let stayed_ticks = |doc: &Document| {
+                ids.iter()
+                    .filter(|id| {
+                        matches!(doc.resolve(&Selector::Id { id: (*id).clone() }),
+                            Ok(Target::Item { list, item })
+                                if doc.lists[list].items[item].checkbox.as_ref().is_some_and(|c| c.checked))
+                    })
+                    .count()
+            };
+            assert_eq!((stayed_ticks(&doc), stayed_ticks(&copied)), (2, 2));
             for id in &ids {
                 let marks: Vec<_> = (0..copied.markers.len())
                     .filter(|m| copied.markers[*m].lexical.id.as_ref() == Some(id))

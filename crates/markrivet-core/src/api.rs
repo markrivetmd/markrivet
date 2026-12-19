@@ -1676,6 +1676,7 @@ fn query(
         }
     }
     let (mut files, mut diagnostics) = schema::files(project, &bound.config.files);
+    let unlisted: Vec<String> = diagnostics.iter().filter_map(|d| d.path.clone()).collect();
     files.retain(|f| bound.config.selects(f));
     let every = files.clone();
     if let Some(only) = &paths {
@@ -1713,21 +1714,53 @@ fn query(
         ]))
         .expect("json"),
     );
-    // Waits resolve across every collection and archive file, whatever
-    // `paths` lists, and each file is still read once.
+    // Waits resolve across every file that can carry or archive a blocker,
+    // whatever `paths` lists, and each file is still read once.
     let mut loaded: std::collections::BTreeMap<String, Result<Document, Diagnostic>> =
         Default::default();
     let mut verdicts = Default::default();
     let mut readiness = crate::ready::counts();
     let mut extra = 0;
     if let Some(r) = &ready {
+        use crate::ready::Role;
         digest.update(serde_json::to_vec(r).expect("json"));
-        let (archive, errors) = schema::files(project, &bound.config.archive);
-        diagnostics.extend(errors);
+        let sections = schema::load_config(project)?.section_archives;
+        let sources: Vec<String> = sections.values().flat_map(|b| b.files.clone()).collect();
+        let histories: Vec<String> = sections.values().flat_map(|b| b.archive.clone()).collect();
+        digest.update(serde_json::to_vec(&(&sources, &histories)).expect("json"));
+        let globs = [bound.config.archive.as_slice(), &sources, &histories].concat();
+        let (found, errors) = schema::files(project, &globs);
         let mut resolver = crate::ready::Resolver::default();
-        let archive: Vec<String> = archive.into_iter().filter(|a| !every.contains(a)).collect();
-        for path in every.iter().chain(&archive) {
-            let member = every.contains(path);
+        for path in unlisted
+            .iter()
+            .chain(errors.iter().filter_map(|d| d.path.as_ref()))
+        {
+            resolver.unread(path);
+        }
+        for e in errors {
+            // Section sources and the collection often share a directory.
+            if !diagnostics.contains(&e) {
+                diagnostics.push(e);
+            }
+        }
+        let (mut live, mut archived) = (vec![], vec![]);
+        for path in found.into_iter().filter(|p| !every.contains(p)) {
+            if schema::matches_file_patterns(&bound.config.archive, &path) {
+                archived.push((path, Role::Archive));
+            } else if schema::matches_file_patterns(&sources, &path) {
+                live.push((path, Role::Live));
+            } else {
+                archived.push((path, Role::SectionArchive));
+            }
+        }
+        // Live files first: an archive copy lands before its source is deleted,
+        // so a blocker moving during this read is seen at least once.
+        let members = every
+            .iter()
+            .map(|p| (p.clone(), Role::Member(&bound, r.field.as_str())));
+        for (path, role) in members.chain(live).chain(archived) {
+            let path = &path;
+            let member = matches!(role, Role::Member(..));
             let doc = load_hashed(project, path, &mut digest);
             if !files.contains(path) {
                 match &doc {
@@ -1742,13 +1775,16 @@ fn query(
                     }
                 }
             }
-            if let Ok(doc) = &doc {
-                // Listed files report their binding below; resolution-only members
-                // need the same warnings, while archives have no bound section.
-                if member && !files.contains(path) {
-                    read_instance(doc, &bound, path, &mut diagnostics);
+            match &doc {
+                Ok(doc) => {
+                    // Listed files report their binding below; resolution-only members
+                    // need the same warnings, while other files have no bound section.
+                    if member && !files.contains(path) {
+                        read_instance(doc, &bound, path, &mut diagnostics);
+                    }
+                    resolver.add(path, doc, role);
                 }
-                resolver.add(path, doc, member.then_some((&bound, r.field.as_str())));
+                Err(_) => resolver.unread(path),
             }
             if files.contains(path) {
                 loaded.insert(path.clone(), doc);

@@ -629,9 +629,9 @@ line remain. An unterminated final physical line, unclosed fence or terminal
 parser-owned HTML refuses. A legacy-only child heading, unaddressed or
 outside-duplicated stay, or drifted marker evidence refuses in both import
 paths. Section archive also refuses overlap with any bound collection's whole
-protected subtree, any unticked task-list item at any depth, and any ticked one
-with its own stay: readiness resolves `item:<id>` through that stay and does not
-read section archives. Other ticked tasks are copied. Section move accepts
+protected subtree and any unticked task-list item at any depth. Ticked tasks are
+copied, their own stays included: readiness resolves `item:<id>` through such a
+stay in a section archive. Section move accepts
 task-list content when every descendant retains its collection membership.
 The shared native import check requires supported plain attributes and valid
 child evidence on every item-owned stay, including aliases; a scanner-recognized
@@ -685,7 +685,10 @@ actual applied or uncertain state and retain repair records.
 
 `prune-snapshot` version 2 captures immutable UTF-8 inputs under the writer
 lock. Scope includes all live collection files, project configuration, bound
-schemas, configured policy inputs, and every collection's archive patterns.
+schemas, configured policy inputs, every collection's archive patterns, and the
+sources and archives of every section archive binding, which readiness also reads.
+Those last are inputs and manifest entries under the same rules as collection files,
+but `live` and `archives` name collection files only.
 `prune.files` independently describes policy discovery; its discovered files
 must remain live-bound. Archives are a separate sorted, deduplicated namespace
 and need not be live-bound. Captured archive membership and exact raw bytes

@@ -480,28 +480,13 @@ fn heading_item(
     Ok(())
 }
 
-/// Refuse open work, and any ticked task a wait could name.
+/// Refuse open work. A ticked task goes with its section, its own stay
+/// included: readiness resolves a wait on it from the section archive.
 fn section_tasks(doc: &Document, section: usize) -> Result<(), Diagnostic> {
-    let whole = doc.sections[section].whole;
-    if crate::markdown::has_open_task(doc, whole) {
+    if crate::markdown::has_open_task(doc, doc.sections[section].whole) {
         return Err(refused(
             "section archive cannot contain an unticked task-list item",
         ));
-    }
-    // `item:<id>` resolves through an item's own stay, and readiness does not
-    // read section archives. A stay on a nested task addresses no unit, so
-    // `native::markers` has refused it already.
-    for m in &doc.markers {
-        if let Attach::Item { list, item } = m.attach
-            && whole.start <= m.lexical.span.start
-            && m.lexical.span.end <= whole.end
-            && doc.lists[list].items[item].checkbox.is_some()
-        {
-            return Err(refused(format!(
-                "section archive cannot contain ticked task-list item {} with its own stay: `query` `ready` does not read section archives, so a wait on it would stop resolving",
-                m.lexical.id.as_deref().unwrap_or("<unidentified>")
-            )));
-        }
     }
     Ok(())
 }
