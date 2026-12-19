@@ -366,19 +366,11 @@ fn guarded_adopt_failed_commit_recovers_only_on_certified_head() {
         let s = Store::new(&format!("guard-recover-{moved}"), "refuse");
         edit_outside(&s);
         let expect = certificate(&s, WIDGETS);
-        let slow = s.script(
-            "slow-guard",
-            "case \"$*\" in *\" update-ref --stdin \"*) sleep 30;; esac\nexec git \"$@\"",
-        );
-        let (code, out) = s.run(
-            "adopt",
-            request(WIDGETS, &expect),
-            &[slow, ("RIVET_TEST_GIT_DEADLINE_MS", "300".into())],
-        );
+        let (code, out) = s.run("adopt", request(WIDGETS, &expect), &[s.refusing_ref()]);
         assert_eq!(code, 0, "{out}");
         assert_eq!(out["status"], "applied");
         assert_eq!(out["commit"]["status"], "failed", "{out}");
-        assert_eq!(out["commit"]["reason"], "deadline");
+        assert_eq!(out["commit"]["reason"], "git_error");
         assert_eq!(s.record()["state"], "applied");
         let op = s.record()["op"].as_str().unwrap().to_owned();
         if moved {

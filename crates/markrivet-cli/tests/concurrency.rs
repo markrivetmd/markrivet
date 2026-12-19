@@ -1549,6 +1549,20 @@ impl Store {
             "case \"$*\" in *\" read-tree \"*)\n  touch {locks}\n  echo $$ > $HOME_DIR/git.pid\n  while :; do sleep 0.05; done;;\nesac\nexec git \"$@\""))
     }
 
+    /// Refuse the ref update once its request is read, as Git does when it
+    /// cannot prepare one. The write lands and HEAD does not move. No step is
+    /// slow, so no shortened deadline is needed to make the commit fail.
+    fn refusing_ref(&self) -> Var {
+        self.script(
+            "refusing-ref",
+            r#"case "$*" in *" update-ref --stdin "*)
+  head -n 3 >/dev/null
+  exit 1;;
+esac
+exec git "$@""#,
+        )
+    }
+
     /// Publish the ref but fail before the caller can install its index.
     fn half_commit(&self) -> Var {
         self.script(
@@ -1922,20 +1936,11 @@ fn commit_a_lock_holding_committer_interleaves_with_rivet_writers() {
 fn commit_a_failed_write_is_committed_by_recovery_on_a_new_head() {
     let s = Store::new("commit-failed", "skip");
     let ids = s.items();
-    // git sleeps past a short deadline: HEAD does not move.
-    let slow = s.script(
-        "slow",
-        "case \"$*\" in *\" update-ref --stdin \"*) sleep 30;; esac\nexec git \"$@\"",
-    );
-    let (code, out) = s.set(
-        &ids[0],
-        "[x] **Ship.** Late.",
-        &[slow, ("RIVET_TEST_GIT_DEADLINE_MS", "300".into())],
-    );
+    let (code, out) = s.set(&ids[0], "[x] **Ship.** Late.", &[s.refusing_ref()]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["status"], "applied");
     assert_eq!(out["commit"]["status"], "failed", "{out}");
-    assert_eq!(out["commit"]["reason"], "deadline");
+    assert_eq!(out["commit"]["reason"], "git_error");
     assert_eq!(out["commit"]["op"], s.receipts()[0]["op"]);
     assert_eq!(out["commit"]["published"], false);
     let op = out["commit"]["pending"].as_str().unwrap().to_string();
@@ -3112,17 +3117,10 @@ fn commit_abandoned_records_carry_their_application_certainty() {
     assert_eq!(abandon(&op), false);
     assert_ne!(last_owner(), op, "a write that never landed is no one's");
     // After a confirmed application (a failed commit).
-    let slow = s.script(
-        "slow",
-        "case \"$*\" in *\" update-ref --stdin \"*) sleep 30;; esac\nexec git \"$@\"",
-    );
     let mut request = s.set_request(&ids[0], "[x] **Ship.** Applied.");
     request["session"] = json!("after");
-    let (_, out) = s.run(
-        "set",
-        request,
-        &[slow, ("RIVET_TEST_GIT_DEADLINE_MS", "300".into())],
-    );
+    let (_, out) = s.run("set", request, &[s.refusing_ref()]);
+    assert_eq!(out["commit"]["status"], "failed", "{out}");
     let op = json!(out["commit"]["pending"]);
     assert_eq!(abandon(&op), true);
     assert_eq!(last_owner(), op);
@@ -7253,13 +7251,7 @@ fn history_failed_commit_and_receipt_failure_recover_once() {
         let extra = if receipt_failure {
             vec![("RIVET_TEST_FAULT", "receipt_append".into())]
         } else {
-            vec![
-                s.script(
-                    "history-slow",
-                    "case \"$*\" in *\" update-ref --stdin \"*) sleep 30;; esac\nexec git \"$@\"",
-                ),
-                ("RIVET_TEST_GIT_DEADLINE_MS", "300".into()),
-            ]
+            vec![s.refusing_ref()]
         };
         let (code, out) = s.run("revert-item", request.clone(), &extra);
         assert_eq!(code, 0, "{out}");

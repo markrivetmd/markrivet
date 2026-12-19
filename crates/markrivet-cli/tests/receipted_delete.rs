@@ -176,26 +176,23 @@ fn old_verifier(request: &Value) -> Option<(i32, Value)> {
 fn receipt_fixture_reports_the_full_failed_commit_before_reading_the_trailer() {
     use std::os::unix::fs::PermissionsExt;
 
-    let s = Fixture::new("receipt-commit-deadline", false);
-    let slow = s.home.join("slow-git");
+    let s = Fixture::new("receipt-commit-refused", false);
+    let refusing = s.home.join("refusing-git");
     std::fs::write(
-        &slow,
-        "#!/bin/sh\ncase \"$*\" in *\" update-ref --stdin \"*) exec sleep 30;; esac\nexec git \"$@\"\n",
+        &refusing,
+        "#!/bin/sh\ncase \"$*\" in *\" update-ref --stdin \"*) head -n 3 >/dev/null; exit 1;; esac\nexec git \"$@\"\n",
     )
     .unwrap();
-    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o755)).unwrap();
     let head = s.git(&["rev-parse", "HEAD"]);
     let (code, out) = s.run_env(
         "delete",
         s.delete(1),
-        &[
-            ("RIVET_TEST_GIT", slow.to_string_lossy().into()),
-            ("RIVET_TEST_GIT_DEADLINE_MS", "1000".into()),
-        ],
+        &[("RIVET_TEST_GIT", refusing.to_string_lossy().into())],
     );
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["commit"]["status"], "failed", "{out}");
-    assert_eq!(out["commit"]["reason"], "deadline", "{out}");
+    assert_eq!(out["commit"]["reason"], "git_error", "{out}");
     assert_eq!(s.git(&["rev-parse", "HEAD"]), head);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.receipt(&out)))
         .expect_err("the fixture must reject a failed commit before reading its trailer");
