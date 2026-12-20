@@ -3437,6 +3437,11 @@ mod mac_scan {
                 )));
             }
         };
+        if env.is_empty() {
+            return Err(std::io::Error::other(format!(
+                "process {pid}: the environment of a git cannot be read"
+            )));
+        }
         let args: Vec<&[u8]> = args.iter().map(Vec::as_slice).collect();
         let env: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();
         if works_in(&cwd, &args, &env, root).map_err(|e| unread(e, "path"))? {
@@ -3448,6 +3453,21 @@ mod mac_scan {
         Ok(None)
     }
 
+    /// Whether `path` is `root` or below it, by the device and inode of each
+    /// ancestor: one directory has several spellings on macOS (a firmlink under
+    /// `/System/Volumes/Data`, a symlinked `/tmp`, another case).
+    fn under(path: &std::path::Path, root: (u64, u64)) -> std::io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::fs::canonicalize(path)?;
+        for dir in path.ancestors() {
+            let m = std::fs::metadata(dir)?;
+            if (m.dev(), m.ino()) == root {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// [`targets`] on values already read.
     fn works_in(
         cwd: &std::path::Path,
@@ -3455,12 +3475,16 @@ mod mac_scan {
         env: &[&[u8]],
         root: &std::path::Path,
     ) -> std::io::Result<bool> {
-        if cwd.starts_with(root) {
-            return Ok(true);
+        use std::os::unix::fs::MetadataExt;
+        let root = std::fs::metadata(root).map(|m| (m.dev(), m.ino()))?;
+        match under(cwd, root) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            // The directory is gone, or was never there.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
+            Err(e) => return Err(e),
         }
-        let inside = |value: &[u8]| {
-            std::fs::canonicalize(cwd.join(OsStr::from_bytes(value))).map(|p| p.starts_with(root))
-        };
+        let inside = |value: &[u8]| under(&cwd.join(OsStr::from_bytes(value)), root);
         let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
             inside(a).unwrap_or(false)
                 || (a.starts_with(b"--")

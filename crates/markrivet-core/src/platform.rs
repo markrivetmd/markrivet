@@ -291,13 +291,43 @@ pub(crate) enum Seen<T> {
     Denied,
 }
 
-/// `errno` after a libproc call that returned 0 or less.
+/// Whether a process belongs to another user. Only then does a refusal to show
+/// it count as nothing to see: this user's own processes are always readable,
+/// so a refusal there is an unknown that keeps the lock.
 #[cfg(target_os = "macos")]
-fn proc_error<T>() -> std::io::Result<Seen<T>> {
+fn foreign(pid: libc::pid_t) -> std::io::Result<Seen<bool>> {
+    // SAFETY: integers and byte arrays, for which all-zero is valid.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: a writable buffer of the given length.
+    let n =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    if n != size {
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(Seen::Gone),
+            _ => Err(error),
+        };
+    }
+    // SAFETY: getuid and geteuid have no preconditions.
+    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    Ok(Seen::Read(info.pbi_uid != euid && info.pbi_ruid != uid))
+}
+
+/// What a failed libproc call on `pid` means, from `errno`.
+#[cfg(target_os = "macos")]
+fn proc_error<T>(pid: libc::pid_t) -> std::io::Result<Seen<T>> {
     let error = std::io::Error::last_os_error();
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(Seen::Gone),
-        Some(libc::EPERM | libc::EACCES) => Ok(Seen::Denied),
+        Some(libc::EPERM | libc::EACCES) => match foreign(pid)? {
+            Seen::Read(true) => Ok(Seen::Denied),
+            Seen::Gone => Ok(Seen::Gone),
+            _ => Err(std::io::Error::new(
+                error.kind(),
+                format!("process {pid} of this user cannot be read: {error}"),
+            )),
+        },
         _ => Err(error),
     }
 }
@@ -311,8 +341,12 @@ pub(crate) fn all_pids() -> std::io::Result<Vec<libc::pid_t>> {
         let bytes = (room * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
         // SAFETY: a writable buffer of the given length.
         let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-        if n < 0 {
-            return Err(std::io::Error::last_os_error());
+        // There is always at least this process, so none at all is a failure.
+        if n <= 0 {
+            return Err(std::io::Error::other(format!(
+                "the process list cannot be read: {}",
+                std::io::Error::last_os_error()
+            )));
         }
         let n = n as usize;
         // A full buffer may have cut the list short.
@@ -345,40 +379,56 @@ struct VnodeFdInfoWithPath {
 }
 
 /// The device and inode of every file a process holds open.
+///
+/// The kernel sizes its answer from the descriptor table as it was before it
+/// walked it, so a table that grows meanwhile can be cut short. The size is
+/// read again afterwards, and a list read while it grew is read again.
 #[cfg(target_os = "macos")]
 pub(crate) fn open_files(pid: libc::pid_t) -> std::io::Result<Seen<Vec<(u64, u64)>>> {
     let entry = std::mem::size_of::<libc::proc_fdinfo>();
-    // SAFETY: a null buffer asks for the size the list needs.
-    let need =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
-    if need <= 0 {
-        return proc_error();
-    }
-    // Room for descriptors opened since the size was read.
-    let room = need as usize / entry + 64;
-    // SAFETY: plain integers, for which all-zero is valid.
-    let mut fds: Vec<libc::proc_fdinfo> = vec![unsafe { std::mem::zeroed() }; room];
-    // SAFETY: a writable buffer of the given length.
-    let got = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDLISTFDS,
-            0,
-            fds.as_mut_ptr().cast(),
-            (room * entry) as libc::c_int,
-        )
+    let need = || {
+        // SAFETY: a null buffer asks for the size the list needs.
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) }
     };
-    if got <= 0 {
-        return proc_error();
-    }
-    let got = got as usize / entry;
-    if got >= room {
-        return Err(std::io::Error::other(format!(
-            "process {pid} opened more descriptors while it was read"
-        )));
+    let mut fds: Vec<libc::proc_fdinfo> = vec![];
+    for attempt in 0.. {
+        let before = need();
+        if before <= 0 {
+            return proc_error(pid);
+        }
+        let room = before as usize / entry + 64;
+        // SAFETY: plain integers, for which all-zero is valid.
+        fds = vec![unsafe { std::mem::zeroed() }; room];
+        // SAFETY: a writable buffer of the given length.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                fds.as_mut_ptr().cast(),
+                (room * entry) as libc::c_int,
+            )
+        };
+        if got <= 0 {
+            return proc_error(pid);
+        }
+        let after = need();
+        if after <= 0 {
+            return proc_error(pid);
+        }
+        let got = got as usize / entry;
+        if got < room && after <= before {
+            fds.truncate(got);
+            break;
+        }
+        if attempt == 4 {
+            return Err(std::io::Error::other(format!(
+                "process {pid} kept opening descriptors while it was read"
+            )));
+        }
     }
     let mut files = vec![];
-    for fd in &fds[..got] {
+    for fd in &fds {
         if fd.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 {
             continue;
         }
@@ -400,14 +450,14 @@ pub(crate) fn open_files(pid: libc::pid_t) -> std::io::Result<Seen<Vec<(u64, u64
             files.push((u64::from(stat.vst_dev), stat.vst_ino));
             continue;
         }
-        match std::io::Error::last_os_error().raw_os_error() {
-            // Closed since the list was read.
-            Some(libc::EBADF) => {}
-            _ => match proc_error::<()>()? {
-                Seen::Read(()) => unreachable!(),
-                Seen::Gone => return Ok(Seen::Gone),
-                Seen::Denied => return Ok(Seen::Denied),
-            },
+        // Closed since the list was read.
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
+            continue;
+        }
+        match proc_error::<()>(pid)? {
+            Seen::Read(()) => unreachable!("proc_error never reads"),
+            Seen::Gone => return Ok(Seen::Gone),
+            Seen::Denied => return Ok(Seen::Denied),
         }
     }
     Ok(Seen::Read(files))
@@ -420,7 +470,7 @@ pub(crate) fn executable(pid: libc::pid_t) -> std::io::Result<Seen<PathBuf>> {
     // SAFETY: a writable buffer of the given length.
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     if n <= 0 {
-        return proc_error();
+        return proc_error(pid);
     }
     buf.truncate(n as usize);
     Ok(Seen::Read(PathBuf::from(OsStr::from_bytes(&buf))))
@@ -443,7 +493,7 @@ pub(crate) fn working_directory(pid: libc::pid_t) -> std::io::Result<Seen<PathBu
         )
     };
     if n != size {
-        return proc_error();
+        return proc_error(pid);
     }
     // SAFETY: the kernel NUL-terminates the path within the array.
     let path = unsafe { CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
@@ -491,8 +541,7 @@ pub(crate) fn arguments(pid: libc::pid_t) -> std::io::Result<Seen<ArgumentArea>>
         // An exited or unreaped process answers EINVAL.
         return match std::io::Error::last_os_error().raw_os_error() {
             Some(libc::EINVAL | libc::ESRCH) => Ok(Seen::Gone),
-            Some(libc::EPERM | libc::EACCES) => Ok(Seen::Denied),
-            _ => Err(std::io::Error::last_os_error()),
+            _ => proc_error(pid),
         };
     }
     buf.truncate(len);
@@ -509,8 +558,12 @@ pub(crate) fn arguments(pid: libc::pid_t) -> std::io::Result<Seen<ArgumentArea>>
     if args.len() != count {
         return Err(bad());
     }
+    // Every later string, an empty entry skipped rather than taken as the end.
+    // The kernel's own `key=value` strings after the environment come too; none
+    // names a repository. The kernel may withhold the environment of a
+    // protected process, which leaves it empty: the caller decides.
     let env = strings
-        .take_while(|s| !s.is_empty())
+        .filter(|s| !s.is_empty())
         .map(<[u8]>::to_vec)
         .collect();
     Ok(Seen::Read((args, env)))
