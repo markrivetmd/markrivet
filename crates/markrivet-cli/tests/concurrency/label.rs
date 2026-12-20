@@ -246,13 +246,16 @@ fn a_label_changed_while_a_write_is_prepared_refuses_and_is_kept() {
     }
 }
 
-/// An access ACL granting one more user read access, in the kernel's layout:
-/// version 2, then (tag, permissions, id) entries.
+/// An access ACL with a named-user entry, in the kernel's layout: version 2,
+/// then (tag, permissions, id) entries. The named user is this one, the one
+/// uid every user namespace it runs in maps.
 pub(super) fn acl() -> Vec<u8> {
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
     let mut value = 2u32.to_le_bytes().to_vec();
     for (tag, perm, id) in [
         (0x01u16, 6u16, u32::MAX),
-        (0x02, 4, 12345),
+        (0x02, 4, user),
         (0x04, 4, u32::MAX),
         (0x10, 4, u32::MAX),
         (0x20, 0, u32::MAX),

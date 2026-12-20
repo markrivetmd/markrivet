@@ -6,21 +6,6 @@ use super::label::{acl, assert_untouched, guards, label_env, try_set};
 use super::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-/// A group this user belongs to other than `gid`, if there is one.
-fn other_group(gid: u32) -> Option<u32> {
-    // SAFETY: a zero-length query returns the count and writes nothing.
-    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
-    let mut groups = vec![0; usize::try_from(count).unwrap()];
-    // SAFETY: a writable buffer of the given length.
-    let count = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
-    groups.truncate(usize::try_from(count).unwrap());
-    groups.into_iter().find(|g| *g != gid)
-}
-
-fn chown_group(path: &Path, gid: u32) {
-    std::os::unix::fs::chown(path, None, Some(gid)).unwrap();
-}
-
 fn chmod(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -59,18 +44,11 @@ fn changes() -> Vec<Change> {
         },
         Change {
             name: "group",
+            // Skipped, with the reason printed, without a second usable group.
             make: Box::new(|p| {
-                let gid = std::fs::metadata(p).unwrap().gid();
-                match other_group(gid) {
-                    Some(other) => {
-                        chown_group(p, other);
-                        true
-                    }
-                    None => {
-                        eprintln!("skipped: this user belongs to no second group to change to");
-                        false
-                    }
-                }
+                other_group()
+                    .filter(|other| *other != std::fs::metadata(p).unwrap().gid())
+                    .is_some_and(|other| try_chgrp(p, other))
             }),
             named: "group",
             kept: Box::new(|p, was| assert_ne!(std::fs::metadata(p).unwrap().gid(), was.gid())),

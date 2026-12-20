@@ -206,9 +206,8 @@ fn stamped(name: &str) -> (std::path::PathBuf, Vec<(String, String, String)>) {
     (root, open)
 }
 
-#[test]
-fn replacement_preserves_group_mode_bytes_and_stays() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+/// A supplementary group of this user other than its effective one, if any.
+fn other_group() -> Option<u32> {
     // SAFETY: getgroups first measures the buffer; the second call fills it.
     let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
     assert!(count >= 0);
@@ -219,8 +218,31 @@ fn replacement_preserves_group_mode_bytes_and_stays() {
     );
     // SAFETY: getegid has no preconditions.
     let effective = unsafe { libc::getegid() };
-    let Some(other) = groups.into_iter().find(|gid| *gid != effective) else {
-        eprintln!("no supplementary group available for replacement group fixture");
+    let other = groups.into_iter().find(|gid| *gid != effective);
+    if other.is_none() {
+        eprintln!("no supplementary group available for a group fixture");
+    }
+    other
+}
+
+/// Give `path` the group `gid`. `false` when this namespace does not map it.
+fn try_chgrp(path: &Path, gid: u32) -> bool {
+    match std::os::unix::fs::chown(path, None, Some(gid)) {
+        Ok(()) => true,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EPERM)) => {
+            eprintln!("supplementary group is unavailable in this namespace: {error}");
+            false
+        }
+        Err(error) => panic!("supplementary-group fixture: {error}"),
+    }
+}
+
+#[test]
+fn replacement_preserves_group_mode_bytes_and_stays() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: getegid has no preconditions.
+    let effective = unsafe { libc::getegid() };
+    let Some(other) = other_group() else {
         return;
     };
     for inherited in [false, true] {
@@ -228,12 +250,8 @@ fn replacement_preserves_group_mode_bytes_and_stays() {
         let path = root.join(WIDGETS);
         let parent = path.parent().unwrap();
         let gid = if inherited { effective } else { other };
-        if let Err(error) = std::os::unix::fs::chown(&path, None, Some(gid)) {
-            if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EPERM)) {
-                eprintln!("supplementary group is unavailable in this namespace: {error}");
-                return;
-            }
-            panic!("supplementary-group fixture: {error}");
+        if !try_chgrp(&path, gid) {
+            return;
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
         if inherited {
