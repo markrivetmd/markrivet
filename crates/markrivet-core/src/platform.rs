@@ -16,7 +16,7 @@ pub(crate) const NO_ATTRIBUTE: i32 = libc::ENOATTR;
 
 /// Whether another process's descriptors, directory and arguments can be read
 /// to say who holds a lock. Where they cannot, every lock counts as held.
-pub(crate) const INSPECTS_PROCESSES: bool = cfg!(target_os = "linux");
+pub(crate) const INSPECTS_PROCESSES: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 fn check(ret: libc::c_int) -> std::io::Result<()> {
     if ret < 0 {
@@ -278,6 +278,242 @@ pub(crate) fn unlisted_metadata(file: RawFd) -> std::io::Result<Option<&'static 
         Ok((file_flags(file)? & locked != 0)
             .then_some("immutable or append-only files are not written"))
     }
+}
+
+/// What one read of another process found.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub(crate) enum Seen<T> {
+    Read(T),
+    /// The process has exited, or its pid is not in use.
+    Gone,
+    /// The kernel refuses to show it to this user.
+    Denied,
+}
+
+/// `errno` after a libproc call that returned 0 or less.
+#[cfg(target_os = "macos")]
+fn proc_error<T>() -> std::io::Result<Seen<T>> {
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(Seen::Gone),
+        Some(libc::EPERM | libc::EACCES) => Ok(Seen::Denied),
+        _ => Err(error),
+    }
+}
+
+/// Every pid on the machine.
+#[cfg(target_os = "macos")]
+pub(crate) fn all_pids() -> std::io::Result<Vec<libc::pid_t>> {
+    let mut room = 1024usize;
+    loop {
+        let mut pids = vec![0 as libc::pid_t; room];
+        let bytes = (room * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        // SAFETY: a writable buffer of the given length.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let n = n as usize;
+        // A full buffer may have cut the list short.
+        if n < room {
+            pids.truncate(n);
+            pids.retain(|p| *p > 0);
+            return Ok(pids);
+        }
+        room *= 2;
+    }
+}
+
+// sys/proc_info.h: what PROC_PIDFDVNODEPATHINFO fills in.
+#[cfg(target_os = "macos")]
+const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ProcFileInfo {
+    fi_openflags: u32,
+    fi_status: u32,
+    fi_offset: libc::off_t,
+    fi_type: i32,
+    fi_guardflags: u32,
+}
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct VnodeFdInfoWithPath {
+    pfi: ProcFileInfo,
+    pvip: libc::vnode_info_path,
+}
+
+/// The device and inode of every file a process holds open.
+#[cfg(target_os = "macos")]
+pub(crate) fn open_files(pid: libc::pid_t) -> std::io::Result<Seen<Vec<(u64, u64)>>> {
+    let entry = std::mem::size_of::<libc::proc_fdinfo>();
+    // SAFETY: a null buffer asks for the size the list needs.
+    let need =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return proc_error();
+    }
+    // Room for descriptors opened since the size was read.
+    let room = need as usize / entry + 64;
+    // SAFETY: plain integers, for which all-zero is valid.
+    let mut fds: Vec<libc::proc_fdinfo> = vec![unsafe { std::mem::zeroed() }; room];
+    // SAFETY: a writable buffer of the given length.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            (room * entry) as libc::c_int,
+        )
+    };
+    if got <= 0 {
+        return proc_error();
+    }
+    let got = got as usize / entry;
+    if got >= room {
+        return Err(std::io::Error::other(format!(
+            "process {pid} opened more descriptors while it was read"
+        )));
+    }
+    let mut files = vec![];
+    for fd in &fds[..got] {
+        if fd.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 {
+            continue;
+        }
+        // SAFETY: integers and byte arrays, for which all-zero is valid.
+        let mut info: VnodeFdInfoWithPath = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<VnodeFdInfoWithPath>() as libc::c_int;
+        // SAFETY: a writable buffer of the given length.
+        let read = unsafe {
+            libc::proc_pidfdinfo(
+                pid,
+                fd.proc_fd,
+                PROC_PIDFDVNODEPATHINFO,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if read == size {
+            let stat = &info.pvip.vip_vi.vi_stat;
+            files.push((u64::from(stat.vst_dev), stat.vst_ino));
+            continue;
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            // Closed since the list was read.
+            Some(libc::EBADF) => {}
+            _ => match proc_error::<()>()? {
+                Seen::Read(()) => unreachable!(),
+                Seen::Gone => return Ok(Seen::Gone),
+                Seen::Denied => return Ok(Seen::Denied),
+            },
+        }
+    }
+    Ok(Seen::Read(files))
+}
+
+/// The path a process was started from.
+#[cfg(target_os = "macos")]
+pub(crate) fn executable(pid: libc::pid_t) -> std::io::Result<Seen<PathBuf>> {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: a writable buffer of the given length.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return proc_error();
+    }
+    buf.truncate(n as usize);
+    Ok(Seen::Read(PathBuf::from(OsStr::from_bytes(&buf))))
+}
+
+/// A process's working directory.
+#[cfg(target_os = "macos")]
+pub(crate) fn working_directory(pid: libc::pid_t) -> std::io::Result<Seen<PathBuf>> {
+    // SAFETY: integers and byte arrays, for which all-zero is valid.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    // SAFETY: a writable buffer of the given length.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if n != size {
+        return proc_error();
+    }
+    // SAFETY: the kernel NUL-terminates the path within the array.
+    let path = unsafe { CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
+    Ok(Seen::Read(PathBuf::from(OsStr::from_bytes(
+        path.to_bytes(),
+    ))))
+}
+
+/// A process's arguments, then its environment, each one string per entry.
+#[cfg(target_os = "macos")]
+pub(crate) type ArgumentArea = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+
+/// A process's arguments and environment (`KERN_PROCARGS2`).
+#[cfg(target_os = "macos")]
+pub(crate) fn arguments(pid: libc::pid_t) -> std::io::Result<Seen<ArgumentArea>> {
+    let mut max: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: a two-level name and an integer out-parameter of the given size.
+    check(unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            2,
+            (&raw mut max).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    })?;
+    let mut buf = vec![0u8; max as usize];
+    let mut len = buf.len();
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: a three-level name and a writable buffer of the given length.
+    if unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        // An exited or unreaped process answers EINVAL.
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EINVAL | libc::ESRCH) => Ok(Seen::Gone),
+            Some(libc::EPERM | libc::EACCES) => Ok(Seen::Denied),
+            _ => Err(std::io::Error::last_os_error()),
+        };
+    }
+    buf.truncate(len);
+    let bad = || std::io::Error::other(format!("process {pid}: malformed argument area"));
+    let (count, rest) = buf.split_at_checked(4).ok_or_else(bad)?;
+    let count = i32::from_ne_bytes(count.try_into().expect("four bytes"));
+    let count = usize::try_from(count).map_err(|_| bad())?;
+    // The executable path, then NUL padding, then argv and the environment.
+    let start = rest.iter().position(|b| *b == 0).ok_or_else(bad)?;
+    let mut strings = rest[start..]
+        .split(|b| *b == 0)
+        .skip_while(|s| s.is_empty());
+    let args: Vec<Vec<u8>> = strings.by_ref().take(count).map(<[u8]>::to_vec).collect();
+    if args.len() != count {
+        return Err(bad());
+    }
+    let env = strings
+        .take_while(|s| !s.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
+    Ok(Seen::Read((args, env)))
 }
 
 /// A held file's flags (`chflags`).

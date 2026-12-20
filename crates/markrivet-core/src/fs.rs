@@ -1640,7 +1640,7 @@ impl Project {
             apple,
         } = check_metadata(&target, rel)?;
         drop(target);
-        let temp = stage_document(&loc, rel, candidate, 0o600, |file| {
+        let staged = stage_document(&loc, rel, candidate, 0o600, |file| {
             let mode = (|| {
                 // A setgid parent can give the temporary inode a different group
                 // even when the original file has the process's effective group.
@@ -1657,8 +1657,9 @@ impl Project {
             // Before any content: the candidate never sits under another label.
             apply_label(file, label.as_deref(), rel)
         })?;
+        let temp = &staged.name;
         let unlink = || {
-            remove_temp(dir, &temp);
+            remove_temp(dir, &staged);
         };
         // Best-effort outside-edit check; the gap to rename remains. The
         // label comes from the descriptor the bytes were read through.
@@ -1739,12 +1740,13 @@ impl Project {
     ) -> Result<Commit, Diagnostic> {
         let loc = self.locate_new(rel)?;
         let dir = loc.dir.as_raw_fd();
-        let temp = stage_document(&loc, rel, candidate, 0o644, |_| Ok(()))?;
+        let staged = stage_document(&loc, rel, candidate, 0o644, |_| Ok(()))?;
+        let temp = &staged.name;
         let unlink = || {
-            remove_temp(dir, &temp);
+            remove_temp(dir, &staged);
         };
         COMMIT_STARTED.store(true, Ordering::SeqCst);
-        let renamed = fault("rename").and_then(|()| rename_noreplace(dir, &temp, dir, &loc.name));
+        let renamed = fault("rename").and_then(|()| rename_noreplace(dir, temp, dir, &loc.name));
         if let Err(e) = renamed {
             unlink();
             // EEXIST: the temporary file never took the name, and whatever is
@@ -1777,58 +1779,75 @@ impl Project {
 /// Callers choose the creation mode and any group, permission or label
 /// adjustment, made before the content is written.
 /// On success they own cleanup of the returned temporary name.
+/// A temporary file and the descriptor it was written through.
+struct Staged {
+    name: CString,
+    file: File,
+}
+
 fn stage_document(
     loc: &Located,
     rel: &str,
     candidate: &str,
     mode: libc::c_uint,
     adjust: impl FnOnce(&File) -> Result<(), Diagnostic>,
-) -> Result<CString, Diagnostic> {
+) -> Result<Staged, Diagnostic> {
     let dir = loc.dir.as_raw_fd();
-    let temp = temp_name(&loc.name);
-    let written = open_at(
-        dir,
-        &temp,
-        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-        mode,
-    )
-    .map_err(staging_failed)
-    .and_then(|fd| {
-        let mut file = File::from(fd);
-        adjust(&file)?;
-        file.write_all(candidate.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(staging_failed)
-    });
-    let ready = written
+    let name = temp_name(&loc.name);
+    let file = File::from(
+        open_at(
+            dir,
+            &name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+            mode,
+        )
+        .map_err(staging_failed)?,
+    );
+    let mut staged = Staged { name, file };
+    let ready = adjust(&staged.file)
+        .and_then(|()| {
+            staged
+                .file
+                .write_all(candidate.as_bytes())
+                .and_then(|()| staged.file.sync_all())
+                .map_err(staging_failed)
+        })
         .and_then(|()| hook("before_rename"))
         // An Emacs buffer with unsaved changes would later save its stale
         // copy over this write, including when the file does not exist yet.
         .and_then(|()| crate::editor_lock::check(dir, &loc.name, rel));
     if let Err(e) = ready {
-        remove_temp(dir, &temp);
+        remove_temp(dir, &staged);
         return Err(e);
     }
-    Ok(temp)
+    Ok(staged)
 }
 
 /// Remove a temporary file that was not published. On macOS one can carry an
-/// access list or flags copied from the original that deny removing it; they
-/// are dropped and the removal is tried again.
-fn remove_temp(dir: RawFd, temp: &CStr) {
+/// access list or flags, copied from the original or inherited from its
+/// directory, that deny removing it. When the name still holds the file this
+/// process wrote, they are dropped through its own descriptor and the removal
+/// is tried again; nothing else is ever opened or changed.
+fn remove_temp(dir: RawFd, staged: &Staged) {
     // SAFETY: valid descriptor and NUL-terminated name.
-    let removed = unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) } == 0;
+    let removed = unsafe { libc::unlinkat(dir, staged.name.as_ptr(), 0) } == 0;
     #[cfg(target_os = "macos")]
     if !removed
         && matches!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::EACCES | libc::EPERM)
         )
-        && let Ok(file) = open_at(dir, temp, libc::O_RDONLY | libc::O_NOFOLLOW, 0)
-        && platform::clear_protection(file.as_raw_fd()).is_ok()
     {
-        // SAFETY: as above.
-        unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) };
+        // SAFETY: a zeroed stat is a valid out-parameter.
+        let mut held: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the staged descriptor and an owned out-parameter.
+        let same = unsafe { libc::fstat(staged.file.as_raw_fd(), &mut held) } == 0
+            && stat_at(dir, &staged.name)
+                .is_ok_and(|st| (st.st_dev, st.st_ino) == (held.st_dev, held.st_ino));
+        if same && platform::clear_protection(staged.file.as_raw_fd()).is_ok() {
+            // SAFETY: as above.
+            unsafe { libc::unlinkat(dir, staged.name.as_ptr(), 0) };
+        }
     }
     let _ = removed;
 }

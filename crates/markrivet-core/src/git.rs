@@ -2812,15 +2812,19 @@ fn mtime(st: &libc::stat) -> SystemTime {
 /// How long a process is looked at again, from the first look that finds it
 /// exiting, before the scan gives up on it. A process exiting under disk load
 /// stays flagged for some tenths of a second.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 const EXIT_LIMIT: Duration = Duration::from_secs(2);
 
 /// The wait before the second look; each later wait doubles, up to
 /// [`LOOK_GAP_MAX`].
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 const LOOK_GAP: Duration = Duration::from_millis(1);
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 const LOOK_GAP_MAX: Duration = Duration::from_millis(50);
 
 /// The flag in field 9 of `/proc/<pid>/stat` the kernel sets as a thread
 /// starts to exit, before it releases its memory and descriptors.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 const PF_EXITING: u64 = 0x4;
 
 /// Why a lock might still belong to a live process, with the reason a refusal
@@ -2847,6 +2851,14 @@ fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String
             "this platform does not show which process holds a lock".into(),
         ));
     }
+    #[cfg(target_os = "macos")]
+    return mac_scan::in_use(project, key);
+    #[cfg(target_os = "linux")]
+    linux_in_use(project, key)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
     let inspect = || -> std::io::Result<Option<(LockClearReason, String)>> {
         crate::fs::fault("lock_proc_self_fd")?;
         let root = platform::dir_path(project.root_fd())?;
@@ -2877,6 +2889,7 @@ fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String
 }
 
 /// What one look at a process saw.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 enum Look {
     /// A reason to keep the lock.
     Found(LockClearReason, String),
@@ -2891,6 +2904,7 @@ enum Look {
 /// afterwards, shows it is not exiting: an exiting process answers some reads
 /// with `EACCES`, and its threads can still hold what the leader no longer
 /// shows.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn inspect_process(
     dir: &std::path::Path,
     pid: u32,
@@ -2930,6 +2944,7 @@ fn inspect_process(
 
 /// One look at `/proc/<pid>`: its descriptors, then whether it is a git
 /// working in `root`.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn look(
     dir: &std::path::Path,
     pid: u32,
@@ -2994,22 +3009,26 @@ fn look(
     Ok(Look::Nothing)
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn read_exe(dir: &std::path::Path, pid: u32) -> std::io::Result<std::path::PathBuf> {
     scan_fault("lock_proc_exe", pid).and_then(|()| std::fs::read_link(dir.join("exe")))
 }
 
 /// Whether a read failed only because what it read has exited.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn departed(error: &std::io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH))
 }
 
 /// An inspection error, naming the process and what could not be read.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn unread(error: std::io::Error, pid: u32, what: &str) -> std::io::Error {
     std::io::Error::new(error.kind(), format!("process {pid} {what}: {error}"))
 }
 
 /// Debug-build test hook for one process of the scan:
 /// `RIVET_TEST_FAULT=<point>.<pid>=<ERRNO>`.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn scan_fault(point: &str, pid: u32) -> std::io::Result<()> {
     if !cfg!(debug_assertions) {
         return Ok(());
@@ -3019,6 +3038,7 @@ fn scan_fault(point: &str, pid: u32) -> std::io::Result<()> {
 
 /// [`scan_fault`] for one descriptor:
 /// `RIVET_TEST_FAULT=lock_proc_fd_stat.<pid>.<fd>=<ERRNO>`.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn scan_fd_fault(pid: u32, fd: &str) -> std::io::Result<()> {
     if !cfg!(debug_assertions) {
         return Ok(());
@@ -3028,6 +3048,7 @@ fn scan_fd_fault(pid: u32, fd: &str) -> std::io::Result<()> {
 
 /// Debug-build pause for one process of the scan:
 /// `RIVET_TEST_PAUSE=<point>.<pid>:<dir>`.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn scan_pause(point: &str, pid: u32) -> std::io::Result<()> {
     if !cfg!(debug_assertions) {
         return Ok(());
@@ -3037,6 +3058,7 @@ fn scan_pause(point: &str, pid: u32) -> std::io::Result<()> {
 
 /// The state, flags and thread count of a `/proc/<pid>/stat` line, when all
 /// three can be read and the state is one the kernel documents.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn parse_stat(line: &[u8]) -> Option<(char, u64, u64)> {
     let line = String::from_utf8_lossy(line);
     // comm (field 2) can contain spaces and closing parentheses; the fields
@@ -3055,6 +3077,7 @@ fn parse_stat(line: &[u8]) -> Option<(char, u64, u64)> {
 
 /// What a look that found nothing is worth, by the leader's `stat` after it.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 enum After {
     /// The leader is not exiting: the look counts.
     Counts,
@@ -3069,6 +3092,7 @@ enum After {
 /// kernel's count, which includes a new thread before its creator goes on,
 /// where a walk of `task/` can miss a thread that hands over to another. An
 /// unreadable or unparsable `stat` is an error.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn after_look(stat: std::io::Result<Vec<u8>>) -> std::io::Result<After> {
     let line = match stat {
         Ok(line) => line,
@@ -3115,6 +3139,7 @@ fn names_git(argv0: &[u8]) -> bool {
 
 /// Whether the command line of the process at `/proc/<pid>` names git, which
 /// it still does after the binary is renamed under it.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn argv0_is_git(dir: &std::path::Path, pid: u32) -> std::io::Result<bool> {
     let cmdline =
         scan_fault("lock_proc_argv0", pid).and_then(|()| std::fs::read(dir.join("cmdline")));
@@ -3129,6 +3154,7 @@ fn argv0_is_git(dir: &std::path::Path, pid: u32) -> std::io::Result<bool> {
 /// directory: the procfs is mounted `noaccess`, and `stat`, which an ordinary
 /// procfs lets anyone open, is refused the same way. The errno alone does not
 /// say where it came from.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn closed_by_hidepid(dir: &std::path::Path) -> bool {
     proc_is_noaccess()
         && crate::fs::fault_errno("lock_proc_pid_stat")
@@ -3136,6 +3162,7 @@ fn closed_by_hidepid(dir: &std::path::Path) -> bool {
             .is_err_and(|e| e.raw_os_error() == Some(libc::EPERM))
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn proc_is_noaccess() -> bool {
     use std::os::unix::fs::MetadataExt;
     // The test hook stands in for a `noaccess` mount.
@@ -3153,6 +3180,7 @@ fn proc_is_noaccess() -> bool {
 
 /// Whether `table`, in mountinfo form, mounts a procfs on `device` at `/proc`
 /// with `hidepid=noaccess` (`1` by number).
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn noaccess_mount(table: &str, device: &str) -> bool {
     table.lines().any(|line| {
         let Some((mount, filesystem)) = line.split_once(" - ") else {
@@ -3179,6 +3207,7 @@ fn noaccess_mount(table: &str, device: &str) -> bool {
 /// before. A fact that cannot be read means it is not one. Nor is a removed,
 /// replaced or renamed binary: `exe` is the link as read, suffix and all, and
 /// is `None` when the kernel refuses it.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn batch_reader(dir: &std::path::Path, pid: u32, exe: Option<&std::path::Path>) -> bool {
     let read = |file: &str, point: &str| {
         crate::fs::fault(point).and_then(|()| std::fs::read(dir.join(file)))
@@ -3202,6 +3231,7 @@ fn batch_reader(dir: &std::path::Path, pid: u32, exe: Option<&std::path::Path>) 
 
 /// Whether a command line is `git cat-file` serving batches, by an allow-list:
 /// an alias, `-c`, a filter or any option not named here is not.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn reads_batches_only(argv: &[&[u8]]) -> bool {
     let mut args = argv.iter().copied();
     // Git runs `git-<name>` as that command, whatever follows.
@@ -3252,6 +3282,7 @@ fn reads_batches_only(argv: &[&[u8]]) -> bool {
 }
 
 /// Whether a `/proc/<pid>/environ` image hands git configuration.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn injects_config(environ: &[u8]) -> bool {
     environ
         .split(|b| *b == 0)
@@ -3260,6 +3291,7 @@ fn injects_config(environ: &[u8]) -> bool {
 
 /// Whether a batch reader's thread count, read before and after its children,
 /// was one both times.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn one_thread(before: Option<u64>, after: Option<u64>) -> bool {
     before == Some(1) && after == Some(1)
 }
@@ -3269,6 +3301,7 @@ fn one_thread(before: Option<u64>, after: Option<u64>) -> bool {
 /// are counted against it, and `SIGCHLD` is not ignored (which reaps without
 /// counting). With one thread, the leader's `children` file is the whole
 /// list, so `task/` is not walked; a process with more threads answers false.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn never_had_a_child(dir: &std::path::Path, pid: u32) -> std::io::Result<bool> {
     crate::fs::fault("lock_proc_status")?;
     let status = std::fs::read_to_string(dir.join("status"))?;
@@ -3325,12 +3358,138 @@ fn selectors<'a>(args: &[&'a [u8]], env: &[&'a [u8]]) -> Vec<&'a [u8]> {
     found
 }
 
+/// The macOS form of [`in_use`], through libproc and `KERN_PROCARGS2`. It
+/// applies the Linux rule: a process holding the lock open, or a git working
+/// in the repository, keeps it, and so does a fact about a process that cannot
+/// be read, unless the process has exited or belongs to another user, whom the
+/// kernel does not show. No git process counts as a batch reader here.
+#[cfg(target_os = "macos")]
+mod mac_scan {
+    use super::*;
+    use crate::platform::Seen;
+
+    pub(super) fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
+        let scan = || -> std::io::Result<Option<(LockClearReason, String)>> {
+            crate::fs::fault("lock_proc_self_fd")?;
+            let root = platform::dir_path(project.root_fd())?;
+            for pid in platform::all_pids()? {
+                if let Some(found) = look(pid, &root, key)? {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        };
+        scan().unwrap_or_else(|error| {
+            Some((
+                LockClearReason::ProcessUnknown,
+                format!("cannot inspect processes for lock use: {error}"),
+            ))
+        })
+    }
+
+    fn look(
+        pid: libc::pid_t,
+        root: &std::path::Path,
+        key: (u64, u64),
+    ) -> std::io::Result<Option<(LockClearReason, String)>> {
+        let unread = |e: std::io::Error, what: &str| {
+            std::io::Error::new(e.kind(), format!("process {pid} {what}: {e}"))
+        };
+        match platform::open_files(pid).map_err(|e| unread(e, "descriptors"))? {
+            Seen::Read(files) if files.contains(&key) => {
+                return Ok(Some((
+                    LockClearReason::LockInUse,
+                    format!("held open by process {pid}"),
+                )));
+            }
+            Seen::Read(_) => {}
+            Seen::Gone | Seen::Denied => return Ok(None),
+        }
+        let exe = match platform::executable(pid).map_err(|e| unread(e, "executable"))? {
+            Seen::Read(exe) => Some(exe),
+            Seen::Denied => None,
+            Seen::Gone => return Ok(None),
+        };
+        let (args, env) = match platform::arguments(pid).map_err(|e| unread(e, "arguments"))? {
+            Seen::Read(found) => found,
+            Seen::Gone => return Ok(None),
+            Seen::Denied => match &exe {
+                Some(exe) if !runs_git(exe) => return Ok(None),
+                // A git whose arguments cannot be read keeps the lock.
+                _ => {
+                    return Err(std::io::Error::other(format!(
+                        "process {pid}: the arguments of a git cannot be read"
+                    )));
+                }
+            },
+        };
+        let git =
+            exe.as_deref().is_some_and(runs_git) || args.first().is_some_and(|a| names_git(a));
+        if !git {
+            return Ok(None);
+        }
+        let cwd = match platform::working_directory(pid).map_err(|e| unread(e, "cwd"))? {
+            Seen::Read(cwd) => cwd,
+            Seen::Gone => return Ok(None),
+            Seen::Denied => {
+                return Err(std::io::Error::other(format!(
+                    "process {pid}: the working directory of a git cannot be read"
+                )));
+            }
+        };
+        let args: Vec<&[u8]> = args.iter().map(Vec::as_slice).collect();
+        let env: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();
+        if works_in(&cwd, &args, &env, root).map_err(|e| unread(e, "path"))? {
+            return Ok(Some((
+                LockClearReason::LiveGitProcess,
+                format!("git process {pid} is running in this repository"),
+            )));
+        }
+        Ok(None)
+    }
+
+    /// [`targets`] on values already read.
+    fn works_in(
+        cwd: &std::path::Path,
+        args: &[&[u8]],
+        env: &[&[u8]],
+        root: &std::path::Path,
+    ) -> std::io::Result<bool> {
+        if cwd.starts_with(root) {
+            return Ok(true);
+        }
+        let inside = |value: &[u8]| {
+            std::fs::canonicalize(cwd.join(OsStr::from_bytes(value))).map(|p| p.starts_with(root))
+        };
+        let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
+            inside(a).unwrap_or(false)
+                || (a.starts_with(b"--")
+                    && a.iter()
+                        .position(|b| *b == b'=')
+                        .is_some_and(|i| inside(&a[i + 1..]).unwrap_or(false)))
+        });
+        if probed {
+            return Ok(true);
+        }
+        for value in selectors(args, env) {
+            match inside(value) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// Whether the git at `/proc/<pid>` works in `root`: its working directory, a
 /// path argument (`--git-dir=`, `-C`, ...), or `GIT_DIR`, `GIT_WORK_TREE` or
 /// `GIT_COMMON_DIR` resolves inside it. A fact that cannot be read is an
 /// error unless the process has exited, and so is a repository it names
 /// ([`selectors`]) that cannot be resolved for a reason other than naming
 /// nothing. Any other argument that does not resolve is not a path.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
 fn targets(dir: &std::path::Path, pid: u32, root: &std::path::Path) -> std::io::Result<bool> {
     let cwd = scan_fault("lock_proc_cwd", pid).and_then(|()| std::fs::read_link(dir.join("cwd")));
     let cwd = match cwd {
