@@ -136,7 +136,7 @@ fn a_list_the_directory_would_add_refuses_and_its_temporary_file_is_removed() {
     // New files here inherit a list that denies reading and deleting them.
     tool(
         "chmod",
-        &["+a", "everyone deny read,delete,file_inherit"],
+        &["+a", "everyone deny read,delete,file_inherit,only_inherit"],
         &root.join("inh"),
     );
     refuses_untouched(
