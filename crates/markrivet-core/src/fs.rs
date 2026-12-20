@@ -897,28 +897,16 @@ impl Project {
     }
 
     /// Whether two document paths name one file, as a case-insensitive volume
-    /// or a bind mount can make them. A path that does not exist names none.
-    pub(crate) fn same_file(&self, a: &str, b: &str) -> Result<bool, Diagnostic> {
-        let identity = |rel: &str| -> Result<Option<(u64, u64)>, Diagnostic> {
-            let (loc, st) = match self.locate_parent(rel) {
-                Ok(found) => found,
-                Err(e) if e.code == ErrorCode::NotFound => return Ok(None),
-                Err(e) => return Err(e),
-            };
-            match st {
-                Ok(_) => {
-                    let st = stat_at(loc.dir.as_raw_fd(), &loc.name)
-                        .map_err(|e| io(ErrorCode::Io, rel, e))?;
-                    Ok(Some((platform::device(&st), st.st_ino)))
-                }
-                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(None),
-                Err(e) => Err(io(ErrorCode::Io, rel, e)),
-            }
+    /// or a bind mount can make them. A path that does not resolve names none:
+    /// the operation's own checks refuse it afterwards, with their own error.
+    pub(crate) fn same_file(&self, a: &str, b: &str) -> bool {
+        let identity = |rel: &str| -> Option<(u64, u64)> {
+            let (loc, st) = self.locate_parent(rel).ok()?;
+            st.ok()?;
+            let st = stat_at(loc.dir.as_raw_fd(), &loc.name).ok()?;
+            Some((platform::device(&st), st.st_ino))
         };
-        Ok(match (identity(a)?, identity(b)?) {
-            (Some(one), Some(other)) => one == other,
-            _ => false,
-        })
+        matches!((identity(a), identity(b)), (Some(one), Some(other)) if one == other)
     }
 
     /// The confined parent directory of a document that must not exist yet.

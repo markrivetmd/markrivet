@@ -392,7 +392,7 @@ pub(crate) fn transact_pair(
         }
         commit::settle(project, &lock, source)?;
         commit::settle(project, &lock, destination)?;
-        if project.same_file(source, destination)? {
+        if project.same_file(source, destination) {
             return Err(Diagnostic::new(
                 ErrorCode::InvalidRequest,
                 "move paths name one file",

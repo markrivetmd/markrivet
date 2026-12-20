@@ -370,7 +370,7 @@ fn heading_namespace(
     item: Span,
     path: &str,
 ) -> Result<Vec<String>, Diagnostic> {
-    if source == path || project.same_file(source, path)? {
+    if source == path || project.same_file(source, path) {
         return Err(refused("source and archive must be distinct"));
     }
     let config = schema::load_config(project)?;
@@ -568,7 +568,7 @@ fn archive_namespace(
         }
         return Ok(binding(project, source, doc, target, path)?.config.archive);
     };
-    if source == path || project.same_file(source, path)? {
+    if source == path || project.same_file(source, path) {
         return Err(refused("source and archive must be distinct"));
     }
     let config = schema::load_config(project)?;
@@ -596,7 +596,7 @@ fn binding(
     target: Target,
     path: &str,
 ) -> Result<schema::Bound, Diagnostic> {
-    if source == path || project.same_file(source, path)? {
+    if source == path || project.same_file(source, path) {
         return Err(refused("source and archive must be distinct"));
     }
     let config = schema::load_config(project)?;
