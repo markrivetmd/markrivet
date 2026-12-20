@@ -122,18 +122,21 @@ fn documents_scope_gaps_and_strict_snapshot_policy_share_discovery() {
     std::fs::remove_file(dir.join("unrelated/link")).unwrap();
 
     // Strict discovery rejects native names before hidden-entry filtering.
-    std::fs::write(
-        dir.join(std::ffi::OsStr::from_bytes(b".hidden\xff")),
-        "native",
-    )
-    .unwrap();
-    assert!(
-        project
-            .documents(&["docs/*".into()], None, &faults)
-            .1
-            .is_empty()
-    );
-    assert_eq!(project.list_strict().1.len(), 1);
+    // The name is not UTF-8, which only a Linux filesystem stores.
+    if test_support::NON_UTF8_NAMES {
+        std::fs::write(
+            dir.join(std::ffi::OsStr::from_bytes(b".hidden\xff")),
+            "native",
+        )
+        .unwrap();
+        assert!(
+            project
+                .documents(&["docs/*".into()], None, &faults)
+                .1
+                .is_empty()
+        );
+        assert_eq!(project.list_strict().1.len(), 1);
+    }
     assert_eq!(
         std::fs::read(dir.join("docs/notes.txt")).unwrap(),
         b"ordinary bytes\n"
@@ -149,17 +152,20 @@ fn scoped_strict_walk_keeps_relevant_gaps_and_proves_unrelated_entries_outside_s
     std::fs::create_dir_all(dir.join("unrelated")).unwrap();
     symlink("missing", dir.join("save.sh")).unwrap();
     symlink("missing", dir.join("docs/helper.sh")).unwrap();
-    std::fs::write(
-        dir.join(std::ffi::OsStr::from_bytes(b"other\xff.md")),
-        "outside",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("docs")
-            .join(std::ffi::OsStr::from_bytes(b"other\xff.txt")),
-        "outside",
-    )
-    .unwrap();
+    // Names that are not UTF-8, outside the scope; only a Linux filesystem stores them.
+    if test_support::NON_UTF8_NAMES {
+        std::fs::write(
+            dir.join(std::ffi::OsStr::from_bytes(b"other\xff.md")),
+            "outside",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("docs")
+                .join(std::ffi::OsStr::from_bytes(b"other\xff.txt")),
+            "outside",
+        )
+        .unwrap();
+    }
     let globs = vec!["docs/*.md".into()];
     let (files, errors) = project.list_strict_scoped(&globs);
     assert_eq!(files, ["docs/a.md"]);
@@ -224,13 +230,15 @@ fn scoped_strict_walk_keeps_relevant_gaps_and_proves_unrelated_entries_outside_s
             .any(|e| e.path.as_deref() == Some("docs/pipe.md"))
     );
     std::fs::remove_file(dir.join("docs/pipe.md")).unwrap();
-    std::fs::write(
-        dir.join("docs")
-            .join(std::ffi::OsStr::from_bytes(b"other\xff.md")),
-        "unknown",
-    )
-    .unwrap();
-    assert_eq!(project.list_strict_scoped(&globs).1.len(), 1);
+    if test_support::NON_UTF8_NAMES {
+        std::fs::write(
+            dir.join("docs")
+                .join(std::ffi::OsStr::from_bytes(b"other\xff.md")),
+            "unknown",
+        )
+        .unwrap();
+        assert_eq!(project.list_strict_scoped(&globs).1.len(), 1);
+    }
     assert_eq!(std::fs::read(dir.join("docs/a.md")).unwrap(), b"# A\n");
     std::fs::remove_dir_all(dir).unwrap();
 }

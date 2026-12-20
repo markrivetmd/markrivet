@@ -4,7 +4,6 @@ mod test_support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(target_os = "linux")]
 use std::process::Stdio;
 
 #[test]
@@ -78,12 +77,24 @@ fn opt_in_keeps_a_failed_tests_bytes_and_names_its_path() {
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn live_children_keep_the_fixture_until_the_caller_reaps_them() {
     use std::io::{BufRead, BufReader};
     // CWD and descriptors are independent ways a child can retain a fixture.
-    for mode in ["cwd", "fd", "private-worker-fd", "exited-leader"] {
+    // A private descriptor table (unshare) and a thread outliving its exited
+    // leader exist only on Linux.
+    let modes: &[&str] = if cfg!(target_os = "linux") {
+        &["cwd", "fd", "private-worker-fd", "exited-leader"]
+    } else {
+        &["cwd", "fd"]
+    };
+    // Only the exited-leader script uses it.
+    #[cfg(target_os = "linux")]
+    let sys_exit = libc::SYS_exit.to_string();
+    #[cfg(not(target_os = "linux"))]
+    let sys_exit = String::new();
+    for &mode in modes {
+        let sys_exit = sys_exit.clone();
         let (root, mut child) = std::thread::spawn(move || {
             let root = test_support::scratch("cleanup-live-child");
             std::fs::write(root.join("payload"), b"held bytes").unwrap();
@@ -116,7 +127,7 @@ ctypes.CDLL(None).syscall(int(sys.argv[1]), 0)
                 _ => "import sys; print('ready',flush=True); sys.stdin.read()",
             };
             let mut child = Command::new("python3")
-                .args(["-c", script, &libc::SYS_exit.to_string()])
+                .args(["-c", script, &sys_exit])
                 .current_dir(&root)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -127,11 +138,11 @@ ctypes.CDLL(None).syscall(int(sys.argv[1]), 0)
             if mode == "exited-leader" {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
-                    let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
-                    if stat.rsplit_once(") ").unwrap().1.starts_with("Z ") {
+                    let state = test_support::process::state(child.id());
+                    if state == Some('Z') {
                         break;
                     }
-                    assert!(std::time::Instant::now() < deadline, "{stat}");
+                    assert!(std::time::Instant::now() < deadline, "{state:?}");
                     std::thread::yield_now();
                 }
             }

@@ -436,13 +436,7 @@ fn history_unavailable_git_and_promisor_clone_refuse_without_writes() {
 }
 
 fn process_dead(pid: i32) -> bool {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
-    match stat {
-        Err(_) => true,
-        Ok(s) => s
-            .rsplit_once(") ")
-            .is_some_and(|(_, tail)| tail.starts_with('Z')),
-    }
+    !process::running(pid as u32)
 }
 
 #[test]

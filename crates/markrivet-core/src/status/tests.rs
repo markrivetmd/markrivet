@@ -106,6 +106,11 @@ fn policy_exclusions_and_unrelated_errors_leave_enumeration_complete() {
 }
 
 #[test]
+// Both names are on disk and not UTF-8.
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "APFS refuses names that are not UTF-8"
+)]
 fn non_utf8_names_only_bound_matching_names_make_enumeration_incomplete() {
     let p = project();
     let path = p.root.join("records").join(OsStr::from_bytes(b"\xfe.txt"));

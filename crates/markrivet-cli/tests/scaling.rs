@@ -145,6 +145,18 @@ fn update(s: &mut Subject) -> Duration {
 }
 
 fn loadavg() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let mut load = [0f64; 3];
+        // SAFETY: a buffer of three doubles, as requested.
+        let n = unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+        load[..n.max(0) as usize]
+            .iter()
+            .map(|l| format!("{l:.2}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    #[cfg(not(target_os = "macos"))]
     std::fs::read_to_string("/proc/loadavg")
         .unwrap_or_default()
         .trim()
