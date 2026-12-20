@@ -1,0 +1,518 @@
+//! What differs between Linux and macOS, behind one signature each.
+//!
+//! Code that can be the same on both is the same, so the Linux tests cover it.
+//! A fact macOS cannot supply here is reported as unknown, never guessed.
+
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+
+/// The errno of reading an extended attribute a file does not have.
+#[cfg(target_os = "linux")]
+pub(crate) const NO_ATTRIBUTE: i32 = libc::ENODATA;
+#[cfg(target_os = "macos")]
+pub(crate) const NO_ATTRIBUTE: i32 = libc::ENOATTR;
+
+/// Whether another process's descriptors, directory and arguments can be read
+/// to say who holds a lock. Where they cannot, every lock counts as held.
+pub(crate) const INSPECTS_PROCESSES: bool = cfg!(target_os = "linux");
+
+fn check(ret: libc::c_int) -> std::io::Result<()> {
+    if ret < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// `st_dev` as `MetadataExt::dev` gives it: macOS's is a signed 32-bit number.
+#[allow(clippy::unnecessary_cast)]
+pub(crate) fn device(st: &libc::stat) -> u64 {
+    st.st_dev as u64
+}
+
+/// Make a directory's entries durable.
+///
+/// On macOS `fsync` hands them to the drive, which may hold them in its cache;
+/// only `F_FULLFSYNC` asks the drive to write them out. A volume without it
+/// fails the sync rather than claiming durability.
+pub(crate) fn sync_dir(dir: RawFd) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    // SAFETY: fsync takes any descriptor and rejects an invalid one.
+    let ret = unsafe { libc::fsync(dir) };
+    #[cfg(target_os = "macos")]
+    // SAFETY: F_FULLFSYNC takes no argument and rejects an invalid descriptor.
+    let ret = unsafe { libc::fcntl(dir, libc::F_FULLFSYNC) };
+    check(ret)
+}
+
+/// The path a held directory has now.
+pub(crate) fn dir_path(dir: RawFd) -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return std::fs::read_link(format!("/proc/self/fd/{dir}"));
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: F_GETPATH writes a NUL-terminated path of at most PATH_MAX bytes.
+        check(unsafe { libc::fcntl(dir, libc::F_GETPATH, buf.as_mut_ptr()) })?;
+        let path = CStr::from_bytes_until_nul(&buf).map_err(std::io::Error::other)?;
+        Ok(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+    }
+}
+
+/// A path by which a child process can open `name` in a held directory.
+///
+/// Linux's goes through the descriptor, so it survives a rename of the
+/// directory. macOS has no such path: this one is the directory's name now, and
+/// the caller must read the result back through the held directory.
+pub(crate) fn path_in(dir: RawFd, name: &str) -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return Ok(format!("/proc/{}/fd/{dir}/{name}", std::process::id()).into());
+    #[cfg(target_os = "macos")]
+    return Ok(dir_path(dir)?.join(name));
+}
+
+/// The running executable, for a child that must run the same one.
+pub(crate) fn self_exe() -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return Ok("/proc/self/exe".into());
+    #[cfg(target_os = "macos")]
+    return std::env::current_exe();
+}
+
+/// A pipe closed on exec. macOS sets the flag after creating it, so a child
+/// another thread starts in between inherits the ends.
+pub(crate) fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    #[cfg(target_os = "linux")]
+    // SAFETY: a two-element array is the out-parameter pipe2 expects.
+    check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) })?;
+    #[cfg(target_os = "macos")]
+    // SAFETY: a two-element array is the out-parameter pipe expects.
+    check(unsafe { libc::pipe(fds.as_mut_ptr()) })?;
+    // SAFETY: two fresh descriptors, owned from here on.
+    let ends = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    #[cfg(target_os = "macos")]
+    for end in [&ends.0, &ends.1] {
+        // SAFETY: an owned descriptor; only its close-on-exec flag changes.
+        check(unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })?;
+    }
+    Ok(ends)
+}
+
+/// In a forked child, ask to be killed when the parent dies. macOS has no such
+/// request: a git already told to run finishes, and recovery waits for it.
+///
+/// # Safety
+/// Async-signal-safe, for use between fork and exec.
+pub(crate) unsafe fn die_with_parent() -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    // SAFETY: PR_SET_PDEATHSIG takes a signal number and touches no memory.
+    check(unsafe {
+        libc::prctl(
+            libc::PR_SET_PDEATHSIG,
+            libc::SIGKILL as libc::c_ulong,
+            0,
+            0,
+            0,
+        )
+    })?;
+    Ok(())
+}
+
+/// A descriptor that polls readable once `pid` exits, where the kernel has one.
+pub(crate) fn exit_descriptor(pid: libc::pid_t) -> Option<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: pidfd_open takes a pid and flags and returns a descriptor.
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as RawFd;
+        // SAFETY: a fresh descriptor from pidfd_open.
+        (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw) })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// An id this boot of the machine has and no other does.
+pub(crate) fn boot_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    #[cfg(target_os = "macos")]
+    let id = {
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        // SAFETY: a NUL-terminated name and a writable buffer of the given length.
+        check(unsafe {
+            libc::sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        })
+        .ok()?;
+        CStr::from_bytes_until_nul(&buf)
+            .ok()?
+            .to_str()
+            .ok()?
+            .to_owned()
+    };
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// What tells a process from a later one with its pid, and whether it has
+/// exited unreaped. `start` counts clock ticks since boot on Linux and
+/// microseconds since the epoch on macOS.
+pub(crate) struct ProcessState {
+    pub(crate) start: u64,
+    pub(crate) zombie: bool,
+}
+
+pub(crate) fn process_state(pid: u32) -> Option<ProcessState> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // comm (field 2) can contain spaces and closing parentheses.
+        let (_, fields) = stat.rsplit_once(") ")?;
+        Some(ProcessState {
+            start: fields.split_whitespace().nth(19)?.parse().ok()?,
+            zombie: fields.starts_with('Z'),
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: integers and byte arrays, for which all-zero is valid.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // The argument 1 asks for a process that has exited unreaped too.
+        // SAFETY: a writable buffer of the given length.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                libc::pid_t::try_from(pid).ok()?,
+                libc::PROC_PIDTBSDINFO,
+                1,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        (read == size && info.pbi_pid == pid).then(|| ProcessState {
+            start: info
+                .pbi_start_tvsec
+                .saturating_mul(1_000_000)
+                .saturating_add(info.pbi_start_tvusec),
+            zombie: info.pbi_status == libc::SZOMB,
+        })
+    }
+}
+
+/// The names of a held file's extended attributes, NUL-terminated, into `buf`.
+pub(crate) fn list_attributes(file: RawFd, buf: &mut [u8]) -> std::io::Result<usize> {
+    let names = buf.as_mut_ptr().cast();
+    #[cfg(target_os = "linux")]
+    // SAFETY: a writable buffer of the given length.
+    let len = unsafe { libc::flistxattr(file, names, buf.len()) };
+    #[cfg(target_os = "macos")]
+    // SAFETY: as above, with no options.
+    let len = unsafe { libc::flistxattr(file, names, buf.len(), 0) };
+    usize::try_from(len).map_err(|_| std::io::Error::last_os_error())
+}
+
+pub(crate) fn get_attribute(file: RawFd, name: &CStr, buf: &mut [u8]) -> std::io::Result<usize> {
+    let value = buf.as_mut_ptr().cast();
+    #[cfg(target_os = "linux")]
+    // SAFETY: a NUL-terminated name and a writable buffer of the given length.
+    let len = unsafe { libc::fgetxattr(file, name.as_ptr(), value, buf.len()) };
+    #[cfg(target_os = "macos")]
+    // SAFETY: as above, from position 0 with no options.
+    let len = unsafe { libc::fgetxattr(file, name.as_ptr(), value, buf.len(), 0, 0) };
+    usize::try_from(len).map_err(|_| std::io::Error::last_os_error())
+}
+
+pub(crate) fn set_attribute(file: RawFd, name: &CStr, value: &[u8]) -> std::io::Result<()> {
+    let bytes = value.as_ptr().cast();
+    #[cfg(target_os = "linux")]
+    // SAFETY: a NUL-terminated name and a readable buffer of the given length.
+    let ret = unsafe { libc::fsetxattr(file, name.as_ptr(), bytes, value.len(), 0) };
+    #[cfg(target_os = "macos")]
+    // SAFETY: as above, at position 0 with no options.
+    let ret = unsafe { libc::fsetxattr(file, name.as_ptr(), bytes, value.len(), 0, 0) };
+    check(ret)
+}
+
+/// What a held file carries that its attribute list does not show and a
+/// replacement would drop: on macOS, an access control list or file flags.
+pub(crate) fn unlisted_metadata(file: RawFd) -> std::io::Result<Option<&'static str>> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = file;
+        Ok(None)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // sys/acl.h, which the libc crate does not bind.
+        const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+        unsafe extern "C" {
+            fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+            fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+        }
+        // SAFETY: a zeroed stat is a valid out-parameter.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: an owned out-parameter.
+        check(unsafe { libc::fstat(file, &mut st) })?;
+        if st.st_flags != 0 {
+            return Ok(Some("file flags are not preserved"));
+        }
+        // SAFETY: returns an allocated list, or null with errno set.
+        let acl = unsafe { acl_get_fd_np(file, ACL_TYPE_EXTENDED) };
+        if !acl.is_null() {
+            // SAFETY: the list acl_get_fd_np allocated, freed once.
+            unsafe { acl_free(acl) };
+            return Ok(Some("access control lists are not preserved"));
+        }
+        match std::io::Error::last_os_error() {
+            // No list, or a volume that has none.
+            e if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTSUP)) => Ok(None),
+            e => Err(e),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+impl Kind {
+    pub(crate) fn is_file(self) -> bool {
+        self == Kind::File
+    }
+
+    pub(crate) fn is_dir(self) -> bool {
+        self == Kind::Directory
+    }
+
+    pub(crate) fn is_symlink(self) -> bool {
+        self == Kind::Symlink
+    }
+}
+
+/// One name in a directory, and what it was when listed.
+#[derive(Debug)]
+pub(crate) struct Entry {
+    name: OsString,
+    kind: Result<Kind, i32>,
+}
+
+impl Entry {
+    pub(crate) fn file_name(&self) -> OsString {
+        self.name.clone()
+    }
+
+    pub(crate) fn file_type(&self) -> std::io::Result<Kind> {
+        self.kind.map_err(std::io::Error::from_raw_os_error)
+    }
+}
+
+/// The entries of a held directory, without `.` and `..`.
+pub(crate) struct Entries {
+    stream: *mut libc::DIR,
+    ended: bool,
+}
+
+/// List a held directory through its descriptor, so no path is looked up again.
+pub(crate) fn read_dir(dir: RawFd) -> std::io::Result<Entries> {
+    // A fresh open of the same directory: the stream owns its descriptor and
+    // reads from the start, whatever the held one's offset is.
+    // SAFETY: a NUL-terminated name; openat rejects an invalid descriptor.
+    let raw = unsafe {
+        libc::openat(
+            dir,
+            c".".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    check(raw)?;
+    // SAFETY: openat returned a fresh descriptor.
+    let held = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: a directory descriptor, which the stream takes over on success.
+    let stream = unsafe { libc::fdopendir(held.as_raw_fd()) };
+    if stream.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _ = held.into_raw_fd();
+    Ok(Entries {
+        stream,
+        ended: false,
+    })
+}
+
+/// `readdir` reports an error only through errno, which it leaves alone at the
+/// end of the directory.
+fn clear_errno() {
+    // SAFETY: each returns this thread's errno location.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        let errno = libc::__errno_location();
+        #[cfg(target_os = "macos")]
+        let errno = libc::__error();
+        *errno = 0;
+    }
+}
+
+impl Iterator for Entries {
+    type Item = std::io::Result<Entry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.ended {
+            clear_errno();
+            // SAFETY: an open stream only this iterator reads.
+            let entry = unsafe { libc::readdir(self.stream) };
+            if entry.is_null() {
+                self.ended = true;
+                let error = std::io::Error::last_os_error();
+                return (error.raw_os_error() != Some(0)).then_some(Err(error));
+            }
+            // The record is as long as its name, not as its type says, so each
+            // field is reached by pointer and the whole is never borrowed.
+            // SAFETY: a record readdir returned, valid until the next call.
+            let (name, kind) = unsafe {
+                (
+                    CStr::from_ptr((&raw const (*entry).d_name).cast()).to_owned(),
+                    (&raw const (*entry).d_type).read(),
+                )
+            };
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let kind = match kind {
+                libc::DT_REG => Ok(Kind::File),
+                libc::DT_DIR => Ok(Kind::Directory),
+                libc::DT_LNK => Ok(Kind::Symlink),
+                libc::DT_UNKNOWN => self.stat_kind(&name),
+                _ => Ok(Kind::Other),
+            };
+            return Some(Ok(Entry {
+                name: OsStr::from_bytes(name.to_bytes()).to_owned(),
+                kind,
+            }));
+        }
+        None
+    }
+}
+
+impl Entries {
+    /// The kind of an entry whose filesystem does not list kinds.
+    fn stat_kind(&self, name: &CString) -> Result<Kind, i32> {
+        // SAFETY: a zeroed stat is a valid out-parameter.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the stream's own descriptor, a NUL-terminated name and an
+        // owned out-parameter.
+        check(unsafe {
+            libc::fstatat(
+                libc::dirfd(self.stream),
+                name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })
+        .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
+        Ok(match st.st_mode & libc::S_IFMT {
+            libc::S_IFREG => Kind::File,
+            libc::S_IFDIR => Kind::Directory,
+            libc::S_IFLNK => Kind::Symlink,
+            _ => Kind::Other,
+        })
+    }
+}
+
+impl Drop for Entries {
+    fn drop(&mut self) {
+        // SAFETY: the stream fdopendir opened, closed once with its descriptor.
+        unsafe { libc::closedir(self.stream) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rivet-platform-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn a_held_directory_lists_its_own_entries_after_a_rename() {
+        let root = scratch("list");
+        let dir = root.join("held");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("plain.md"), "x").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::os::unix::fs::symlink("plain.md", dir.join("link")).unwrap();
+        let held = std::fs::File::open(&dir).unwrap();
+        std::fs::rename(&dir, root.join("moved")).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("decoy.md"), "x").unwrap();
+        let list = || {
+            read_dir(held.as_raw_fd())
+                .unwrap()
+                .map(|e| e.unwrap())
+                .map(|e| (e.file_name().into_string().unwrap(), e.file_type().unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let want = BTreeMap::from([
+            ("link".to_string(), Kind::Symlink),
+            ("plain.md".to_string(), Kind::File),
+            ("sub".to_string(), Kind::Directory),
+        ]);
+        assert_eq!(list(), want);
+        // A second listing starts over, so the held offset is not shared.
+        assert_eq!(list(), want);
+        assert_eq!(dir_path(held.as_raw_fd()).unwrap(), root.join("moved"));
+        sync_dir(held.as_raw_fd()).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn listing_something_else_is_an_error() {
+        let root = scratch("not-dir");
+        std::fs::write(root.join("f"), "x").unwrap();
+        let file = std::fs::File::open(root.join("f")).unwrap();
+        let error = read_dir(file.as_raw_fd()).err().unwrap();
+        assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR));
+        assert!(read_dir(-1).is_err());
+        assert!(sync_dir(-1).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_process_is_told_from_one_that_exited() {
+        let this = process_state(std::process::id()).unwrap();
+        assert!(!this.zombie);
+        assert_eq!(process_state(std::process::id()).unwrap().start, this.start);
+        assert_eq!(boot_id(), boot_id());
+        assert!(boot_id().is_some());
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !process_state(pid).is_some_and(|s| s.zombie) {
+            assert!(std::time::Instant::now() < deadline, "never a zombie");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        child.wait().unwrap();
+        assert!(process_state(pid).is_none_or(|s| !s.zombie));
+    }
+}

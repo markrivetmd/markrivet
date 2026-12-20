@@ -3,7 +3,9 @@
 mod test_support;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
 
 #[test]
 #[ignore = "subprocess probe, invoked by cleanup tests"]

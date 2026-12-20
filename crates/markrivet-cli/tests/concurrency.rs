@@ -26,9 +26,11 @@ mod guarded_adopt;
 #[path = "concurrency/refresh.rs"]
 mod refresh;
 
+#[cfg(target_os = "linux")]
 #[path = "concurrency/label.rs"]
 mod label;
 
+#[cfg(target_os = "linux")]
 #[path = "concurrency/lock_veto.rs"]
 mod lock_veto;
 

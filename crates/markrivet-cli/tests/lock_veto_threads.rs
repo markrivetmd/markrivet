@@ -5,6 +5,7 @@
 //! These cases make such processes, so they are a test binary of their own,
 //! which `cargo test` runs apart from the others, and one test, so that one
 //! such process exists at a time.
+#![cfg(target_os = "linux")]
 mod common;
 use common::*;
 use serde_json::{Value, json};

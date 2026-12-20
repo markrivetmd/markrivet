@@ -11,6 +11,7 @@
 //! swapping a path component for a symlink after the check cannot redirect a
 //! read, the temporary file or the rename.
 use crate::contract::SyntaxCause;
+use crate::platform;
 use crate::{Diagnostic, ErrorCode};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
@@ -156,7 +157,7 @@ fn check(ret: libc::c_int) -> std::io::Result<libc::c_int> {
 }
 
 /// Rename without replacing an existing destination, retaining the kernel's errno.
-/// Use the syscall directly: Rust's bundled musl has no `renameat2` wrapper.
+/// On Linux use the syscall directly: Rust's bundled musl has no `renameat2` wrapper.
 /// Unsupported kernels or filesystems must fail rather than use a weaker rename.
 pub(crate) fn rename_noreplace(
     old_dir: RawFd,
@@ -166,6 +167,7 @@ pub(crate) fn rename_noreplace(
 ) -> std::io::Result<()> {
     // SAFETY: both pathnames are NUL-terminated and live through the call.
     // Invalid descriptors or paths are rejected by the kernel.
+    #[cfg(target_os = "linux")]
     let ret = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
@@ -176,6 +178,17 @@ pub(crate) fn rename_noreplace(
             libc::RENAME_NOREPLACE,
         )
     };
+    #[cfg(target_os = "macos")]
+    // SAFETY: as above.
+    let ret = unsafe {
+        libc::renameatx_np(
+            old_dir,
+            old_name.as_ptr(),
+            new_dir,
+            new_name.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
     if ret == 0 {
         Ok(())
     } else {
@@ -184,11 +197,13 @@ pub(crate) fn rename_noreplace(
 }
 
 // Linux UAPI bit, also needed on musl where the pinned libc omits it.
+#[cfg(target_os = "linux")]
 const STATX_BTIME: u32 = 0x0800;
 
 // Linux's fixed 256-byte statx ABI, retaining only the birth-time fields.
 // libc exposes its statx struct only on GNU targets, so this layout is shared
 // by GNU and musl. The opaque regions include every other field and reserve.
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct BirthStat {
     mask: u32,
@@ -198,12 +213,14 @@ struct BirthStat {
     after_birth: [u8; 164],
 }
 
+#[cfg(target_os = "linux")]
 const _: () = {
     assert!(std::mem::size_of::<BirthStat>() == 256);
     assert!(std::mem::offset_of!(BirthStat, seconds) == 80);
     assert!(std::mem::offset_of!(BirthStat, nanoseconds) == 88);
 };
 
+#[cfg(target_os = "linux")]
 impl BirthStat {
     fn nanos(&self) -> std::io::Result<u64> {
         let unsupported = || {
@@ -225,6 +242,7 @@ impl BirthStat {
 
 /// Birth time of the held inode, including an unlinked file, without pathname lookup.
 /// Missing or unrepresentable birth time is unsupported; never substitute another clock.
+#[cfg(target_os = "linux")]
 pub(crate) fn birth_time_ns(fd: RawFd) -> std::io::Result<u64> {
     fault_errno("statx_birth")?;
     // SAFETY: every field is an integer or byte array, for which all-zero is valid.
@@ -247,7 +265,34 @@ pub(crate) fn birth_time_ns(fd: RawFd) -> std::io::Result<u64> {
     stat.nanos()
 }
 
-fn open_at(
+/// Birth time of the held inode, including an unlinked file, without pathname lookup.
+/// Missing or unrepresentable birth time is unsupported; never substitute another clock.
+#[cfg(target_os = "macos")]
+pub(crate) fn birth_time_ns(fd: RawFd) -> std::io::Result<u64> {
+    fault_errno("statx_birth")?;
+    // SAFETY: a zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: an owned out-parameter; fstat rejects an invalid descriptor.
+    check(unsafe { libc::fstat(fd, &mut st) })?;
+    // A volume that records no birth time reports zero, or minus one.
+    match (
+        u64::try_from(st.st_birthtime),
+        u64::try_from(st.st_birthtime_nsec),
+    ) {
+        (Ok(seconds @ 1..), Ok(nanos @ 0..1_000_000_000)) => seconds
+            .checked_mul(1_000_000_000)
+            .and_then(|total| total.checked_add(nanos)),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "filesystem birth time is unavailable or outside the fence timestamp range",
+        )
+    })
+}
+
+pub(crate) fn open_at(
     dir: RawFd,
     name: &CStr,
     flags: libc::c_int,
@@ -410,8 +455,7 @@ impl Project {
         file.write_all(bytes)
             .and_then(|()| fault("config_sync"))
             .and_then(|()| file.sync_all())
-            // SAFETY: fsync on an owned directory descriptor.
-            .and_then(|()| check(unsafe { libc::fsync(rivet.as_raw_fd()) }).map(drop))
+            .and_then(|()| platform::sync_dir(rivet.as_raw_fd()))
             .map_err(|e| {
                 io(
                     ErrorCode::CommitUncertain,
@@ -494,8 +538,7 @@ impl Project {
                 {
                     return Err(std::io::Error::last_os_error());
                 }
-                // SAFETY: fsync on a held directory descriptor.
-                check(unsafe { libc::fsync(rivet.as_raw_fd()) })?;
+                platform::sync_dir(rivet.as_raw_fd())?;
                 open_at(rivet.as_raw_fd(), &name, flags, 0).map(Some)
             }
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(None),
@@ -543,8 +586,7 @@ impl Project {
             check(unsafe {
                 libc::renameat(from, temp.as_ptr(), dir.as_raw_fd(), target.as_ptr())
             })?;
-            // SAFETY: fsync on a held directory descriptor.
-            check(unsafe { libc::fsync(dir.as_raw_fd()) }).map(drop)
+            platform::sync_dir(dir.as_raw_fd())
         })();
         if let Err(e) = written {
             // SAFETY: held descriptor and NUL-terminated name.
@@ -576,10 +618,7 @@ impl Project {
                 return Err(fail(std::io::Error::last_os_error()));
             }
         }
-        // SAFETY: fsync on a held directory descriptor.
-        check(unsafe { libc::fsync(dir.as_raw_fd()) })
-            .map(drop)
-            .map_err(fail)
+        platform::sync_dir(dir.as_raw_fd()).map_err(fail)
     }
 
     pub fn store_list(
@@ -623,7 +662,7 @@ impl Project {
             return Ok(vec![]);
         };
         let mut out = vec![];
-        for entry in fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(fail)? {
+        for entry in platform::read_dir(dir.as_raw_fd()).map_err(fail)? {
             let entry = entry.map_err(fail)?;
             let native = entry.file_name();
             if strict
@@ -710,8 +749,7 @@ impl Project {
         )
         .map_err(LogFailure::Append)?;
         if created {
-            // SAFETY: fsync on a held directory descriptor.
-            check(unsafe { libc::fsync(rivet.as_raw_fd()) }).map_err(fail)?;
+            platform::sync_dir(rivet.as_raw_fd()).map_err(fail)?;
         }
         // Find the complete prefix without loading an unterminated tail.
         let len = file.metadata().map_err(fail)?.len();
@@ -831,10 +869,7 @@ impl Project {
         let loc = self.locate(rel)?;
         let file = open_write_target(&loc, rel)?;
         file.sync_all().map_err(|e| io(ErrorCode::Io, rel, e))?;
-        // SAFETY: fsync on a held directory descriptor.
-        check(unsafe { libc::fsync(loc.dir.as_raw_fd()) })
-            .map(drop)
-            .map_err(|e| io(ErrorCode::Io, rel, e))
+        platform::sync_dir(loc.dir.as_raw_fd()).map_err(|e| io(ErrorCode::Io, rel, e))
     }
 
     /// Confine a request path: relative, plain components, a Markdown
@@ -989,14 +1024,10 @@ impl Project {
                 0,
             )
             .map_err(|e| io(ErrorCode::PathRejected, path, e))?;
-            if unsafe { libc::fsync(dir.as_raw_fd()) } != 0 {
-                return Err(io(ErrorCode::Io, path, std::io::Error::last_os_error()));
-            }
+            platform::sync_dir(dir.as_raw_fd()).map_err(|e| io(ErrorCode::Io, path, e))?;
             dir = next;
         }
-        if unsafe { libc::fsync(dir.as_raw_fd()) } != 0 {
-            return Err(io(ErrorCode::Io, path, std::io::Error::last_os_error()));
-        }
+        platform::sync_dir(dir.as_raw_fd()).map_err(|e| io(ErrorCode::Io, path, e))?;
         Ok(())
     }
 
@@ -1198,7 +1229,7 @@ impl Project {
                     continue;
                 }
             };
-            let entries = match fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())) {
+            let entries = match platform::read_dir(dir.as_raw_fd()) {
                 Ok(e) => e,
                 Err(e) => {
                     events.push(WalkEvent::failed(
@@ -1720,8 +1751,7 @@ fn staging_failed(e: std::io::Error) -> Diagnostic {
 /// The new bytes are visible; a sync failure cannot be retry-safe.
 fn sync_document_directory(dir: RawFd) -> Commit {
     let _ = hook("after_rename");
-    // SAFETY: fsync on an owned, open directory descriptor.
-    let synced = fault("dir_sync").and_then(|()| check(unsafe { libc::fsync(dir) }).map(drop));
+    let synced = fault("dir_sync").and_then(|()| platform::sync_dir(dir));
     match synced {
         Ok(()) => Commit::Applied,
         Err(_) => Commit::AppliedNotDurable,
@@ -1941,6 +1971,11 @@ fn check_metadata(file: &File, rel: &str) -> Result<Carried, Diagnostic> {
     if metadata.mode() & 0o7000 != 0 {
         return Err(refuse("setuid, setgid or sticky bits are not preserved"));
     }
+    if let Some(why) = platform::unlisted_metadata(file.as_raw_fd())
+        .map_err(|e| refuse(&format!("its metadata cannot be read: {e}")))?
+    {
+        return Err(refuse(why));
+    }
     let names = attribute_names(file)
         .map_err(|e| refuse(&format!("its extended attributes cannot be listed: {e}")))?;
     let names: Vec<&[u8]> = names.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
@@ -1982,17 +2017,13 @@ const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
 /// NUL-terminated attribute names; empty where the filesystem has none.
 fn attribute_names(file: &File) -> std::io::Result<Vec<u8>> {
     let mut names = vec![0u8; MAX_ATTRIBUTE_BYTES];
-    // SAFETY: a held descriptor and a writable buffer of the given length.
-    let len = unsafe { libc::flistxattr(file.as_raw_fd(), names.as_mut_ptr().cast(), names.len()) };
-    match usize::try_from(len) {
+    match platform::list_attributes(file.as_raw_fd(), &mut names) {
         Ok(len) => {
             names.truncate(len);
             Ok(names)
         }
-        Err(_) => match std::io::Error::last_os_error() {
-            e if e.raw_os_error() == Some(libc::ENOTSUP) => Ok(vec![]),
-            e => Err(e),
-        },
+        Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => Ok(vec![]),
+        Err(e) => Err(e),
     }
 }
 
@@ -2001,25 +2032,21 @@ fn attribute_names(file: &File) -> std::io::Result<Vec<u8>> {
 fn read_label(file: &File, rel: &str) -> Result<Option<Vec<u8>>, Diagnostic> {
     let name = label_attribute();
     let mut label = vec![0u8; MAX_ATTRIBUTE_BYTES];
-    let read = fault_errno("label_read").and_then(|()| {
-        // SAFETY: a held descriptor, a NUL-terminated name and a writable
-        // buffer of the given length.
-        let len = unsafe {
-            libc::fgetxattr(
-                file.as_raw_fd(),
-                name.as_ptr(),
-                label.as_mut_ptr().cast(),
-                label.len(),
-            )
-        };
-        usize::try_from(len).map_err(|_| std::io::Error::last_os_error())
-    });
+    let read = fault_errno("label_read")
+        .and_then(|()| platform::get_attribute(file.as_raw_fd(), &name, &mut label));
     match read {
         Ok(len) => {
             label.truncate(len);
             Ok(Some(label))
         }
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) => Ok(None),
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(platform::NO_ATTRIBUTE | libc::ENOTSUP)
+            ) =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(Diagnostic::new(
             ErrorCode::PathRejected,
             format!("{rel:?}: its SELinux label cannot be read: {e}"),
@@ -2045,19 +2072,7 @@ fn apply_label(file: &File, label: Option<&[u8]>, rel: &str) -> Result<(), Diagn
     };
     let name = label_attribute();
     fault_errno("label_apply")
-        .and_then(|()| {
-            // SAFETY: a held descriptor, a NUL-terminated name and a readable
-            // buffer of the given length.
-            check(unsafe {
-                libc::fsetxattr(
-                    file.as_raw_fd(),
-                    name.as_ptr(),
-                    label.as_ptr().cast(),
-                    label.len(),
-                    0,
-                )
-            })
-        })
+        .and_then(|()| platform::set_attribute(file.as_raw_fd(), &name, label))
         .map_err(|e| refuse(e.to_string()))?;
     hook("label_applied")?;
     if read_label(file, rel)?.as_deref() != Some(label) {
@@ -2088,8 +2103,11 @@ const INITIAL_PID_NAMESPACE: &str = "pid:[4026531836]";
 
 /// Whether this process sees every pid on the host. In a child pid
 /// namespace, as a sandbox makes, `ESRCH` proves nothing about a process
-/// outside it. Unreadable counts as a child.
+/// outside it. Unreadable counts as a child. macOS has no pid namespaces.
 pub(crate) fn initial_pid_namespace() -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
     std::fs::read_link("/proc/self/ns/pid")
         .is_ok_and(|ns| ns.as_os_str().as_encoded_bytes() == INITIAL_PID_NAMESPACE.as_bytes())
 }
@@ -2452,6 +2470,7 @@ pub fn glob_reachable(pattern: &str, dir: &str) -> bool {
 mod birth_time_tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn birth_time_rejects_absent_invalid_and_overflowing_fields() {
         let mut stat = BirthStat {

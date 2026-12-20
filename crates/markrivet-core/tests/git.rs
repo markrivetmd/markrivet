@@ -838,6 +838,8 @@ fn the_process_group_is_swept_after_git_exits_and_at_the_deadline() {
     assert!(gone_soon(left), "a descendant outlived the deadline");
 }
 
+// Only Linux refuses to run a file someone holds open for writing.
+#[cfg(target_os = "linux")]
 #[test]
 fn executable_fixture_replaces_an_inode_with_an_inherited_writer() {
     use std::os::fd::AsRawFd;

@@ -10,6 +10,7 @@
 use crate::Diagnostic;
 use crate::contract::{ErrorCode, LockClearReason};
 use crate::fs::Project;
+use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -319,12 +320,12 @@ impl Git {
         let mut started = Instant::now();
         let spawn_err = |e: std::io::Error| GitError::Spawn(e.to_string());
         let go = match spawned {
-            Some(_) => Some(pipe().map_err(spawn_err)?),
+            Some(_) => Some(platform::pipe().map_err(spawn_err)?),
             None => None,
         };
         let mut cmd = match &go {
             Some((read, _)) => {
-                let mut c = Command::new("/proc/self/exe");
+                let mut c = Command::new(platform::self_exe().map_err(spawn_err)?);
                 c.arg(HELPER)
                     .arg(read.as_raw_fd().to_string())
                     .arg(&self.program);
@@ -375,16 +376,7 @@ impl Git {
                 if let Some(pause) = &pause {
                     pause.wait();
                 }
-                if libc::prctl(
-                    libc::PR_SET_PDEATHSIG,
-                    libc::SIGKILL as libc::c_ulong,
-                    0,
-                    0,
-                    0,
-                ) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
+                platform::die_with_parent()?;
                 // Rivet died before the signal was armed: nobody will kill
                 // this child, so it must not run git.
                 if libc::getppid() != parent {
@@ -566,7 +558,7 @@ impl Git {
     /// Only this invocation-owned override survives environment clearing.
     pub(crate) fn with_index(&self, index: &PrivateIndex) -> Self {
         let mut git = self.clone();
-        git.index = Some(index.path().into_os_string());
+        git.index = Some(index.path.clone().into_os_string());
         git
     }
 
@@ -644,38 +636,28 @@ impl IndexImage {
 pub(crate) struct PrivateIndex {
     dir: OwnedFd,
     name: String,
+    path: std::path::PathBuf,
 }
 
 impl PrivateIndex {
     pub(crate) fn new(project: &Project, key: &str) -> std::io::Result<Self> {
         let rivet = open_dir_at(project.root_fd(), c".rivet")?;
         let dir = open_dir_at(rivet.as_raw_fd(), c"pending")?;
-        let this = Self {
-            dir,
-            name: format!("index-{key}"),
-        };
+        let name = format!("index-{key}");
+        let path = platform::path_in(dir.as_raw_fd(), &name)?;
+        let this = Self { dir, name, path };
         this.remove();
         Ok(this)
     }
 
-    fn path(&self) -> std::path::PathBuf {
-        format!(
-            "/proc/{}/fd/{}/{}",
-            std::process::id(),
-            self.dir.as_raw_fd(),
-            self.name
-        )
-        .into()
-    }
-
     pub(crate) fn seed(&self, image: &IndexImage) -> std::io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.path())?;
-        image.copy_to(&mut f)
+        let fd = crate::fs::open_at(
+            self.dir.as_raw_fd(),
+            &CString::new(self.name.as_str()).expect("derived name"),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+            0o666,
+        )?;
+        image.copy_to(&mut File::from(fd))
     }
 
     pub(crate) fn bytes(&self) -> std::io::Result<IndexImage> {
@@ -1172,11 +1154,7 @@ impl IndexLock {
 
     fn sync_fence_directory(&self) -> std::io::Result<()> {
         crate::fs::fault("move_fence_sync")?;
-        // SAFETY: held directory descriptor.
-        if unsafe { libc::fsync(self.dir.as_raw_fd()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
+        platform::sync_dir(self.dir.as_raw_fd())
     }
 }
 
@@ -1273,21 +1251,18 @@ impl IndexLock {
 
     fn sync_directory(&self) -> std::io::Result<()> {
         crate::fs::fault("index_directory_sync")?;
-        // SAFETY: held directory.
-        if unsafe { libc::fsync(self.dir.as_raw_fd()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
+        platform::sync_dir(self.dir.as_raw_fd())
     }
 
     /// Retry durability without rewriting an index already installed at HEAD.
     pub(crate) fn sync_existing(&self) -> std::io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let path = format!("/proc/self/fd/{}/index", self.dir.as_raw_fd());
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
+        match crate::fs::open_at(
+            self.dir.as_raw_fd(),
+            c"index",
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            0,
+        )
+        .map(File::from)
         {
             Ok(file) if file.metadata()?.is_file() => file.sync_all()?,
             Ok(_) => return Err(std::io::Error::other("index is not a regular file")),
@@ -1299,7 +1274,7 @@ impl IndexLock {
 
     fn owns_name(&self) -> bool {
         stat_at(self.dir.as_raw_fd(), c"index.lock")
-            .is_ok_and(|st| st.st_dev == self.lease.dev && st.st_ino == self.lease.ino)
+            .is_ok_and(|st| platform::device(&st) == self.lease.dev && st.st_ino == self.lease.ino)
     }
 }
 
@@ -1343,16 +1318,6 @@ fn read_plain(dir: RawFd, name: &CStr) -> std::io::Result<Option<IndexImage>> {
         bytes,
         modified: meta.modified()?,
     }))
-}
-
-fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds = [0; 2];
-    // SAFETY: a two-element array is the out-parameter pipe2 expects.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: pipe2 returned two fresh descriptors owned from here on.
-    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
 /// Write `bytes` to a transaction's stdin by `ends`, on this thread, and hand
@@ -1524,11 +1489,7 @@ impl ChildGuard {
 
     fn wait_until(&mut self, deadline: Instant) -> Result<ExitStatus, GitError> {
         let pid = self.pid() as libc::pid_t;
-        // SAFETY: pidfd_open takes a pid and flags and returns a descriptor.
-        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as RawFd;
-        if raw >= 0 {
-            // SAFETY: a fresh descriptor from pidfd_open.
-            let pidfd = unsafe { OwnedFd::from_raw_fd(raw) };
+        if let Some(pidfd) = platform::exit_descriptor(pid) {
             loop {
                 let now = Instant::now();
                 if now >= deadline {
@@ -2471,7 +2432,7 @@ fn layout(repo: &Repo, project: &Project, config: &Config) -> Option<String> {
     // SAFETY: held descriptor and owned out-parameter.
     let held = unsafe { libc::fstat(project.root_fd(), &mut root) } == 0;
     let same = std::fs::metadata(top)
-        .is_ok_and(|m| held && m.dev() == root.st_dev && m.ino() == root.st_ino);
+        .is_ok_and(|m| held && m.dev() == platform::device(&root) && m.ino() == root.st_ino);
     if !same {
         return Some("the project root is not the work tree's top level".into());
     }
@@ -2671,25 +2632,21 @@ pub struct GitChild {
     pub identity: Option<ProcessIdentity>,
 }
 
-/// Linux process identity, stable across exec but distinct across PID reuse.
+/// Process identity, stable across exec but distinct across PID reuse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessIdentity {
     pub boot_id: String,
-    /// Field 22 of /proc/<pid>/stat, in clock ticks since boot.
+    /// [`platform::ProcessState::start`], whose unit depends on the platform: a
+    /// record is recovered on the machine that wrote it.
     pub start_time: u64,
 }
 
 impl ProcessIdentity {
     pub fn read(pid: u32) -> Option<Self> {
         crate::fs::fault("child_identity").ok()?;
-        let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        // comm (field 2) can contain spaces and closing parentheses.
-        let (_, fields) = stat.rsplit_once(") ")?;
-        let start_time = fields.split_whitespace().nth(19)?.parse().ok()?;
         Some(Self {
-            boot_id: boot_id.trim().to_owned(),
-            start_time,
+            boot_id: platform::boot_id()?,
+            start_time: platform::process_state(pid)?.start,
         })
     }
 }
@@ -2702,8 +2659,8 @@ impl GitChild {
             return true;
         };
         if let Some(recorded) = &self.identity {
-            if let Ok(boot) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-                && recorded.boot_id != boot.trim()
+            if let Some(boot) = platform::boot_id()
+                && recorded.boot_id != boot
             {
                 return true;
             }
@@ -2718,10 +2675,7 @@ impl GitChild {
             return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
         }
         // A zombie no longer holds anything.
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|s| s.rsplit_once(") ").map(|(_, r)| r.starts_with('Z')))
-            .unwrap_or(false)
+        platform::process_state(pid).is_some_and(|s| s.zombie)
     }
 }
 
@@ -2842,9 +2796,15 @@ const PF_EXITING: u64 = 0x4;
 ///
 /// Only `/proc/<pid>` is inspected, never another thread's directory.
 fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
+    if !platform::INSPECTS_PROCESSES {
+        return Some((
+            LockClearReason::ProcessUnknown,
+            "this platform does not show which process holds a lock".into(),
+        ));
+    }
     let inspect = || -> std::io::Result<Option<(LockClearReason, String)>> {
         crate::fs::fault("lock_proc_self_fd")?;
-        let root = std::fs::read_link(format!("/proc/self/fd/{}", project.root_fd()))?;
+        let root = platform::dir_path(project.root_fd())?;
         crate::fs::fault("lock_proc_list")?;
         let procs = std::fs::read_dir("/proc")?;
         for proc_entry in procs {
@@ -3140,7 +3100,8 @@ fn proc_is_noaccess() -> bool {
     let Ok(dev) = std::fs::metadata("/proc").map(|m| m.dev()) else {
         return false;
     };
-    let device = format!("{}:{}", libc::major(dev), libc::minor(dev));
+    // `dev_t` is as wide as `MetadataExt::dev` only on Linux, which alone has a procfs.
+    let device = format!("{}:{}", libc::major(dev as _), libc::minor(dev as _));
     std::fs::read_to_string("/proc/self/mountinfo")
         .is_ok_and(|table| noaccess_mount(&table, &device))
 }
@@ -3416,7 +3377,7 @@ pub fn list_locks(project: &Project, branch: Option<&str>) -> Result<Vec<LockFil
     // Depth-first over `.git` itself (no descent) and the whole `refs` tree.
     let mut stack: Vec<(usize, String, bool)> = vec![(0, ".git".into(), false)];
     while let Some((dir, shown_dir, descend)) = stack.pop() {
-        let entries = std::fs::read_dir(format!("/proc/self/fd/{}", dirs[dir].as_raw_fd()))
+        let entries = platform::read_dir(dirs[dir].as_raw_fd())
             .map_err(|e| stale(&shown_dir, format!("cannot list: {e}")))?;
         for entry in entries {
             let entry = entry.map_err(|e| stale(&shown_dir, format!("cannot list: {e}")))?;
@@ -3473,14 +3434,14 @@ pub fn list_locks(project: &Project, branch: Option<&str>) -> Result<Vec<LockFil
             let fence = matches!(kind, LockKind::Index)
                 .then(|| Fence::at(dirs[dir].as_raw_fd(), &cname).ok())
                 .flatten()
-                .filter(|f| f.dev == st.st_dev && f.ino == st.st_ino);
+                .filter(|f| f.dev == platform::device(&st) && f.ino == st.st_ino);
             found.push(LockFile {
                 fence,
                 file: shown,
                 kind,
                 identity: format!(
                     "{}:{}:{}",
-                    st.st_dev,
+                    platform::device(&st),
                     st.st_ino,
                     st.st_mtime as i128 * 1_000_000_000 + st.st_mtime_nsec as i128
                 ),
@@ -3527,7 +3488,7 @@ fn remove_lock_checked(
         .map_err(|e| StaleLock::of(lock, format!("cannot stat: {e}")))?;
     let identity = format!(
         "{}:{}:{}",
-        st.st_dev,
+        platform::device(&st),
         st.st_ino,
         st.st_mtime as i128 * 1_000_000_000 + st.st_mtime_nsec as i128
     );
@@ -3547,8 +3508,7 @@ fn remove_lock_checked(
             format!("cannot remove: {}", std::io::Error::last_os_error()),
         ));
     }
-    // SAFETY: fsync on a held directory descriptor.
-    unsafe { libc::fsync(dir.as_raw_fd()) };
+    let _ = platform::sync_dir(dir.as_raw_fd());
     Ok(())
 }
 

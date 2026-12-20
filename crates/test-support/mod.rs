@@ -28,7 +28,24 @@ pub fn git(dir: &Path, home: &Path, args: &[&str]) -> std::process::Command {
     cmd
 }
 
+/// Independent birth-time oracle using BSD stat, including nanoseconds.
+#[cfg(target_os = "macos")]
+#[allow(dead_code)] // This module is compiled separately into each test binary.
+pub fn birth_time_ns(path: &Path) -> u64 {
+    let out = std::process::Command::new("/usr/bin/stat")
+        .args(["-f", "%.9FB", "--"])
+        .arg(path)
+        .output()
+        .expect("BSD stat for the fence birth-time assertion");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let (seconds, nanos) = text.trim().split_once('.').expect("birth-time nanoseconds");
+    assert_eq!(nanos.len(), 9, "{text}");
+    seconds.parse::<u64>().unwrap() * 1_000_000_000 + nanos.parse::<u64>().unwrap()
+}
+
 /// Independent birth-time oracle using GNU stat, including nanoseconds.
+#[cfg(not(target_os = "macos"))]
 #[allow(dead_code)] // This module is compiled separately into each test binary.
 pub fn birth_time_ns(path: &Path) -> u64 {
     let out = std::process::Command::new("stat")

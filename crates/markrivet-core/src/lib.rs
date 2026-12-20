@@ -1,5 +1,5 @@
 //! Source-preserving structural engine over Markdown files.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", all(target_os = "macos", markrivet_macos_preview))))]
 compile_error!(
     "Rivet supports Linux only; macOS is not supported yet and Windows is unsupported. See README.md: Platforms."
 );
@@ -23,6 +23,7 @@ pub mod history;
 pub mod markdown;
 pub mod markers;
 mod native;
+mod platform;
 pub mod prune_snapshot;
 pub mod ready;
 pub mod relocate;
