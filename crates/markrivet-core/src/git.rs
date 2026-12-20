@@ -75,6 +75,9 @@ pub enum GitError {
     Aborted(String),
     /// A bounded read exceeded its stream or request budget.
     OutputLimit(&'static str),
+    /// The private index's path stopped naming the held directory, so git may
+    /// have read or written another.
+    IndexMoved,
 }
 
 impl std::fmt::Display for GitError {
@@ -84,6 +87,7 @@ impl std::fmt::Display for GitError {
             GitError::Deadline => write!(f, "git did not finish before its deadline"),
             GitError::Aborted(e) => write!(f, "git was not started: {e}"),
             GitError::OutputLimit(budget) => write!(f, "git read exceeded {budget}"),
+            GitError::IndexMoved => write!(f, "the private index's directory was replaced"),
         }
     }
 }
@@ -123,7 +127,24 @@ pub struct Git {
     cutoff: Option<Deadline>,
     read_budget: Option<std::sync::Arc<ReadBudget>>,
     stdout_limit: usize,
-    index: Option<OsString>,
+    index: Option<IndexPath>,
+}
+
+/// The private index a child is given, and the held directory it must be in.
+#[derive(Debug, Clone)]
+struct IndexPath {
+    path: std::path::PathBuf,
+    dir: std::sync::Arc<OwnedFd>,
+}
+
+impl IndexPath {
+    fn check(&self) -> Result<(), GitError> {
+        match platform::names_dir(&self.path, self.dir.as_raw_fd()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(GitError::IndexMoved),
+            Err(e) => Err(GitError::Spawn(format!("private index: {e}"))),
+        }
+    }
 }
 
 /// The instant one finite budget runs out. Every Git wait asks it the same
@@ -301,7 +322,24 @@ impl Git {
         self.run(args, None, Some(&mut call), true, None)
     }
 
+    /// One child. A private index is checked on both sides of it: what git did
+    /// through a path that no longer names the held directory is never used.
     fn run<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        input: Option<&[u8]>,
+        spawned: Option<&mut dyn FnMut(u32, SystemTime) -> Result<(), Diagnostic>>,
+        literal: bool,
+        prepared: Option<&mut dyn FnMut(Deadline) -> Result<(), Diagnostic>>,
+    ) -> Result<Output, GitError> {
+        let check = || self.index.as_ref().map_or(Ok(()), IndexPath::check);
+        check()?;
+        let output = self.run_child(args, input, spawned, literal, prepared)?;
+        check()?;
+        Ok(output)
+    }
+
+    fn run_child<S: AsRef<OsStr>>(
         &self,
         args: &[S],
         input: Option<&[u8]>,
@@ -346,7 +384,7 @@ impl Git {
             cmd.env("GIT_LITERAL_PATHSPECS", "1");
         }
         if let Some(index) = &self.index {
-            cmd.env("GIT_INDEX_FILE", index);
+            cmd.env("GIT_INDEX_FILE", &index.path);
         }
         cmd.env("GIT_NO_REPLACE_OBJECTS", "1");
         if self.read_budget.is_some() {
@@ -558,7 +596,10 @@ impl Git {
     /// Only this invocation-owned override survives environment clearing.
     pub(crate) fn with_index(&self, index: &PrivateIndex) -> Self {
         let mut git = self.clone();
-        git.index = Some(index.path.clone().into_os_string());
+        git.index = Some(IndexPath {
+            path: index.path.clone(),
+            dir: index.dir.clone(),
+        });
         git
     }
 
@@ -634,7 +675,7 @@ impl IndexImage {
 /// A private index under the held pending directory. Its name is derived
 /// from the record, never from a document path or an ambient environment.
 pub(crate) struct PrivateIndex {
-    dir: OwnedFd,
+    dir: std::sync::Arc<OwnedFd>,
     name: String,
     path: std::path::PathBuf,
 }
@@ -645,7 +686,11 @@ impl PrivateIndex {
         let dir = open_dir_at(rivet.as_raw_fd(), c"pending")?;
         let name = format!("index-{key}");
         let path = platform::path_in(dir.as_raw_fd(), &name)?;
-        let this = Self { dir, name, path };
+        let this = Self {
+            dir: dir.into(),
+            name,
+            path,
+        };
         this.remove();
         Ok(this)
     }
@@ -3956,6 +4001,53 @@ mod veto_tests {
         ] {
             assert!(!noaccess_mount(&table, "0:5"), "{table}");
         }
+    }
+}
+
+#[cfg(test)]
+mod private_index_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The index is given by name, as macOS gives it, so the check is what
+    /// stops a git that would work in another directory.
+    #[test]
+    fn a_git_whose_index_directory_is_replaced_is_refused() {
+        let root = crate::test_support::scratch("private-index-moved");
+        let project = Project::init(&root).unwrap();
+        let pending = root.join(".rivet/pending");
+        std::fs::create_dir_all(&pending).unwrap();
+        let swap = root.join("swap");
+        let ran = root.join("ran");
+        let script = |name: &str, body: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let plain = script("plain", &format!("echo ran >> '{}'", ran.display()));
+        let swaps = script(
+            "swaps",
+            &format!(
+                "mv '{0}' '{1}' && mkdir '{0}'",
+                pending.display(),
+                swap.display()
+            ),
+        );
+        let mut private = PrivateIndex::new(&project, "k").unwrap();
+        private.path = pending.join(&private.name);
+        let run = |program: &std::path::Path| {
+            Git::with_program(&project, program)
+                .with_index(&private)
+                .inspect(&["write-tree"], None)
+                .map(|_| ())
+        };
+        assert_eq!(run(&plain), Ok(()));
+        // Replaced while git runs: its result is not used.
+        assert_eq!(run(&swaps), Err(GitError::IndexMoved));
+        // Replaced before git runs: it does not start.
+        assert_eq!(run(&plain), Err(GitError::IndexMoved));
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "ran\n");
     }
 }
 

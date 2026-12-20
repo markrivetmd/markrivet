@@ -6,7 +6,7 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The errno of reading an extended attribute a file does not have.
 #[cfg(target_os = "linux")]
@@ -63,20 +63,32 @@ pub(crate) fn dir_path(dir: RawFd) -> std::io::Result<PathBuf> {
 
 /// A path by which a child process can open `name` in a held directory.
 ///
-/// Both bind to the directory itself, so renaming it, or putting another in its
-/// place, cannot send the child elsewhere: Linux's goes through this process's
-/// descriptor, and macOS's names the directory by device and inode. A volume
-/// that cannot be addressed so leaves the child with no file to open.
+/// Linux's goes through this process's descriptor, so it follows the directory
+/// through a rename. macOS has no path that does: its `/.vol` form is turned
+/// into a name before the lookup. That one is the directory's name now, so the
+/// caller checks [`names_dir`] on both sides of the child's run.
 pub(crate) fn path_in(dir: RawFd, name: &str) -> std::io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
     return Ok(format!("/proc/{}/fd/{dir}/{name}", std::process::id()).into());
     #[cfg(target_os = "macos")]
-    {
-        // SAFETY: a zeroed stat is a valid out-parameter.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: an owned out-parameter; fstat rejects an invalid descriptor.
-        check(unsafe { libc::fstat(dir, &mut st) })?;
-        Ok(format!("/.vol/{}/{}/{name}", st.st_dev, st.st_ino).into())
+    return Ok(dir_path(dir)?.join(name));
+}
+
+/// Whether `path` names an entry of this held directory, and not of another
+/// that has taken its name.
+pub(crate) fn names_dir(path: &Path, dir: RawFd) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: a zeroed stat is a valid out-parameter.
+    let mut held: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: an owned out-parameter; fstat rejects an invalid descriptor.
+    check(unsafe { libc::fstat(dir, &mut held) })?;
+    let Some(parent) = path.parent() else {
+        return Ok(false);
+    };
+    match std::fs::metadata(parent) {
+        Ok(named) => Ok((named.dev(), named.ino()) == (device(&held), held.st_ino)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -517,23 +529,21 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A child opens the held directory's file after another takes its name.
     #[test]
-    fn a_path_in_a_held_directory_follows_the_directory() {
-        let root = scratch("path-in");
+    fn a_path_is_told_from_one_in_a_directory_that_took_the_name() {
+        let root = scratch("names-dir");
         let dir = root.join("held");
         std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("f"), "held").unwrap();
         let held = std::fs::File::open(&dir).unwrap();
-        let path = path_in(held.as_raw_fd(), "f").unwrap();
+        let fd = held.as_raw_fd();
+        let named = dir.join("f");
+        assert!(names_dir(&path_in(fd, "f").unwrap(), fd).unwrap());
+        assert!(names_dir(&named, fd).unwrap());
         std::fs::rename(&dir, root.join("moved")).unwrap();
+        assert!(!names_dir(&named, fd).unwrap());
         std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("f"), "decoy").unwrap();
-        let read = std::process::Command::new("cat")
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert_eq!(read.stdout, b"held", "{path:?}: {read:?}");
+        assert!(!names_dir(&named, fd).unwrap());
+        assert!(names_dir(&path_in(fd, "f").unwrap(), fd).unwrap());
         std::fs::remove_dir_all(root).unwrap();
     }
 
