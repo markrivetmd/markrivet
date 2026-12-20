@@ -3402,27 +3402,30 @@ mod mac_scan {
                     format!("held open by process {pid}"),
                 )));
             }
-            Seen::Read(_) => {}
-            Seen::Gone | Seen::Denied => return Ok(None),
+            // Hidden descriptors leave the question whether it is a git working
+            // here, as the Linux scan does for a descriptor list it may not read.
+            Seen::Read(_) | Seen::Denied => {}
+            Seen::Gone => return Ok(None),
         }
         let exe = match platform::executable(pid).map_err(|e| unread(e, "executable"))? {
             Seen::Read(exe) => Some(exe),
             Seen::Denied => None,
             Seen::Gone => return Ok(None),
         };
-        let (args, env) = match platform::arguments(pid).map_err(|e| unread(e, "arguments"))? {
-            Seen::Read(found) => found,
-            Seen::Gone => return Ok(None),
-            Seen::Denied => match &exe {
-                Some(exe) if !runs_git(exe) => return Ok(None),
-                // A git whose arguments cannot be read keeps the lock.
-                _ => {
-                    return Err(std::io::Error::other(format!(
-                        "process {pid}: the arguments of a git cannot be read"
-                    )));
-                }
-            },
-        };
+        let (mut args, mut env) =
+            match platform::arguments(pid).map_err(|e| unread(e, "arguments"))? {
+                Seen::Read(found) => found,
+                Seen::Gone => return Ok(None),
+                Seen::Denied => match &exe {
+                    Some(exe) if !runs_git(exe) => return Ok(None),
+                    // A git whose arguments cannot be read keeps the lock.
+                    _ => {
+                        return Err(std::io::Error::other(format!(
+                            "process {pid}: the arguments of a git cannot be read"
+                        )));
+                    }
+                },
+            };
         let git =
             exe.as_deref().is_some_and(runs_git) || args.first().is_some_and(|a| names_git(a));
         if !git {
@@ -3437,10 +3440,27 @@ mod mac_scan {
                 )));
             }
         };
-        if env.is_empty() {
-            return Err(std::io::Error::other(format!(
-                "process {pid}: the environment of a git cannot be read"
-            )));
+        // macOS withholds the environment of a protected process, such as the
+        // `/usr/bin/git` stub before it hands over to the real git. Looked at
+        // again until it is the real git, has gone, or a second has passed.
+        let mut waited = Duration::ZERO;
+        while env.is_empty() {
+            if waited >= Duration::from_secs(1) {
+                return Err(std::io::Error::other(format!(
+                    "process {pid}: the environment of a git cannot be read"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            waited += Duration::from_millis(20);
+            match platform::arguments(pid).map_err(|e| unread(e, "arguments"))? {
+                Seen::Read(found) => (args, env) = found,
+                Seen::Gone => return Ok(None),
+                Seen::Denied => {
+                    return Err(std::io::Error::other(format!(
+                        "process {pid}: the arguments of a git cannot be read"
+                    )));
+                }
+            }
         }
         let args: Vec<&[u8]> = args.iter().map(Vec::as_slice).collect();
         let env: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();

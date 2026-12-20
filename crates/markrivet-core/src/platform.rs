@@ -291,53 +291,14 @@ pub(crate) enum Seen<T> {
     Denied,
 }
 
-/// Whether a process belongs to another user. Only then does a refusal to show
-/// it count as nothing to see: this user's own processes are always readable,
-/// so a refusal there is an unknown that keeps the lock.
-///
-/// The short form is read: the kernel shows it for any process, while the full
-/// one is refused for another user's, a root daemon's included.
+/// What a failed libproc call means, from `errno`. A refusal says only that
+/// this part of the process is hidden: the caller decides what that leaves.
 #[cfg(target_os = "macos")]
-fn foreign(pid: libc::pid_t) -> std::io::Result<Seen<bool>> {
-    // SAFETY: integers and byte arrays, for which all-zero is valid.
-    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
-    // SAFETY: a writable buffer of the given length.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDT_SHORTBSDINFO,
-            0,
-            (&raw mut info).cast(),
-            size,
-        )
-    };
-    if n != size {
-        let error = std::io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ESRCH) => Ok(Seen::Gone),
-            _ => Err(error),
-        };
-    }
-    // SAFETY: getuid and geteuid have no preconditions.
-    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
-    Ok(Seen::Read(info.pbsi_uid != euid && info.pbsi_ruid != uid))
-}
-
-/// What a failed libproc call on `pid` means, from `errno`.
-#[cfg(target_os = "macos")]
-fn proc_error<T>(pid: libc::pid_t) -> std::io::Result<Seen<T>> {
+fn proc_error<T>(_pid: libc::pid_t) -> std::io::Result<Seen<T>> {
     let error = std::io::Error::last_os_error();
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(Seen::Gone),
-        Some(libc::EPERM | libc::EACCES) => match foreign(pid)? {
-            Seen::Read(true) => Ok(Seen::Denied),
-            Seen::Gone => Ok(Seen::Gone),
-            _ => Err(std::io::Error::new(
-                error.kind(),
-                format!("process {pid} of this user cannot be read: {error}"),
-            )),
-        },
+        Some(libc::EPERM | libc::EACCES) => Ok(Seen::Denied),
         _ => Err(error),
     }
 }
@@ -460,14 +421,14 @@ pub(crate) fn open_files(pid: libc::pid_t) -> std::io::Result<Seen<Vec<(u64, u64
             files.push((u64::from(stat.vst_dev), stat.vst_ino));
             continue;
         }
-        // Closed since the list was read.
-        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
-            continue;
-        }
-        match proc_error::<()>(pid)? {
-            Seen::Read(()) => unreachable!("proc_error never reads"),
-            Seen::Gone => return Ok(Seen::Gone),
-            Seen::Denied => return Ok(Seen::Denied),
+        // Closed since the list was read, or one the kernel will not show
+        // (a protected path): the others are still read.
+        match proc_error::<()>(pid) {
+            _ if std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) => {}
+            Ok(Seen::Denied) => {}
+            Ok(Seen::Gone) => return Ok(Seen::Gone),
+            Ok(Seen::Read(())) => unreachable!("proc_error never reads"),
+            Err(e) => return Err(e),
         }
     }
     Ok(Seen::Read(files))
