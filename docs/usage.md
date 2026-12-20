@@ -148,7 +148,8 @@ normalization-insensitive volume, such as a default macOS volume, `notes/a.md`
 opens a file stored as `Notes/a.md`; Rivet refuses such a path, and a new
 document whose name would land on an existing one, with `path_rejected`, in any
 component. A move or archive copy whose two paths name one file, as two
-spellings or a bind mount can, is refused before anything is read.
+spellings or a bind mount can, is refused with nothing written: by name when
+it can be, and otherwise by the file's device and inode.
 
 Every response has `ok` and `status`. A refused request carries `error` with
 a stable `code` and a `message`. Doctor reports findings and coverage, including
