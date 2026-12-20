@@ -392,6 +392,12 @@ pub(crate) fn transact_pair(
         }
         commit::settle(project, &lock, source)?;
         commit::settle(project, &lock, destination)?;
+        if project.same_file(source, destination)? {
+            return Err(Diagnostic::new(
+                ErrorCode::InvalidRequest,
+                "move paths name one file",
+            ));
+        }
         let draft =
             match planner(&config?).map_err(|e| crate::conflict::attribute(project, source, e))? {
                 PairPlan::Unchanged(value) => return Ok(api::ok(value)),

@@ -264,8 +264,8 @@ pub(crate) fn set_attribute(file: RawFd, name: &CStr, value: &[u8]) -> std::io::
     check(ret)
 }
 
-/// What a held file carries that its attribute list does not show and a
-/// replacement would drop: on macOS, an access control list or file flags.
+/// What a held file carries that a replacement would drop and Rivet does not
+/// carry: on macOS, file flags (`chflags`).
 pub(crate) fn unlisted_metadata(file: RawFd) -> std::io::Result<Option<&'static str>> {
     #[cfg(target_os = "linux")]
     {
@@ -274,32 +274,121 @@ pub(crate) fn unlisted_metadata(file: RawFd) -> std::io::Result<Option<&'static 
     }
     #[cfg(target_os = "macos")]
     {
-        // sys/acl.h, which the libc crate does not bind.
-        const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
-        unsafe extern "C" {
-            fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
-            fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
-        }
         // SAFETY: a zeroed stat is a valid out-parameter.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: an owned out-parameter.
         check(unsafe { libc::fstat(file, &mut st) })?;
-        if st.st_flags != 0 {
-            return Ok(Some("file flags are not preserved"));
-        }
-        // SAFETY: returns an allocated list, or null with errno set.
-        let acl = unsafe { acl_get_fd_np(file, ACL_TYPE_EXTENDED) };
-        if !acl.is_null() {
-            // SAFETY: the list acl_get_fd_np allocated, freed once.
-            unsafe { acl_free(acl) };
-            return Ok(Some("access control lists are not preserved"));
-        }
-        match std::io::Error::last_os_error() {
+        Ok((st.st_flags != 0).then_some("file flags are not preserved"))
+    }
+}
+
+// sys/acl.h, which the libc crate does not bind.
+#[cfg(target_os = "macos")]
+const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+    fn acl_set_fd_np(fd: libc::c_int, acl: *mut libc::c_void, kind: libc::c_int) -> libc::c_int;
+    fn acl_to_text(acl: *mut libc::c_void, len: *mut libc::ssize_t) -> *mut libc::c_char;
+    fn acl_from_text(text: *const libc::c_char) -> *mut libc::c_void;
+    fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+}
+
+/// A held file's access control list as text, or `None` when it has none.
+#[cfg(target_os = "macos")]
+pub(crate) fn acl_text(file: RawFd) -> std::io::Result<Option<CString>> {
+    // SAFETY: returns an allocated list, or null with errno set.
+    let acl = unsafe { acl_get_fd_np(file, ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        return match std::io::Error::last_os_error() {
             // No list, or a volume that has none.
             e if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTSUP)) => Ok(None),
             e => Err(e),
+        };
+    }
+    // SAFETY: a list acl_get_fd_np allocated; a null length pointer is allowed.
+    let text = unsafe { acl_to_text(acl, std::ptr::null_mut()) };
+    let read = if text.is_null() {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: acl_to_text returns a NUL-terminated string it allocated.
+        let owned = unsafe { CStr::from_ptr(text) }.to_owned();
+        // SAFETY: freed once, by the function that frees what acl_to_text allocates.
+        unsafe { acl_free(text.cast()) };
+        Ok(Some(owned))
+    };
+    // SAFETY: the list acl_get_fd_np allocated, freed once.
+    unsafe { acl_free(acl) };
+    read
+}
+
+/// Give a held file the access control list `text` describes.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_acl_text(file: RawFd, text: &CStr) -> std::io::Result<()> {
+    // SAFETY: a NUL-terminated string; returns an allocated list or null.
+    let acl = unsafe { acl_from_text(text.as_ptr()) };
+    if acl.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a held descriptor and the list just allocated.
+    let set = check(unsafe { acl_set_fd_np(file, acl, ACL_TYPE_EXTENDED) });
+    // SAFETY: the list acl_from_text allocated, freed once.
+    unsafe { acl_free(acl) };
+    set
+}
+
+/// Whether a name is spelled as the directory stores it. A case-insensitive
+/// or normalization-insensitive directory opens `Tracking.md` for a file it
+/// stores as `tracking.md`; a write through that spelling would publish it
+/// under the other name.
+///
+/// An ASCII name is checked by one lookup with every letter's case swapped:
+/// only when that finds the same file can the directory be insensitive, and
+/// only then is it listed. Any other name is looked for in a listing.
+pub(crate) fn spelled_as_stored(dir: RawFd, name: &CStr) -> std::io::Result<bool> {
+    let bytes = name.to_bytes();
+    if bytes.is_ascii() {
+        let swapped: Vec<u8> = bytes
+            .iter()
+            .map(|b| {
+                if b.is_ascii_alphabetic() {
+                    b ^ 0x20
+                } else {
+                    *b
+                }
+            })
+            .collect();
+        if swapped == bytes {
+            return Ok(true);
+        }
+        let swapped = CString::new(swapped).expect("no NUL was added");
+        let stat = |name: &CStr| -> std::io::Result<libc::stat> {
+            // SAFETY: a zeroed stat is a valid out-parameter.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: a NUL-terminated name and an owned out-parameter.
+            check(unsafe {
+                libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
+            })?;
+            Ok(st)
+        };
+        let named = stat(name)?;
+        match stat(&swapped) {
+            Ok(other) if (device(&other), other.st_ino) != (device(&named), named.st_ino) => {
+                return Ok(true);
+            }
+            Ok(_) => {}
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
+                return Ok(true);
+            }
+            Err(e) => return Err(e),
         }
     }
+    for entry in read_dir(dir)? {
+        if entry?.name.as_bytes() == bytes {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

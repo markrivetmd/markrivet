@@ -143,6 +143,13 @@ and both `archive-copy.source` and `archive-copy.path`. `doctor` and analytics
 document filters are stricter: their `paths` must already be canonical.
 Paths in delete receipts are immutable evidence and must already be canonical.
 
+A path is also spelled as it is stored. On a case-insensitive or
+normalization-insensitive volume, such as a default macOS volume, `notes/a.md`
+opens a file stored as `Notes/a.md`; Rivet refuses such a path, and a new
+document whose name would land on an existing one, with `path_rejected`, in any
+component. A move or archive copy whose two paths name one file, as two
+spellings or a bind mount can, is refused before anything is read.
+
 Every response has `ok` and `status`. A refused request carries `error` with
 a stable `code` and a `message`. Doctor reports findings and coverage, including
 incomplete diagnoses, in its versioned report instead.
@@ -2407,8 +2414,11 @@ configuration and lock access walks from it with `O_NOFOLLOW` directory
 descriptors, and the temporary file, recheck and rename all work relative to
 the checked parent directory, so renaming or replacing a path mid-write cannot
 redirect it. Symlinks, hard-linked targets, files owned by
-another user, special mode bits, ACLs and every extended attribute except the
-SELinux label are refused before writing.
+another user and special mode bits are refused before writing. On Linux, so are
+ACLs and every extended attribute except the SELinux label. macOS (not yet
+supported) carries every extended attribute and the access control list to the
+replacement and reads them back, refusing when one does not arrive; it refuses
+file flags (`chflags`).
 
 On an SELinux host the replacement takes the original's label
 (`security.selinux`) before any content is written to it, so a file relabelled

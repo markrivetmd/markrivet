@@ -896,6 +896,31 @@ impl Project {
         Ok(loc)
     }
 
+    /// Whether two document paths name one file, as a case-insensitive volume
+    /// or a bind mount can make them. A path that does not exist names none.
+    pub(crate) fn same_file(&self, a: &str, b: &str) -> Result<bool, Diagnostic> {
+        let identity = |rel: &str| -> Result<Option<(u64, u64)>, Diagnostic> {
+            let (loc, st) = match self.locate_parent(rel) {
+                Ok(found) => found,
+                Err(e) if e.code == ErrorCode::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            match st {
+                Ok(_) => {
+                    let st = stat_at(loc.dir.as_raw_fd(), &loc.name)
+                        .map_err(|e| io(ErrorCode::Io, rel, e))?;
+                    Ok(Some((platform::device(&st), st.st_ino)))
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(None),
+                Err(e) => Err(io(ErrorCode::Io, rel, e)),
+            }
+        };
+        Ok(match (identity(a)?, identity(b)?) {
+            (Some(one), Some(other)) => one == other,
+            _ => false,
+        })
+    }
+
     /// The confined parent directory of a document that must not exist yet.
     fn locate_new(&self, rel: &str) -> Result<Located, Diagnostic> {
         let (loc, st) = self.locate_parent(rel).map_err(|e| {
@@ -954,16 +979,30 @@ impl Project {
         };
         let mut dir = self.fd.try_clone().map_err(walk_error)?;
         let name = parts.pop().expect("at least one component");
+        let spelled =
+            |dir: &OwnedFd, part: &CStr| match platform::spelled_as_stored(dir.as_raw_fd(), part) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(reject(&format!(
+                    "{:?} is stored under another spelling; use the name as it is on disk",
+                    part.to_string_lossy()
+                ))),
+                Err(e) => Err(walk_error(e)),
+            };
         for part in &parts {
-            dir = open_at(
+            let next = open_at(
                 dir.as_raw_fd(),
                 part,
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
                 0,
             )
             .map_err(walk_error)?;
+            spelled(&dir, part)?;
+            dir = next;
         }
         let st = stat_at(dir.as_raw_fd(), &name);
+        if st.is_ok() {
+            spelled(&dir, &name)?;
+        }
         Ok((Located { dir, name }, st))
     }
 
@@ -1024,6 +1063,14 @@ impl Project {
                 0,
             )
             .map_err(|e| io(ErrorCode::PathRejected, path, e))?;
+            if !platform::spelled_as_stored(dir.as_raw_fd(), &name)
+                .map_err(|e| io(ErrorCode::Io, path, e))?
+            {
+                return Err(Diagnostic::new(
+                    ErrorCode::PathRejected,
+                    format!("{path:?}: {part:?} is stored under another spelling"),
+                ));
+            }
             platform::sync_dir(dir.as_raw_fd()).map_err(|e| io(ErrorCode::Io, path, e))?;
             dir = next;
         }
@@ -1580,7 +1627,12 @@ impl Project {
         let dir = loc.dir.as_raw_fd();
         use std::os::unix::fs::MetadataExt;
         let target = open_write_target(&loc, rel)?;
-        let Carried { metadata, label } = check_metadata(&target, rel)?;
+        let Carried {
+            metadata,
+            label,
+            #[cfg(target_os = "macos")]
+            apple,
+        } = check_metadata(&target, rel)?;
         drop(target);
         let temp = stage_document(&loc, rel, candidate, 0o600, |file| {
             let mode = (|| {
@@ -1594,6 +1646,8 @@ impl Project {
                 file.set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o777))
             })();
             mode.map_err(staging_failed)?;
+            #[cfg(target_os = "macos")]
+            apply_apple(file, &apple, rel)?;
             // Before any content: the candidate never sits under another label.
             apply_label(file, label.as_deref(), rel)
         })?;
@@ -1947,10 +2001,76 @@ fn read_text(file: File, rel: &str) -> Result<String, Diagnostic> {
 }
 
 /// What a replacement takes over from the file it replaces: the group and
-/// permission bits in `metadata`, and the SELinux label.
+/// permission bits in `metadata`, the SELinux label, and on macOS the extended
+/// attributes and access control list.
 struct Carried {
     metadata: fs::Metadata,
     label: Option<Vec<u8>>,
+    #[cfg(target_os = "macos")]
+    apple: AppleMetadata,
+}
+
+/// The extended attributes, by name, and the access control list a macOS file
+/// carries. macOS puts attributes on ordinary files (a download's quarantine,
+/// an editor's text encoding), so refusing them would refuse those files.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq, Eq)]
+struct AppleMetadata {
+    attributes: Vec<(CString, Vec<u8>)>,
+    acl: Option<CString>,
+}
+
+/// Only the system sets it, and it may set it on the replacement itself.
+#[cfg(target_os = "macos")]
+const PROVENANCE: &[u8] = b"com.apple.provenance";
+
+#[cfg(target_os = "macos")]
+fn apple_metadata(file: &File) -> std::io::Result<AppleMetadata> {
+    let names = attribute_names(file)?;
+    let mut attributes = vec![];
+    for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        if name == PROVENANCE {
+            continue;
+        }
+        let name = CString::new(name).expect("split at NUL");
+        let mut value = vec![0u8; MAX_ATTRIBUTE_BYTES];
+        let len = platform::get_attribute(file.as_raw_fd(), &name, &mut value)?;
+        value.truncate(len);
+        attributes.push((name, value));
+    }
+    attributes.sort();
+    Ok(AppleMetadata {
+        attributes,
+        acl: platform::acl_text(file.as_raw_fd())?,
+    })
+}
+
+/// Give the temporary file the original's attributes and list, then read them
+/// back: a replacement that would lose or change one is refused.
+#[cfg(target_os = "macos")]
+fn apply_apple(file: &File, carried: &AppleMetadata, rel: &str) -> Result<(), Diagnostic> {
+    let refuse = |why: String| {
+        Diagnostic::new(
+            ErrorCode::PathRejected,
+            format!("{rel:?}: its extended attributes or access list cannot be carried: {why}"),
+        )
+    };
+    let fd = file.as_raw_fd();
+    for (name, value) in &carried.attributes {
+        platform::set_attribute(fd, name, value)
+            .map_err(|e| refuse(format!("{}: {e}", name.to_string_lossy())))?;
+    }
+    if let Some(acl) = &carried.acl {
+        platform::set_acl_text(fd, acl).map_err(|e| refuse(e.to_string()))?;
+    }
+    let now = apple_metadata(file).map_err(|e| refuse(e.to_string()))?;
+    if now != *carried {
+        return Err(refuse(
+            "the replacement reads back differently, as when its directory gives new files an access list"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Refuse writes whose replacement could not preserve the file's identity.
@@ -1976,14 +2096,21 @@ fn check_metadata(file: &File, rel: &str) -> Result<Carried, Diagnostic> {
     {
         return Err(refuse(why));
     }
+    #[cfg(target_os = "macos")]
+    let apple = apple_metadata(file).map_err(|e| {
+        refuse(&format!(
+            "its extended attributes or access list cannot be read: {e}"
+        ))
+    })?;
     let names = attribute_names(file)
         .map_err(|e| refuse(&format!("its extended attributes cannot be listed: {e}")))?;
     let names: Vec<&[u8]> = names.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
     let carried = label_attribute();
     // Under a test's stand-in, an SELinux host still lists the real label.
-    if names
-        .iter()
-        .any(|name| *name != carried.to_bytes() && *name != SELINUX_LABEL.to_bytes())
+    if cfg!(target_os = "linux")
+        && names
+            .iter()
+            .any(|name| *name != carried.to_bytes() && *name != SELINUX_LABEL.to_bytes())
     {
         return Err(refuse("extended attributes or ACLs are not preserved"));
     }
@@ -1991,7 +2118,12 @@ fn check_metadata(file: &File, rel: &str) -> Result<Carried, Diagnostic> {
     if label.is_none() && names.contains(&carried.to_bytes()) {
         return Err(refuse("its SELinux label is listed but cannot be read"));
     }
-    Ok(Carried { metadata, label })
+    Ok(Carried {
+        metadata,
+        label,
+        #[cfg(target_os = "macos")]
+        apple,
+    })
 }
 
 const SELINUX_LABEL: &CStr = c"security.selinux";

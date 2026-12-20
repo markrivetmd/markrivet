@@ -69,7 +69,9 @@ another way.
 
 Each command except `init` reads one JSON object and prints one JSON
 object on stdout. Paths in a request are relative to the project root, the directory that
-holds `.rivet/`. For a small request, pass one argument in single quotes:
+holds `.rivet/`, and spelled as the files are stored: on a case-insensitive volume a path in
+another case is refused with `path_rejected`, so copy names from `map`, `find` or a listing.
+For a small request, pass one argument in single quotes:
 
 ```sh
 markrivet get --request-json '{"path": "docs/plan.md", "select": {"kind": "heading_path", "path": ["Status"]}}'
