@@ -2575,6 +2575,8 @@ fn pause_diagnostic_reads_the_effective_git_deadline() {
     child.wait().unwrap();
 }
 
+// Its fault points are the Linux `/proc` scan's; the macOS scan has its own refusals.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_clear_lock_vetoes_proc_enumeration_errors_without_changing_bytes() {
     let (s, op, identity) = proc_lock_fixture("commit-proc-enumeration");

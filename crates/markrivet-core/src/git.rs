@@ -4098,6 +4098,8 @@ mod veto_tests {
         }
     }
 
+    // Reads `/proc/<pid>/stat`, which the Linux scan alone uses.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_running_a_zombie_and_a_reaped_process_are_told_apart() {
         let read = |pid: u32| after_look(std::fs::read(format!("/proc/{pid}/stat"))).unwrap();

@@ -538,10 +538,17 @@ pub(crate) fn arguments(pid: libc::pid_t) -> std::io::Result<Seen<ArgumentArea>>
         )
     } != 0
     {
-        // An exited or unreaped process answers EINVAL.
-        return match std::io::Error::last_os_error().raw_os_error() {
+        // An exited or unreaped process answers EINVAL, and one exiting can
+        // answer EIO; anything but a process seen gone or unreaped is unknown.
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error() {
             Some(libc::EINVAL | libc::ESRCH) => Ok(Seen::Gone),
-            _ => proc_error(pid),
+            Some(libc::EPERM | libc::EACCES) => proc_error(pid),
+            _ => match u32::try_from(pid).ok().map(process_state) {
+                Some(None) => Ok(Seen::Gone),
+                Some(Some(state)) if state.zombie => Ok(Seen::Gone),
+                _ => Err(error),
+            },
         };
     }
     buf.truncate(len);
