@@ -874,8 +874,9 @@ Under the lock a write re-reads the file, plans and verifies, then:
    [usage.md](usage.md#write-safety)), then re-reads the target through the
    same descriptor and refuses with `external_change` if it differs from the
    planned preimage, if step 1 would now refuse it, or if its permission bits,
-   group, attribute names or label differ from the recorded ones. Times are
-   not compared. The gap between this check and the rename remains;
+   group, attribute names or label differ from the recorded ones. A target
+   it cannot open, list or read refuses with that failure's code instead.
+   Times are not compared. The gap between this check and the rename remains;
 4. `renameat` over the target, then `fsync` the directory descriptor.
 
 Replacement and recovery sync open document descriptors with `O_NONBLOCK`

@@ -205,3 +205,29 @@ fn touched_times_and_a_ctime_change_alone_do_not_refuse() {
         assert!(temp_files(&root).is_empty(), "{name}");
     }
 }
+
+/// A target made unreadable fails the re-read itself: that failure refuses,
+/// with nothing written. A process that can still read it sees the new mode.
+#[test]
+fn a_target_made_unreadable_while_a_write_is_prepared_refuses() {
+    let (root, open) = stamped("metadata-unreadable");
+    let path = root.join(WIDGETS);
+    chmod(&path, 0o644);
+    let before = read(&root, WIDGETS);
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let held = guards(&root, &open);
+    let pause = Pause::new(&root, "before_rename");
+    let request = set_item(&held[0].0, &held[0].1, "[x] **Ship.** Later.");
+    let writer = pause.wait_for(spawn(&root, "set", &request, &[pause.env(), label_env()]));
+    chmod(&path, 0o000);
+    // Privilege, such as root in a user namespace, opens it anyway.
+    let readable = std::fs::File::open(&path).is_ok();
+    pause.release();
+    let (code, out) = finish(writer);
+    assert_eq!(code, 2, "{out}");
+    let expected = if readable { "external_change" } else { "io" };
+    assert_eq!(out["error"]["code"], expected, "{out}");
+    assert_eq!(mode(&path), 0o000);
+    chmod(&path, 0o644);
+    assert_untouched(&root, inode, &before, &held);
+}

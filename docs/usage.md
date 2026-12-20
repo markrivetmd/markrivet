@@ -2430,8 +2430,10 @@ SELinux label are refused before writing. The final re-read checks these again
 through the descriptor it reads the bytes through, and compares the permission
 bits, group, attribute names and label with the ones recorded before writing:
 a hard link, chmod, chgrp, attribute or ACL added while the write is prepared
-refuses with `external_change`, nothing written and the change kept. Times are
-not compared. As with the bytes, a change in the short gap between that re-read
+refuses with `external_change`, nothing written and the change kept. A target
+the re-read can no longer open or inspect, such as one made unreadable, refuses
+as that open or read failure does (`io` or `path_rejected`), also with nothing
+written. Times are not compared. As with the bytes, a change in the short gap between that re-read
 and the rename is not detected.
 
 On an SELinux host the replacement takes the original's label
