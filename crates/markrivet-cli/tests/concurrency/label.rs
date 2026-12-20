@@ -11,11 +11,11 @@ const LABEL: &str = "user.rivet-test-label";
 const OWN: &str = "system_u:object_r:synthetic_own_t:s0\0";
 const OTHER: &str = "system_u:object_r:synthetic_other_t:s0\0";
 
-fn label_env() -> (&'static str, String) {
+pub(super) fn label_env() -> (&'static str, String) {
     ("RIVET_TEST_LABEL", LABEL.into())
 }
 
-fn try_set(path: &Path, name: &str, value: &[u8]) -> std::io::Result<()> {
+pub(super) fn try_set(path: &Path, name: &str, value: &[u8]) -> std::io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes()).unwrap();
     let name = CString::new(name).unwrap();
     // SAFETY: terminated path and name, and a readable value of this length.
@@ -72,7 +72,7 @@ fn label(path: &Path) -> Option<String> {
 }
 
 /// A refused write: same inode, bytes and guards, and no temporary file.
-fn assert_untouched(root: &Path, inode: u64, before: &str, guards: &[(String, String)]) {
+pub(super) fn assert_untouched(root: &Path, inode: u64, before: &str, guards: &[(String, String)]) {
     assert_eq!(read(root, WIDGETS), before);
     assert_eq!(std::fs::metadata(root.join(WIDGETS)).unwrap().ino(), inode);
     assert!(temp_files(root).is_empty(), "{:?}", temp_files(root));
@@ -81,7 +81,7 @@ fn assert_untouched(root: &Path, inode: u64, before: &str, guards: &[(String, St
     }
 }
 
-fn guards(root: &Path, open: &[(String, String, String)]) -> Vec<(String, String)> {
+pub(super) fn guards(root: &Path, open: &[(String, String, String)]) -> Vec<(String, String)> {
     open.iter()
         .map(|a| (a.1.clone(), item_guard(root, WIDGETS, &a.1)))
         .collect()
@@ -246,13 +246,16 @@ fn a_label_changed_while_a_write_is_prepared_refuses_and_is_kept() {
     }
 }
 
-/// An access ACL granting one more user read access, in the kernel's layout:
-/// version 2, then (tag, permissions, id) entries.
-fn acl() -> Vec<u8> {
+/// An access ACL with a named-user entry, in the kernel's layout: version 2,
+/// then (tag, permissions, id) entries. The named user is this one, the one
+/// uid every user namespace it runs in maps.
+pub(super) fn acl() -> Vec<u8> {
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
     let mut value = 2u32.to_le_bytes().to_vec();
     for (tag, perm, id) in [
         (0x01u16, 6u16, u32::MAX),
-        (0x02, 4, 12345),
+        (0x02, 4, user),
         (0x04, 4, u32::MAX),
         (0x10, 4, u32::MAX),
         (0x20, 0, u32::MAX),

@@ -78,13 +78,17 @@ pub fn command(root: &Path, cmd: &str, env: &[(&str, String)]) -> Command {
 
 pub fn spawn(root: &Path, cmd: &str, request: &Value, env: &[(&str, String)]) -> Child {
     let mut child = command(root, cmd, env).spawn().unwrap();
+    send_request(&mut child, request.to_string().as_bytes());
     child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.to_string().as_bytes())
-        .unwrap();
-    child
+}
+
+/// Write a request to a `markrivet` child and close its stdin. A command that
+/// takes no request, or refuses one before reading all of it, can exit first
+/// and break the pipe; the caller judges its exit status and response.
+pub fn send_request(child: &mut Child, request: &[u8]) {
+    if let Err(e) = child.stdin.take().unwrap().write_all(request) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
 }
 
 /// Successful recovery fixtures can overlap another suite's exiting-leader probe.

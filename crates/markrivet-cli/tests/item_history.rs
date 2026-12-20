@@ -518,16 +518,8 @@ os.execv('/usr/bin/git',['git']+sys.argv[1:])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(
-                json!({"path":PATH,"collection":"actions","id":ID})
-                    .to_string()
-                    .as_bytes(),
-            )
-            .unwrap();
+        let request = json!({"path":PATH,"collection":"actions","id":ID});
+        send_request(&mut child, request.to_string().as_bytes());
         let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),

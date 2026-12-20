@@ -4,7 +4,6 @@
 mod common;
 use common::*;
 use serde_json::{Value, json};
-use std::io::Write;
 
 const PLACES: &str = "tracking/TRACKING_PLACES.md";
 const PLACES_SOURCE: &str = include_str!("fixtures/position_places.md");
@@ -28,12 +27,7 @@ fn ok(root: &std::path::Path, cmd: &str, request: Value) -> Value {
 /// The raw stdout of one command, for byte-for-byte comparisons.
 fn raw(root: &std::path::Path, cmd: &str, request: Value) -> String {
     let mut child = command(root, cmd, &[]).spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.to_string().as_bytes())
-        .unwrap();
+    send_request(&mut child, request.to_string().as_bytes());
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     String::from_utf8(out.stdout).unwrap()

@@ -567,8 +567,7 @@ fn diagnostic_and_response_budgets_are_explicit_incomplete_reports() {
     let mut cmd = command(&root, "doctor", &[]);
     cmd.arg("--pretty").env("RIVET_TEST_DOCTOR_BYTES", "262144");
     let mut child = cmd.spawn().unwrap();
-    use std::io::Write;
-    child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    send_request(&mut child, b"{}");
     let raw = child.wait_with_output().unwrap();
     assert_eq!(raw.status.code(), Some(2));
     assert!(
@@ -753,13 +752,7 @@ fn enumeration_permission_failure_is_incomplete_even_with_valid_evidence() {
             cmd.uid(65534).gid(65534);
         }
         let mut child = cmd.spawn().unwrap();
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(request.as_bytes())
-            .unwrap();
+        send_request(&mut child, request.as_bytes());
         finish(child)
     };
     let pruned = |out: &Value| {
@@ -870,13 +863,7 @@ fn unavailable_envelope_charges_escaped_root_and_scope_in_both_formats() {
             cmd.arg("--pretty");
         }
         let mut child = cmd.spawn().unwrap();
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
+        send_request(&mut child, request.to_string().as_bytes());
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(2));
         assert!(

@@ -1233,6 +1233,30 @@ impl Project {
         (files, errors)
     }
 
+    /// [`Self::documents`], with the sorted paths whose stay ids the walk leaves
+    /// unknown: what a strict walk of the same globs refuses. A hidden or build
+    /// entry is outside every binding, so it is reported and not unknown.
+    pub(crate) fn documents_and_unread(
+        &self,
+        globs: &[String],
+    ) -> (
+        Vec<String>,
+        Vec<Diagnostic>,
+        std::collections::BTreeSet<String>,
+    ) {
+        let (files, events) = self.observe_with(globs, None, &WalkFaults::default());
+        let errors = events
+            .iter()
+            .filter_map(|e| e.document_diagnostic(globs))
+            .collect();
+        let unread = events
+            .iter()
+            .filter(|e| e.strict_diagnostic(globs).is_some())
+            .map(|e| e.path.clone().unwrap_or_default())
+            .collect();
+        (files, errors, unread)
+    }
+
     /// Injection is explicit and local to this call, so deterministic coverage tests
     /// work as root without changing process environment or relying on chmod.
     fn observe_policy(
@@ -1633,13 +1657,11 @@ impl Project {
         let dir = loc.dir.as_raw_fd();
         use std::os::unix::fs::MetadataExt;
         let target = open_write_target(&loc, rel)?;
-        let Carried {
-            metadata,
-            label,
-            #[cfg(target_os = "macos")]
-            apple,
-        } = check_metadata(&target, rel)?;
+        let carried = check_metadata(&target, rel)?;
         drop(target);
+        let Carried {
+            metadata, label, ..
+        } = &carried;
         let staged = stage_document(&loc, rel, candidate, 0o600, |file| {
             let mode = (|| {
                 // A setgid parent can give the temporary inode a different group
@@ -1653,7 +1675,7 @@ impl Project {
             })();
             mode.map_err(staging_failed)?;
             #[cfg(target_os = "macos")]
-            apply_apple(file, &apple, rel)?;
+            apply_apple(file, &carried.apple, rel)?;
             // Before any content: the candidate never sits under another label.
             apply_label(file, label.as_deref(), rel)
         })?;
@@ -1662,42 +1684,22 @@ impl Project {
             remove_temp(dir, &staged);
         };
         // Best-effort outside-edit check; the gap to rename remains. The
-        // label comes from the descriptor the bytes were read through.
-        match read_labelled(&loc, rel) {
-            Ok((now, now_label)) if now == expected => {
-                if now_label != label {
-                    unlink();
-                    return Err(Diagnostic::new(
-                        ErrorCode::ExternalChange,
-                        "the file's SELinux label changed outside Rivet while this write was prepared; nothing written",
-                    ));
-                }
-                #[cfg(target_os = "macos")]
-                if !open_read(dir, &loc.name)
-                    .and_then(|file| apple_metadata(&file))
-                    .is_ok_and(|now| now.same_as(&apple))
-                {
-                    unlink();
-                    return Err(Diagnostic::new(
-                        ErrorCode::ExternalChange,
-                        "the file's extended attributes or access list changed outside Rivet while this write was prepared; nothing written",
-                    ));
-                }
-            }
-            Ok(_) => {
-                unlink();
+        // metadata comes from the descriptor the bytes were read through.
+        let rechecked = read_held(&loc, rel).and_then(|(now, held)| {
+            if now != expected {
                 return Err(Diagnostic::new(
                     ErrorCode::ExternalChange,
                     "the file changed outside Rivet while this write was prepared; nothing written",
                 ));
             }
+            recheck_metadata(&held, rel, &carried)
+        });
+        if let Err(mut e) = rechecked {
+            unlink();
             // Located from this read of the held directory, the one the rename
             // goes to: resolving the path again could check another.
-            Err(mut e) => {
-                unlink();
-                e.apply_site(rel);
-                return Err(e);
-            }
+            e.apply_site(rel);
+            return Err(e);
         }
         if let Err(e) = hook("rename_ready") {
             unlink();
@@ -2028,12 +2030,11 @@ fn read_at(loc: &Located, rel: &str) -> Result<String, Diagnostic> {
     read_text(file, rel)
 }
 
-/// [`read_at`] with the SELinux label of the same opened file.
-fn read_labelled(loc: &Located, rel: &str) -> Result<(String, Option<Vec<u8>>), Diagnostic> {
+/// [`read_at`], keeping the opened file for checks of the same inode.
+fn read_held(loc: &Located, rel: &str) -> Result<(String, File), Diagnostic> {
     let file = open_read(loc.dir.as_raw_fd(), &loc.name).map_err(|e| io(ErrorCode::Io, rel, e))?;
     let held = file.try_clone().map_err(|e| io(ErrorCode::Io, rel, e))?;
-    let text = read_text(file, rel)?;
-    Ok((text, read_label(&held, rel)?))
+    Ok((read_text(file, rel)?, held))
 }
 
 fn read_text(file: File, rel: &str) -> Result<String, Diagnostic> {
@@ -2054,12 +2055,17 @@ fn read_text(file: File, rel: &str) -> Result<String, Diagnostic> {
     })
 }
 
-/// What a replacement takes over from the file it replaces: the group and
-/// permission bits in `metadata`, the SELinux label, and on macOS the extended
-/// attributes and access control list.
+/// What a replacement records of the file it replaces: the group and
+/// permission bits in `metadata`, which it takes over with the SELinux label
+/// (and on macOS the extended attributes, access list and flags), and the link
+/// count, owner and attribute names it refuses on.
 struct Carried {
     metadata: fs::Metadata,
+    /// Sorted.
+    names: Vec<Vec<u8>>,
     label: Option<Vec<u8>>,
+    /// What makes the file unsafe to replace on this platform.
+    locked: Option<&'static str>,
     #[cfg(target_os = "macos")]
     apple: AppleMetadata,
 }
@@ -2156,57 +2162,128 @@ fn apply_apple(file: &File, carried: &AppleMetadata, rel: &str) -> Result<(), Di
     Ok(())
 }
 
+impl Carried {
+    fn read(file: &File, rel: &str) -> Result<Self, Diagnostic> {
+        let unreadable =
+            |why: String| Diagnostic::new(ErrorCode::PathRejected, format!("{rel:?}: {why}"));
+        let metadata = file.metadata().map_err(|e| io(ErrorCode::Io, rel, e))?;
+        let names = attribute_names(file)
+            .map_err(|e| unreadable(format!("its extended attributes cannot be listed: {e}")))?;
+        let mut names: Vec<Vec<u8>> = names
+            .split(|b| *b == 0)
+            .filter(|n| !n.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect();
+        names.sort();
+        let label = read_label(file, rel)?;
+        let locked = platform::unlisted_metadata(file.as_raw_fd())
+            .map_err(|e| unreadable(format!("its metadata cannot be read: {e}")))?;
+        #[cfg(target_os = "macos")]
+        let apple = apple_metadata(file).map_err(|e| {
+            unreadable(format!(
+                "its extended attributes or access list cannot be read: {e}"
+            ))
+        })?;
+        Ok(Carried {
+            metadata,
+            names,
+            label,
+            locked,
+            #[cfg(target_os = "macos")]
+            apple,
+        })
+    }
+
+    /// Why a replacement could not preserve this file's identity.
+    fn refusal(&self) -> Option<&'static str> {
+        use std::os::unix::fs::MetadataExt;
+        if self.metadata.nlink() != 1 {
+            return Some("hard-linked files are not written");
+        }
+        // SAFETY: geteuid has no preconditions.
+        if self.metadata.uid() != unsafe { libc::geteuid() } {
+            return Some("owned by another user; replacement would change ownership");
+        }
+        if self.metadata.mode() & 0o7000 != 0 {
+            return Some("setuid, setgid or sticky bits are not preserved");
+        }
+        if let Some(why) = self.locked {
+            return Some(why);
+        }
+        let carried = label_attribute();
+        // Under a test's stand-in, an SELinux host still lists the real label.
+        // macOS carries every attribute instead.
+        if cfg!(target_os = "linux")
+            && self.names.iter().any(|name| {
+                name.as_slice() != carried.to_bytes() && name.as_slice() != SELINUX_LABEL.to_bytes()
+            })
+        {
+            return Some("extended attributes or ACLs are not preserved");
+        }
+        if self.label.is_none()
+            && self
+                .names
+                .iter()
+                .any(|n| n.as_slice() == carried.to_bytes())
+        {
+            return Some("its SELinux label is listed but cannot be read");
+        }
+        None
+    }
+}
+
 /// Refuse writes whose replacement could not preserve the file's identity.
 /// An SELinux label is the one extended attribute a replacement carries over.
 fn check_metadata(file: &File, rel: &str) -> Result<Carried, Diagnostic> {
+    let carried = Carried::read(file, rel)?;
+    match carried.refusal() {
+        Some(why) => Err(Diagnostic::new(
+            ErrorCode::PathRejected,
+            format!("{rel:?}: {why}"),
+        )),
+        None => Ok(carried),
+    }
+}
+
+/// Before the rename, check the target again: a file `check_metadata` would
+/// refuse now, or one whose recorded metadata moved, changed while the write
+/// was prepared. Times are not compared; they cannot change what is carried.
+fn recheck_metadata(file: &File, rel: &str, recorded: &Carried) -> Result<(), Diagnostic> {
     use std::os::unix::fs::MetadataExt;
-    let refuse = |why: &str| Diagnostic::new(ErrorCode::PathRejected, format!("{rel:?}: {why}"));
-    let metadata = file.metadata().map_err(|e| io(ErrorCode::Io, rel, e))?;
-    if metadata.nlink() != 1 {
-        return Err(refuse("hard-linked files are not written"));
-    }
-    // SAFETY: geteuid has no preconditions.
-    if metadata.uid() != unsafe { libc::geteuid() } {
-        return Err(refuse(
-            "owned by another user; replacement would change ownership",
-        ));
-    }
-    if metadata.mode() & 0o7000 != 0 {
-        return Err(refuse("setuid, setgid or sticky bits are not preserved"));
-    }
-    if let Some(why) = platform::unlisted_metadata(file.as_raw_fd())
-        .map_err(|e| refuse(&format!("its metadata cannot be read: {e}")))?
-    {
-        return Err(refuse(why));
-    }
-    #[cfg(target_os = "macos")]
-    let apple = apple_metadata(file).map_err(|e| {
-        refuse(&format!(
-            "its extended attributes or access list cannot be read: {e}"
+    let now = Carried::read(file, rel)?;
+    let changed = |what: &str, why: &str| {
+        Err(Diagnostic::new(
+            ErrorCode::ExternalChange,
+            format!(
+                "{what} changed outside Rivet while this write was prepared{why}; nothing written"
+            ),
         ))
-    })?;
-    let names = attribute_names(file)
-        .map_err(|e| refuse(&format!("its extended attributes cannot be listed: {e}")))?;
-    let names: Vec<&[u8]> = names.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
-    let carried = label_attribute();
-    // Under a test's stand-in, an SELinux host still lists the real label.
-    if cfg!(target_os = "linux")
-        && names
-            .iter()
-            .any(|name| *name != carried.to_bytes() && *name != SELINUX_LABEL.to_bytes())
-    {
-        return Err(refuse("extended attributes or ACLs are not preserved"));
+    };
+    if let Some(why) = now.refusal() {
+        return changed("the file", &format!(" ({why})"));
     }
-    let label = read_label(file, rel)?;
-    if label.is_none() && names.contains(&carried.to_bytes()) {
-        return Err(refuse("its SELinux label is listed but cannot be read"));
+    let mut moved = vec![];
+    if now.metadata.mode() & 0o7777 != recorded.metadata.mode() & 0o7777 {
+        moved.push("permission bits");
     }
-    Ok(Carried {
-        metadata,
-        label,
-        #[cfg(target_os = "macos")]
-        apple,
-    })
+    if now.metadata.gid() != recorded.metadata.gid() {
+        moved.push("group");
+    }
+    if now.label != recorded.label {
+        moved.push("SELinux label");
+    } else if cfg!(target_os = "linux") && now.names != recorded.names {
+        moved.push("extended attributes");
+    }
+    // macOS compares what it carries, which leaves out the provenance
+    // attribute and the flags only the system sets.
+    #[cfg(target_os = "macos")]
+    if !now.apple.same_as(&recorded.apple) {
+        moved.push("extended attributes, access list or flags");
+    }
+    match moved.as_slice() {
+        [] => Ok(()),
+        _ => changed(&format!("the file's {}", moved.join(" and ")), ""),
+    }
 }
 
 const SELINUX_LABEL: &CStr = c"security.selinux";

@@ -629,9 +629,11 @@ line remain. An unterminated final physical line, unclosed fence or terminal
 parser-owned HTML refuses. A legacy-only child heading, unaddressed or
 outside-duplicated stay, or drifted marker evidence refuses in both import
 paths. Section archive also refuses overlap with any bound collection's whole
-protected subtree, any unticked task-list item at any depth, and any ticked one
-with its own stay: readiness resolves `item:<id>` through that stay and does not
-read section archives. Other ticked tasks are copied. Section move accepts
+protected subtree and any unticked task-list item at any depth. Ticked tasks are
+copied, their own stays included: readiness resolves `item:<id>` through such a
+stay in a section archive. Each stayed item's checkbox state is compared with the
+source wherever marker ownership is, since a definition outside the section can
+decide it, and the archived section is rechecked for unticked tasks. Section move accepts
 task-list content when every descendant retains its collection membership.
 The shared native import check requires supported plain attributes and valid
 child evidence on every item-owned stay, including aliases; a scanner-recognized
@@ -685,7 +687,10 @@ actual applied or uncertain state and retain repair records.
 
 `prune-snapshot` version 2 captures immutable UTF-8 inputs under the writer
 lock. Scope includes all live collection files, project configuration, bound
-schemas, configured policy inputs, and every collection's archive patterns.
+schemas, configured policy inputs, every collection's archive patterns, and the
+sources and archives of every section archive binding, which readiness also reads.
+Those last are inputs and manifest entries under the same rules as collection files,
+but `live` and `archives` name collection files only.
 `prune.files` independently describes policy discovery; its discovered files
 must remain live-bound. Archives are a separate sorted, deduplicated namespace
 and need not be live-bound. Captured archive membership and exact raw bytes
@@ -855,7 +860,8 @@ Under the lock a write re-reads the file, plans and verifies, then:
 1. walks to the file from the project root with `O_NOFOLLOW` directory
    descriptors and refuses symlinks, non-regular files, hard links, other
    owners, setuid/setgid/sticky bits, and every extended attribute or ACL
-   except the SELinux label, `security.selinux`, which it records;
+   except the SELinux label, `security.selinux`. It records the permission
+   bits, group, attribute names and label;
 2. creates `.<name>.rivet-<pid>-<nanos>-<n>.tmp` with `O_EXCL` in the parent
    descriptor, restores the original group before copying the permission bits,
    gives it the recorded label, then writes and syncs it. A failed group
@@ -867,7 +873,10 @@ Under the lock a write re-reads the file, plans and verifies, then:
    live Emacs lock or does not parse as one (see
    [usage.md](usage.md#write-safety)), then re-reads the target through the
    same descriptor and refuses with `external_change` if it differs from the
-   planned preimage or its label from the recorded one;
+   planned preimage, if step 1 would now refuse it, or if its permission bits,
+   group, attribute names or label differ from the recorded ones. A target
+   it cannot open, list or read refuses with that failure's code instead.
+   Times are not compared. The gap between this check and the rename remains;
 4. `renameat` over the target, then `fsync` the directory descriptor.
 
 Replacement and recovery sync open document descriptors with `O_NONBLOCK`

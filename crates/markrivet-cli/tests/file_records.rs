@@ -979,8 +979,7 @@ fn doctor_on_the_example_tracker_prints_the_bytes_it_did_before() {
     let root = project("file-records-doctor-tracker");
     let mut c = command(&root, "doctor", &[]);
     let mut child = c.spawn().unwrap();
-    use std::io::Write;
-    child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    send_request(&mut child, b"{}");
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     let root_json = serde_json::to_string(&root.display().to_string()).unwrap();

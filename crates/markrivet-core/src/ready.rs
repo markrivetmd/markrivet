@@ -1,5 +1,6 @@
 //! Readiness for `query`: each open item's wait field resolved across every
-//! file of its collection and the collection's archive files. Read-only.
+//! file of its collection, the collection's archive files, and the files and
+//! archives of every section archive binding. Read-only.
 //!
 //! A wait value is one word with an optional trailing `(note)`. `none` is no
 //! wait, `item:<id>` waits on the unit carrying that stay id, and anything else
@@ -181,20 +182,44 @@ impl Verdict {
     }
 }
 
+/// What a scanned file is to the waits being resolved.
+pub enum Role<'a> {
+    /// A file of the queried collection, whose open items wait on this field.
+    Member(&'a Bound, &'a str),
+    /// A section archive binding's source outside the collection: it carries
+    /// ids, and takes precedence over an archive as any live file does.
+    Live,
+    /// A file of the collection's own archive binding.
+    Archive,
+    /// A file of a section archive binding's archive.
+    SectionArchive,
+}
+
 /// Every stay id in the scanned files, and the wait of every member item.
 #[derive(Default)]
 pub struct Resolver {
     ids: crate::citations::IdMap,
+    section_archives: BTreeSet<String>,
+    /// Paths in scope that could not be listed or read.
+    unread: BTreeSet<String>,
     /// Open member items and what they wait for, in scan order.
     open: Vec<(Key, Option<String>, Wait)>,
 }
 
 impl Resolver {
-    /// Register a file's stay ids. A collection file (`bound` given) also
-    /// registers its open member items' waits; an archive file only carries.
-    pub fn add(&mut self, path: &str, doc: &Document, bound: Option<(&Bound, &str)>) {
-        self.ids.add(path, doc, bound.is_none());
-        let Some((bound, field)) = bound else { return };
+    /// Register a file's stay ids. A member file also registers its open member
+    /// items' waits; any other file only carries ids.
+    pub fn add(&mut self, path: &str, doc: &Document, role: Role) {
+        let archived = matches!(role, Role::Archive | Role::SectionArchive);
+        self.ids.add(path, doc, archived);
+        let (bound, field) = match role {
+            Role::Member(bound, field) => (bound, field),
+            Role::SectionArchive => {
+                self.section_archives.insert(path.to_string());
+                return;
+            }
+            Role::Live | Role::Archive => return,
+        };
         let Ok(Some(inst)) = schema::instance(doc, bound) else {
             return;
         };
@@ -219,6 +244,11 @@ impl Resolver {
             self.open
                 .push(((path.to_string(), list, item), value, wait));
         }
+    }
+
+    /// Record a path in scope whose ids are unknown.
+    pub fn unread(&mut self, path: &str) {
+        self.unread.insert(path.to_string());
     }
 
     /// The verdict for every open member item.
@@ -320,6 +350,20 @@ impl Resolver {
                 ),
             );
         };
+        // Only the absence of every other carrier makes an archived copy the
+        // answer, and a file nobody could read may hold a live, reopened one.
+        if checked
+            && self.section_archives.contains(&carrier.path)
+            && let Some(unread) = self.unread.first()
+        {
+            return unresolved(
+                "unread",
+                format!(
+                    "wait item:{id} names a ticked item in section archive {}:{}, but {unread:?} could not be read and may carry the same id",
+                    carrier.path, carrier.line
+                ),
+            );
+        }
         if !checked && let Some((list, item)) = carrier.item {
             next.insert(key.clone(), (carrier.path.clone(), list, item));
         }

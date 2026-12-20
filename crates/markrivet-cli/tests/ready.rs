@@ -1,5 +1,5 @@
-//! `query` with `ready`: waits resolved across a collection's files and its
-//! archive files (usage.md § query, Ready work).
+//! `query` with `ready`: waits resolved across a collection's files, its
+//! archive files and section archives (usage.md § query, Ready work).
 mod common;
 use common::*;
 use serde_json::{Value, json};
@@ -788,4 +788,302 @@ fn a_loop_through_an_archived_blocker_reads_as_waiting() {
     );
     assert_eq!(verdicts(&out)["Member"], class("waiting"), "{out}");
     assert_eq!(out["items"][0]["wait"]["on"]["archived"], true);
+}
+
+const HISTORY: &str = "archive/2026-09/history/ALPHA_HISTORY_2026-09.md";
+const OLDER: &str = "archive/2026-08/history/ALPHA_HISTORY_2026-08.md";
+const NOTES: &str = "notes/NOTES.md";
+const GONE: &str = "- [x] **Gone.** Done. <!-- stay:GoneGone subhash=sha256:111111111111 -->";
+
+/// One open item waiting on `GoneGone`, which no file carries yet, in a
+/// project whose section archives also take sections from `notes/`.
+fn history_project(name: &str) -> PathBuf {
+    let (root, _) = ready_project(
+        name,
+        &["- [ ] **Follow.** Waits on history."],
+        &[],
+        &[],
+        &[("Follow", "item:GoneGone")],
+    );
+    let mut config = binding(true);
+    config["section_archives"] = json!({"history": {
+        "files": ["tracking/TRACKING_*.md", "notes/*.md"],
+        "archive": ["archive/*/history/*_HISTORY_*.md"]}});
+    std::fs::write(root.join(".rivet/project.json"), config.to_string()).unwrap();
+    root
+}
+
+fn put(root: &Path, path: &str, body: &str) {
+    let path = root.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("# File\n\n## Log\n\n{body}\n")).unwrap();
+}
+
+/// The one wait's verdict, with the whole response.
+fn follow(root: &Path) -> ((String, Option<String>), Value) {
+    let out = ready(
+        root,
+        json!({"collection": "actions", "ready": {"field": "waits", "include": ALL}}),
+    );
+    (verdicts(&out)["Follow"].clone(), out)
+}
+
+#[test]
+fn a_wait_resolves_to_a_ticked_task_in_a_section_archive_only() {
+    let untasked = GONE.replace("- [x] ", "- ");
+    let cancelled = GONE.replace("[x]", "[-]");
+    let open = GONE.replace("[x]", "[ ]");
+    let nested = GONE.replace("- [x]", "- Outer.\n  - [x]");
+    let quoted = GONE.replace("- [x]", "> - [x]");
+    for (name, body, expected) in [
+        ("ticked", GONE, class("ready")),
+        ("open", &open, class("waiting")),
+        (
+            "heading",
+            "### Gone\n<!-- stay:GoneGone -->\n\n- [x] Done.",
+            unresolved("not_an_item"),
+        ),
+        ("plain", &untasked, unresolved("not_an_item")),
+        ("cancelled", &cancelled, unresolved("not_an_item")),
+        (
+            "paragraph",
+            "Prose. <!-- stay:GoneGone -->",
+            unresolved("not_an_item"),
+        ),
+        ("nested", &nested, unresolved("not_an_item")),
+        ("quoted", &quoted, unresolved("not_an_item")),
+        (
+            "in-code",
+            "```\n- [x] Gone. <!-- stay:GoneGone -->\n```",
+            unresolved("dangling"),
+        ),
+    ] {
+        let root = history_project(&format!("ready-history-{name}"));
+        assert_eq!(follow(&root).0, unresolved("dangling"), "{name}");
+        put(&root, HISTORY, body);
+        let (verdict, out) = follow(&root);
+        assert_eq!(verdict, expected, "{name}: {out}");
+        // Beta is listed; the collection archive and the section archive are not.
+        assert_eq!(out["resolved_from"], 2, "{name}: {out}");
+        if expected == class("ready") {
+            assert_eq!(
+                out["items"][0]["wait"]["on"],
+                json!({"id": "GoneGone", "path": HISTORY, "line": 5,
+                       "done": true, "archived": true})
+            );
+            assert_eq!(out["diagnostics"], json!([]), "{out}");
+        }
+        // Without its archive file nothing carries the id.
+        std::fs::remove_file(root.join(HISTORY)).unwrap();
+        assert_eq!(follow(&root).0, unresolved("dangling"), "{name}");
+    }
+}
+
+#[test]
+fn two_archives_carrying_a_blocker_are_ambiguous() {
+    for second in [OLDER, ARCHIVE] {
+        let root = history_project("ready-history-twice");
+        put(&root, HISTORY, GONE);
+        assert_eq!(follow(&root).0, class("ready"));
+        put(&root, second, GONE);
+        let (verdict, out) = follow(&root);
+        assert_eq!(verdict, unresolved("ambiguous"), "{second}: {out}");
+        let message = out["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains(HISTORY) && message.contains(second),
+            "{message}"
+        );
+        // A live carrier settles it, whatever the archives hold.
+        put(&root, NOTES, &GONE.replace("[x]", "[ ]"));
+        assert_eq!(follow(&root).0, class("waiting"), "{second}");
+    }
+}
+
+/// A section brought back from history and reopened is live again, in a file
+/// the collection does not select as much as in one it does.
+#[test]
+fn a_live_section_source_outranks_its_archived_copy() {
+    let root = history_project("ready-history-live");
+    put(&root, HISTORY, GONE);
+    for (body, expected, archived) in [
+        (GONE.replace("[x]", "[ ]"), class("waiting"), false),
+        (GONE.to_string(), class("ready"), false),
+        (
+            "Prose. <!-- stay:GoneGone -->".into(),
+            unresolved("not_an_item"),
+            false,
+        ),
+        ("Nothing here.".into(), class("ready"), true),
+    ] {
+        put(&root, NOTES, &body);
+        let (verdict, out) = follow(&root);
+        assert_eq!(verdict, expected, "{body}: {out}");
+        let on = &out["items"][0]["wait"]["on"];
+        if !on.is_null() {
+            assert_eq!(on["archived"], archived, "{out}");
+            assert_eq!(on["path"], if archived { HISTORY } else { NOTES }, "{out}");
+        }
+        assert_eq!(out["resolved_from"], 3, "{out}");
+    }
+}
+
+/// A ticked copy in a section archive answers only once every file that could
+/// hold another carrier was read: here the unread file holds a reopened one.
+#[test]
+fn an_unread_file_keeps_a_section_archive_from_answering() {
+    let reopened = format!("{}\nlone\rCR", GONE.replace("[x]", "[ ]"));
+    for unread in [ALPHA, BETA, NOTES, ARCHIVE, OLDER] {
+        let root = history_project("ready-history-unread");
+        put(&root, HISTORY, GONE);
+        assert_eq!(follow(&root).0, class("ready"));
+        if unread == ALPHA {
+            // The waiting item has to stay readable, so it moves next door.
+            std::fs::copy(root.join(ALPHA), root.join("tracking/TRACKING_GAMMA.md")).unwrap();
+        }
+        put(&root, unread, &reopened);
+        let (verdict, out) = follow(&root);
+        assert_eq!(verdict, unresolved("unread"), "{unread}: {out}");
+        let notes = out["diagnostics"].as_array().unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|d| d["code"] == "unsupported_syntax" && d["path"] == unread),
+            "{out}"
+        );
+        assert!(
+            notes.iter().any(|d| d["code"] == "unresolved_wait"
+                && d["message"].as_str().unwrap().contains(unread)),
+            "{out}"
+        );
+        // The same file, readable again, answers for itself.
+        put(&root, unread, "Nothing here.");
+        assert_eq!(follow(&root).0, class("ready"), "{unread}");
+    }
+
+    // The archive itself unread: nothing carries the id.
+    let root = history_project("ready-history-unparsable");
+    put(&root, HISTORY, &format!("{GONE}\nlone\rCR"));
+    let (verdict, out) = follow(&root);
+    assert_eq!(verdict, unresolved("dangling"), "{out}");
+    assert!(
+        out["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["path"] == HISTORY),
+        "{out}"
+    );
+    assert_eq!(out["resolved_from"], 1, "{out}");
+}
+
+/// A name the walk refuses to follow is unread too, and reported once though
+/// both the collection and the section binding select it.
+#[cfg(unix)]
+#[test]
+fn an_unlisted_source_keeps_a_section_archive_from_answering() {
+    for link in ["tracking/TRACKING_LINK.md", "notes/LINK.md"] {
+        let root = history_project("ready-history-unlisted");
+        put(&root, HISTORY, GONE);
+        put(&root, NOTES, "Nothing here.");
+        std::os::unix::fs::symlink(root.join(BETA), root.join(link)).unwrap();
+        let (verdict, out) = follow(&root);
+        assert_eq!(verdict, unresolved("unread"), "{link}: {out}");
+        let about = out["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| d["path"] == link)
+            .count();
+        assert_eq!(about, 1, "{link}: {out}");
+        std::fs::remove_file(root.join(link)).unwrap();
+        assert_eq!(follow(&root).0, class("ready"), "{link}");
+    }
+}
+
+#[test]
+fn a_ready_cursor_goes_stale_when_a_section_archive_or_source_changes() {
+    for path in [HISTORY, NOTES] {
+        let (root, _) = ready_project(
+            "ready-history-cursor",
+            &["- [ ] **One.** a", "- [ ] **Two.** b"],
+            &[],
+            &[],
+            &[("One", "none"), ("Two", "none")],
+        );
+        let mut config = binding(true);
+        config["section_archives"] = json!({"history": {"files": ["notes/*.md"],
+            "archive": ["archive/*/history/*_HISTORY_*.md"]}});
+        std::fs::write(root.join(".rivet/project.json"), config.to_string()).unwrap();
+        put(&root, path, GONE);
+        let mut next = json!({"collection": "actions", "limit": 1, "ready": {"field": "waits"}});
+        next["cursor"] = ready(&root, next.clone())["next_cursor"].clone();
+        assert!(next["cursor"].is_string());
+        ready(&root, next.clone());
+        put(&root, path, &format!("{GONE}\n\nAppended."));
+        let (code, out) = rivet(&root, "query", next);
+        assert_eq!(code, 2, "{path}: {out}");
+        assert_eq!(out["error"]["code"], "stale_cursor", "{path}: {out}");
+    }
+}
+
+/// Discovery is part of what a cursor covers: an unlisted path moves a wait
+/// out of `ready`, which shifts every later row.
+#[cfg(unix)]
+#[test]
+fn a_ready_cursor_goes_stale_when_a_path_becomes_unlisted_or_listed() {
+    let root = history_project("ready-history-unlisted-cursor");
+    put(&root, HISTORY, GONE);
+    put(&root, NOTES, "Nothing here.");
+    let link = root.join("notes/LINK.md");
+    let request = json!({"collection": "actions", "limit": 1,
+                         "ready": {"field": "waits", "include": ALL}});
+    let text = read(&root, ALPHA).replace("\n## Log", "\n- [ ] **Second.** b\n\n## Log");
+    std::fs::write(root.join(ALPHA), text).unwrap();
+    for linked in [false, true] {
+        let _ = std::fs::remove_file(&link);
+        if linked {
+            std::os::unix::fs::symlink(root.join(BETA), &link).unwrap();
+        }
+        let mut next = request.clone();
+        next["cursor"] = ready(&root, request.clone())["next_cursor"].clone();
+        ready(&root, next.clone());
+        if linked {
+            std::fs::remove_file(&link).unwrap();
+        } else {
+            std::os::unix::fs::symlink(root.join(BETA), &link).unwrap();
+        }
+        let (code, out) = rivet(&root, "query", next);
+        assert_eq!(code, 2, "linked={linked}: {out}");
+        assert_eq!(out["error"]["code"], "stale_cursor", "{out}");
+    }
+}
+
+/// A hidden file is outside every binding, so it hides no carrier; a snapshot
+/// skips it too and reads the same.
+#[test]
+fn a_hidden_source_does_not_hold_back_a_section_archive() {
+    let root = history_project("ready-history-hidden");
+    put(&root, HISTORY, GONE);
+    put(&root, "notes/.hidden.md", &GONE.replace("[x]", "[ ]"));
+    let (verdict, out) = follow(&root);
+    assert_eq!(verdict, class("ready"), "{out}");
+}
+
+/// A section source stays live where the collection's archive glob matches it,
+/// as the citation check reads it.
+#[test]
+fn a_section_source_the_collection_archive_also_matches_is_live() {
+    let root = history_project("ready-history-overlap");
+    let mut config: Value = serde_json::from_str(&read(&root, ".rivet/project.json")).unwrap();
+    config["section_archives"]["history"]["files"] = json!(["archive/*/*_CLOSED_ITEMS_*.md"]);
+    std::fs::write(root.join(".rivet/project.json"), config.to_string()).unwrap();
+    put(&root, HISTORY, GONE);
+    for (mark, expected) in [("[ ]", class("waiting")), ("[x]", class("ready"))] {
+        put(&root, ARCHIVE, &GONE.replace("[x]", mark));
+        let (verdict, out) = follow(&root);
+        assert_eq!(verdict, expected, "{out}");
+        let on = &out["items"][0]["wait"]["on"];
+        assert_eq!(on["path"], ARCHIVE, "{out}");
+        assert_eq!(on["archived"], false, "{out}");
+    }
 }

@@ -141,6 +141,9 @@ pub(crate) struct SectionMarker {
     pub kind: &'static str,
     marker: Span,
     owner: Span,
+    /// The owning item's checkbox. A reference definition outside the section
+    /// can decide whether `[x]` reads as one, and a wait resolves through it.
+    checked: Option<bool>,
 }
 
 impl Unit {
@@ -239,6 +242,13 @@ pub(crate) fn section_markers(
             kind,
             marker: relative(m.lexical.span)?,
             owner: relative(owner)?,
+            checked: match target {
+                Target::Item { list, item } => doc.lists[list].items[item]
+                    .checkbox
+                    .as_ref()
+                    .map(|c| c.checked),
+                _ => None,
+            },
         });
     }
     Ok(markers)
@@ -256,7 +266,7 @@ pub(crate) fn section_matches(
         || section_markers(doc, section)? != markers
     {
         return Err(refused(
-            "archive section bytes, ids or marker ownership differ from the source",
+            "archive section bytes, ids, task state or marker ownership differ from the source",
         ));
     }
     Ok(())
@@ -480,28 +490,13 @@ fn heading_item(
     Ok(())
 }
 
-/// Refuse open work, and any ticked task a wait could name.
+/// Refuse open work. A ticked task goes with its section, its own stay
+/// included: readiness resolves a wait on it from the section archive.
 fn section_tasks(doc: &Document, section: usize) -> Result<(), Diagnostic> {
-    let whole = doc.sections[section].whole;
-    if crate::markdown::has_open_task(doc, whole) {
+    if crate::markdown::has_open_task(doc, doc.sections[section].whole) {
         return Err(refused(
             "section archive cannot contain an unticked task-list item",
         ));
-    }
-    // `item:<id>` resolves through an item's own stay, and readiness does not
-    // read section archives. A stay on a nested task addresses no unit, so
-    // `native::markers` has refused it already.
-    for m in &doc.markers {
-        if let Attach::Item { list, item } = m.attach
-            && whole.start <= m.lexical.span.start
-            && m.lexical.span.end <= whole.end
-            && doc.lists[list].items[item].checkbox.is_some()
-        {
-            return Err(refused(format!(
-                "section archive cannot contain ticked task-list item {} with its own stay: `query` `ready` does not read section archives, so a wait on it would stop resolving",
-                m.lexical.id.as_deref().unwrap_or("<unidentified>")
-            )));
-        }
     }
     Ok(())
 }
@@ -671,7 +666,9 @@ fn unit_matches(
                 "archive source did not retain its section attachment",
             ));
         };
-        return section_matches(doc, s, bytes, &intent.ids, markers);
+        section_matches(doc, s, bytes, &intent.ids, markers)?;
+        // The archive's own definitions must not turn copied text into open work.
+        return section_tasks(doc, s);
     }
     if !matches!(target, Target::Item { .. })
         || unit_span(doc, target)?.slice(&doc.source) != Some(bytes)

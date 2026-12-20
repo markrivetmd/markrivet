@@ -262,20 +262,31 @@ pub(crate) fn capture(
         .flat_map(|c| c.archive.iter())
         .cloned()
         .collect();
+    // Readiness reads section archives and their sources, so both are captured,
+    // the archives under the same rules. `archives` and `live` keep naming
+    // collection files only: a version-2 reader checks them against the
+    // collections' own globs.
+    let captured_globs = config.archive_patterns();
+    let live_globs = config.live_patterns();
     let globs: Vec<_> = prune
         .files
         .iter()
-        .chain(config.collections.values().flat_map(|c| c.files.iter()))
-        .chain(archive_globs.iter())
+        .chain(live_globs.iter())
+        .chain(captured_globs.iter())
         .cloned()
         .collect();
-    let (all, errors) = project.snapshot_files(&globs, &archive_globs);
+    let (all, errors) = project.snapshot_files(&globs, &captured_globs);
     if let Some(e) = errors.into_iter().next() {
         return Err(e);
     }
     let live: Vec<_> = all
         .iter()
         .filter(|p| config.collections.values().any(|c| c.selects(p)))
+        .cloned()
+        .collect();
+    let sources: Vec<_> = all
+        .iter()
+        .filter(|p| config.live_member(p))
         .cloned()
         .collect();
     let policy: Vec<_> = all
@@ -290,23 +301,28 @@ pub(crate) fn capture(
             format!("policy source {path} lies outside live bound scope"),
         ));
     }
-    let archives: Vec<_> = all
+    let captured: Vec<_> = all
+        .iter()
+        .filter(|p| schema::matches_file_patterns(&captured_globs, p))
+        .cloned()
+        .collect();
+    let archives: Vec<_> = captured
         .iter()
         .filter(|p| schema::matches_file_patterns(&archive_globs, p))
         .cloned()
         .collect();
-    let tree = archive_tree(&git, &head, &archive_globs)?;
+    let tree = archive_tree(&git, &head, &captured_globs)?;
     // Both sequences are sorted. Report the first differing member, including
     // a trailing addition/removal when their common prefix matches.
-    let differing = archives
+    let differing = captured
         .iter()
         .zip(tree.keys())
         .find_map(|(working, committed)| (working != committed).then_some(working.min(committed)))
         .or_else(|| {
-            if archives.len() > tree.len() {
-                archives.get(tree.len())
+            if captured.len() > tree.len() {
+                captured.get(tree.len())
             } else {
-                tree.keys().nth(archives.len())
+                tree.keys().nth(captured.len())
             }
         });
     if let Some(path) = differing {
@@ -320,9 +336,9 @@ pub(crate) fn capture(
         ".rivet/project.json".into(),
         utf8(config_bytes, ".rivet/project.json")?,
     );
-    let mut paths: BTreeSet<String> = live
+    let mut paths: BTreeSet<String> = sources
         .iter()
-        .chain(archives.iter())
+        .chain(captured.iter())
         .chain(prune.inputs.iter())
         .cloned()
         .collect();

@@ -30,6 +30,11 @@ mod refresh;
 #[path = "concurrency/label.rs"]
 mod label;
 
+// Linux refuses extended attributes; macOS carries them and has its own tests.
+#[cfg(target_os = "linux")]
+#[path = "concurrency/metadata.rs"]
+mod metadata;
+
 #[cfg(target_os = "linux")]
 #[path = "concurrency/lock_veto.rs"]
 mod lock_veto;
@@ -205,9 +210,8 @@ fn stamped(name: &str) -> (std::path::PathBuf, Vec<(String, String, String)>) {
     (root, open)
 }
 
-#[test]
-fn replacement_preserves_group_mode_bytes_and_stays() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+/// A supplementary group of this user other than its effective one, if any.
+fn other_group() -> Option<u32> {
     // SAFETY: getgroups first measures the buffer; the second call fills it.
     let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
     assert!(count >= 0);
@@ -218,8 +222,31 @@ fn replacement_preserves_group_mode_bytes_and_stays() {
     );
     // SAFETY: getegid has no preconditions.
     let effective = unsafe { libc::getegid() };
-    let Some(other) = groups.into_iter().find(|gid| *gid != effective) else {
-        eprintln!("no supplementary group available for replacement group fixture");
+    let other = groups.into_iter().find(|gid| *gid != effective);
+    if other.is_none() {
+        eprintln!("no supplementary group available for a group fixture");
+    }
+    other
+}
+
+/// Give `path` the group `gid`. `false` when this namespace does not map it.
+fn try_chgrp(path: &Path, gid: u32) -> bool {
+    match std::os::unix::fs::chown(path, None, Some(gid)) {
+        Ok(()) => true,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EPERM)) => {
+            eprintln!("supplementary group is unavailable in this namespace: {error}");
+            false
+        }
+        Err(error) => panic!("supplementary-group fixture: {error}"),
+    }
+}
+
+#[test]
+fn replacement_preserves_group_mode_bytes_and_stays() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: getegid has no preconditions.
+    let effective = unsafe { libc::getegid() };
+    let Some(other) = other_group() else {
         return;
     };
     for inherited in [false, true] {
@@ -227,12 +254,8 @@ fn replacement_preserves_group_mode_bytes_and_stays() {
         let path = root.join(WIDGETS);
         let parent = path.parent().unwrap();
         let gid = if inherited { effective } else { other };
-        if let Err(error) = std::os::unix::fs::chown(&path, None, Some(gid)) {
-            if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EPERM)) {
-                eprintln!("supplementary group is unavailable in this namespace: {error}");
-                return;
-            }
-            panic!("supplementary-group fixture: {error}");
+        if !try_chgrp(&path, gid) {
+            return;
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
         if inherited {
@@ -1551,6 +1574,20 @@ impl Store {
             "case \"$*\" in *\" read-tree \"*)\n  touch {locks}\n  echo $$ > $HOME_DIR/git.pid\n  while :; do sleep 0.05; done;;\nesac\nexec git \"$@\""))
     }
 
+    /// Refuse the ref update once its request is read, as Git does when it
+    /// cannot prepare one. The write lands and HEAD does not move. No step is
+    /// slow, so no shortened deadline is needed to make the commit fail.
+    fn refusing_ref(&self) -> Var {
+        self.script(
+            "refusing-ref",
+            r#"case "$*" in *" update-ref --stdin "*)
+  head -n 3 >/dev/null
+  exit 1;;
+esac
+exec git "$@""#,
+        )
+    }
+
     /// Publish the ref but fail before the caller can install its index.
     fn half_commit(&self) -> Var {
         self.script(
@@ -1950,20 +1987,11 @@ fn commit_a_lock_holding_committer_interleaves_with_rivet_writers() {
 fn commit_a_failed_write_is_committed_by_recovery_on_a_new_head() {
     let s = Store::new("commit-failed", "skip");
     let ids = s.items();
-    // git sleeps past a short deadline: HEAD does not move.
-    let slow = s.script(
-        "slow",
-        "case \"$*\" in *\" update-ref --stdin \"*) sleep 30;; esac\nexec git \"$@\"",
-    );
-    let (code, out) = s.set(
-        &ids[0],
-        "[x] **Ship.** Late.",
-        &[slow, ("RIVET_TEST_GIT_DEADLINE_MS", "300".into())],
-    );
+    let (code, out) = s.set(&ids[0], "[x] **Ship.** Late.", &[s.refusing_ref()]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["status"], "applied");
     assert_eq!(out["commit"]["status"], "failed", "{out}");
-    assert_eq!(out["commit"]["reason"], "deadline");
+    assert_eq!(out["commit"]["reason"], "git_error");
     assert_eq!(out["commit"]["op"], s.receipts()[0]["op"]);
     assert_eq!(out["commit"]["published"], false);
     let op = out["commit"]["pending"].as_str().unwrap().to_string();
@@ -3145,17 +3173,10 @@ fn commit_abandoned_records_carry_their_application_certainty() {
     assert_eq!(abandon(&op), false);
     assert_ne!(last_owner(), op, "a write that never landed is no one's");
     // After a confirmed application (a failed commit).
-    let slow = s.script(
-        "slow",
-        "case \"$*\" in *\" update-ref --stdin \"*) sleep 30;; esac\nexec git \"$@\"",
-    );
     let mut request = s.set_request(&ids[0], "[x] **Ship.** Applied.");
     request["session"] = json!("after");
-    let (_, out) = s.run(
-        "set",
-        request,
-        &[slow, ("RIVET_TEST_GIT_DEADLINE_MS", "300".into())],
-    );
+    let (_, out) = s.run("set", request, &[s.refusing_ref()]);
+    assert_eq!(out["commit"]["status"], "failed", "{out}");
     let op = json!(out["commit"]["pending"]);
     assert_eq!(abandon(&op), true);
     assert_eq!(last_owner(), op);
@@ -4471,13 +4492,7 @@ fn write_sequence(bin: &Path, root: &Path) -> Value {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
+        send_request(&mut child, request.to_string().as_bytes());
         let out = child.wait_with_output().unwrap();
         json!([
             out.status.code(),
@@ -7282,13 +7297,7 @@ fn history_failed_commit_and_receipt_failure_recover_once() {
         let extra = if receipt_failure {
             vec![("RIVET_TEST_FAULT", "receipt_append".into())]
         } else {
-            vec![
-                s.script(
-                    "history-slow",
-                    "case \"$*\" in *\" update-ref --stdin \"*) sleep 30;; esac\nexec git \"$@\"",
-                ),
-                ("RIVET_TEST_GIT_DEADLINE_MS", "300".into()),
-            ]
+            vec![s.refusing_ref()]
         };
         let (code, out) = s.run("revert-item", request.clone(), &extra);
         assert_eq!(code, 0, "{out}");
