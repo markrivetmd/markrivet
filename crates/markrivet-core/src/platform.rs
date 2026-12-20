@@ -264,8 +264,8 @@ pub(crate) fn set_attribute(file: RawFd, name: &CStr, value: &[u8]) -> std::io::
     check(ret)
 }
 
-/// What a held file carries that a replacement would drop and Rivet does not
-/// carry: on macOS, file flags (`chflags`).
+/// What a held file carries that would make a replacement unsafe: on macOS,
+/// a flag that forbids changing or removing it (`chflags uchg`, `uappnd`).
 pub(crate) fn unlisted_metadata(file: RawFd) -> std::io::Result<Option<&'static str>> {
     #[cfg(target_os = "linux")]
     {
@@ -274,12 +274,42 @@ pub(crate) fn unlisted_metadata(file: RawFd) -> std::io::Result<Option<&'static 
     }
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: a zeroed stat is a valid out-parameter.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: an owned out-parameter.
-        check(unsafe { libc::fstat(file, &mut st) })?;
-        Ok((st.st_flags != 0).then_some("file flags are not preserved"))
+        let locked = libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND;
+        Ok((file_flags(file)? & locked != 0)
+            .then_some("immutable or append-only files are not written"))
     }
+}
+
+/// A held file's flags (`chflags`).
+#[cfg(target_os = "macos")]
+pub(crate) fn file_flags(file: RawFd) -> std::io::Result<u32> {
+    // SAFETY: a zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: an owned out-parameter.
+    check(unsafe { libc::fstat(file, &mut st) })?;
+    Ok(st.st_flags)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn set_file_flags(file: RawFd, flags: u32) -> std::io::Result<()> {
+    // SAFETY: a held descriptor; fchflags takes the flags by value.
+    check(unsafe { libc::fchflags(file, flags) })
+}
+
+/// Drop a held file's access control list and flags, so its owner can remove
+/// it again: a temporary file can carry a list that denies deleting it.
+#[cfg(target_os = "macos")]
+pub(crate) fn clear_protection(file: RawFd) -> std::io::Result<()> {
+    // SAFETY: returns an allocated empty list, or null with errno set.
+    let acl = unsafe { acl_init(0) };
+    if acl.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a held descriptor and the list just allocated.
+    let set = check(unsafe { acl_set_fd_np(file, acl, ACL_TYPE_EXTENDED) });
+    // SAFETY: the list acl_init allocated, freed once.
+    unsafe { acl_free(acl) };
+    set.and_then(|()| set_file_flags(file, 0))
 }
 
 // sys/acl.h, which the libc crate does not bind.
@@ -292,6 +322,7 @@ unsafe extern "C" {
     fn acl_to_text(acl: *mut libc::c_void, len: *mut libc::ssize_t) -> *mut libc::c_char;
     fn acl_from_text(text: *const libc::c_char) -> *mut libc::c_void;
     fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+    fn acl_init(count: libc::c_int) -> *mut libc::c_void;
 }
 
 /// A held file's access control list as text, or `None` when it has none.

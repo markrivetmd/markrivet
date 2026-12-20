@@ -1050,11 +1050,25 @@ impl Project {
         for part in path.split('/') {
             let name = CString::new(part)
                 .map_err(|e| Diagnostic::new(ErrorCode::PathRejected, e.to_string()))?;
-            if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } != 0 {
+            // An existing directory is checked for its spelling before anything
+            // is made, so a refusal leaves nothing behind. One just made has the
+            // requested name.
+            let mut existed = stat_at(dir.as_raw_fd(), &name).is_ok();
+            if !existed && unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } != 0 {
                 let error = std::io::Error::last_os_error();
                 if error.raw_os_error() != Some(libc::EEXIST) {
                     return Err(io(ErrorCode::Io, path, error));
                 }
+                existed = true;
+            }
+            if existed
+                && !platform::spelled_as_stored(dir.as_raw_fd(), &name)
+                    .map_err(|e| io(ErrorCode::Io, path, e))?
+            {
+                return Err(Diagnostic::new(
+                    ErrorCode::PathRejected,
+                    format!("{path:?}: {part:?} is stored under another spelling"),
+                ));
             }
             let next = open_at(
                 dir.as_raw_fd(),
@@ -1063,14 +1077,6 @@ impl Project {
                 0,
             )
             .map_err(|e| io(ErrorCode::PathRejected, path, e))?;
-            if !platform::spelled_as_stored(dir.as_raw_fd(), &name)
-                .map_err(|e| io(ErrorCode::Io, path, e))?
-            {
-                return Err(Diagnostic::new(
-                    ErrorCode::PathRejected,
-                    format!("{path:?}: {part:?} is stored under another spelling"),
-                ));
-            }
             platform::sync_dir(dir.as_raw_fd()).map_err(|e| io(ErrorCode::Io, path, e))?;
             dir = next;
         }
@@ -1652,8 +1658,7 @@ impl Project {
             apply_label(file, label.as_deref(), rel)
         })?;
         let unlink = || {
-            // SAFETY: valid descriptor and NUL-terminated name.
-            unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) };
+            remove_temp(dir, &temp);
         };
         // Best-effort outside-edit check; the gap to rename remains. The
         // label comes from the descriptor the bytes were read through.
@@ -1667,11 +1672,9 @@ impl Project {
                     ));
                 }
                 #[cfg(target_os = "macos")]
-                if open_read(dir, &loc.name)
+                if !open_read(dir, &loc.name)
                     .and_then(|file| apple_metadata(&file))
-                    .ok()
-                    .as_ref()
-                    != Some(&apple)
+                    .is_ok_and(|now| now.same_as(&apple))
                 {
                     unlink();
                     return Err(Diagnostic::new(
@@ -1738,8 +1741,7 @@ impl Project {
         let dir = loc.dir.as_raw_fd();
         let temp = stage_document(&loc, rel, candidate, 0o644, |_| Ok(()))?;
         let unlink = || {
-            // SAFETY: valid descriptor and NUL-terminated name.
-            unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) };
+            remove_temp(dir, &temp);
         };
         COMMIT_STARTED.store(true, Ordering::SeqCst);
         let renamed = fault("rename").and_then(|()| rename_noreplace(dir, &temp, dir, &loc.name));
@@ -1804,11 +1806,31 @@ fn stage_document(
         // copy over this write, including when the file does not exist yet.
         .and_then(|()| crate::editor_lock::check(dir, &loc.name, rel));
     if let Err(e) = ready {
-        // SAFETY: valid descriptor and NUL-terminated name.
-        unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) };
+        remove_temp(dir, &temp);
         return Err(e);
     }
     Ok(temp)
+}
+
+/// Remove a temporary file that was not published. On macOS one can carry an
+/// access list or flags copied from the original that deny removing it; they
+/// are dropped and the removal is tried again.
+fn remove_temp(dir: RawFd, temp: &CStr) {
+    // SAFETY: valid descriptor and NUL-terminated name.
+    let removed = unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) } == 0;
+    #[cfg(target_os = "macos")]
+    if !removed
+        && matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EACCES | libc::EPERM)
+        )
+        && let Ok(file) = open_at(dir, temp, libc::O_RDONLY | libc::O_NOFOLLOW, 0)
+        && platform::clear_protection(file.as_raw_fd()).is_ok()
+    {
+        // SAFETY: as above.
+        unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) };
+    }
+    let _ = removed;
 }
 
 fn staging_failed(e: std::io::Error) -> Diagnostic {
@@ -2027,24 +2049,44 @@ struct Carried {
 /// carries. macOS puts attributes on ordinary files (a download's quarantine,
 /// an editor's text encoding), so refusing them would refuse those files.
 #[cfg(target_os = "macos")]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct AppleMetadata {
     attributes: Vec<(CString, Vec<u8>)>,
     acl: Option<CString>,
+    /// The file's flags without [`SYSTEM_FLAGS`].
+    flags: u32,
 }
 
-/// Only the system sets it, and it may set it on the replacement itself.
+/// The system may set it on the replacement itself, and may refuse to let a
+/// process set it, so it is carried where it can be and never compared.
 #[cfg(target_os = "macos")]
 const PROVENANCE: &[u8] = b"com.apple.provenance";
+
+/// Flags the system sets and no user can: compression, document tracking and
+/// the archive bit (which exFAT keeps for its own files).
+#[cfg(target_os = "macos")]
+const SYSTEM_FLAGS: u32 = libc::UF_COMPRESSED | libc::UF_TRACKED | libc::SF_ARCHIVED;
+
+#[cfg(target_os = "macos")]
+impl AppleMetadata {
+    /// Equal but for the provenance attribute.
+    fn same_as(&self, other: &AppleMetadata) -> bool {
+        let compared = |m: &AppleMetadata| {
+            m.attributes
+                .iter()
+                .filter(|(name, _)| name.as_bytes() != PROVENANCE)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        compared(self) == compared(other) && self.acl == other.acl && self.flags == other.flags
+    }
+}
 
 #[cfg(target_os = "macos")]
 fn apple_metadata(file: &File) -> std::io::Result<AppleMetadata> {
     let names = attribute_names(file)?;
     let mut attributes = vec![];
     for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        if name == PROVENANCE {
-            continue;
-        }
         let name = CString::new(name).expect("split at NUL");
         let mut value = vec![0u8; MAX_ATTRIBUTE_BYTES];
         let len = platform::get_attribute(file.as_raw_fd(), &name, &mut value)?;
@@ -2055,6 +2097,7 @@ fn apple_metadata(file: &File) -> std::io::Result<AppleMetadata> {
     Ok(AppleMetadata {
         attributes,
         acl: platform::acl_text(file.as_raw_fd())?,
+        flags: platform::file_flags(file.as_raw_fd())? & !SYSTEM_FLAGS,
     })
 }
 
@@ -2070,14 +2113,22 @@ fn apply_apple(file: &File, carried: &AppleMetadata, rel: &str) -> Result<(), Di
     };
     let fd = file.as_raw_fd();
     for (name, value) in &carried.attributes {
-        platform::set_attribute(fd, name, value)
-            .map_err(|e| refuse(format!("{}: {e}", name.to_string_lossy())))?;
+        match platform::set_attribute(fd, name, value) {
+            Ok(()) => {}
+            Err(_) if name.as_bytes() == PROVENANCE => {}
+            Err(e) => return Err(refuse(format!("{}: {e}", name.to_string_lossy()))),
+        }
     }
     if let Some(acl) = &carried.acl {
         platform::set_acl_text(fd, acl).map_err(|e| refuse(e.to_string()))?;
     }
+    let flags = platform::file_flags(fd).map_err(|e| refuse(e.to_string()))?;
+    let wanted = (flags & SYSTEM_FLAGS) | carried.flags;
+    if flags != wanted {
+        platform::set_file_flags(fd, wanted).map_err(|e| refuse(format!("file flags: {e}")))?;
+    }
     let now = apple_metadata(file).map_err(|e| refuse(e.to_string()))?;
-    if now != *carried {
+    if !now.same_as(carried) {
         return Err(refuse(
             "the replacement reads back differently, as when its directory gives new files an access list"
                 .into(),

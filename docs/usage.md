@@ -2416,9 +2416,13 @@ the checked parent directory, so renaming or replacing a path mid-write cannot
 redirect it. Symlinks, hard-linked targets, files owned by
 another user and special mode bits are refused before writing. On Linux, so are
 ACLs and every extended attribute except the SELinux label. macOS (not yet
-supported) carries every extended attribute and the access control list to the
-replacement and reads them back, refusing when one does not arrive; it refuses
-file flags (`chflags`).
+supported) carries every extended attribute, the access control list and the
+file flags (`chflags`) to the replacement and reads them back, refusing when one
+does not arrive. Flags the system sets (compression, tracking, the archive bit)
+and the `com.apple.provenance` attribute, which only the system may be allowed to
+set, are carried where they can be and not compared. Immutable and append-only
+files are refused. A file whose access list denies deleting it cannot be
+replaced, and refuses.
 
 On an SELinux host the replacement takes the original's label
 (`security.selinux`) before any content is written to it, so a file relabelled
