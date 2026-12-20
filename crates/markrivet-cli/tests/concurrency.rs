@@ -2526,6 +2526,7 @@ fn commit_clear_lock_refusals_leave_every_lock() {
     assert_refused(clear(&op, ".git/index.lock", &identity), "no pid");
 }
 
+#[cfg(target_os = "linux")]
 fn proc_lock_fixture(name: &str) -> (Store, Value, String) {
     let s = Store::new(name, "skip");
     let ids = s.items();
