@@ -294,14 +294,24 @@ pub(crate) enum Seen<T> {
 /// Whether a process belongs to another user. Only then does a refusal to show
 /// it count as nothing to see: this user's own processes are always readable,
 /// so a refusal there is an unknown that keeps the lock.
+///
+/// The short form is read: the kernel shows it for any process, while the full
+/// one is refused for another user's, a root daemon's included.
 #[cfg(target_os = "macos")]
 fn foreign(pid: libc::pid_t) -> std::io::Result<Seen<bool>> {
     // SAFETY: integers and byte arrays, for which all-zero is valid.
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
     // SAFETY: a writable buffer of the given length.
-    let n =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
     if n != size {
         let error = std::io::Error::last_os_error();
         return match error.raw_os_error() {
@@ -311,7 +321,7 @@ fn foreign(pid: libc::pid_t) -> std::io::Result<Seen<bool>> {
     }
     // SAFETY: getuid and geteuid have no preconditions.
     let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
-    Ok(Seen::Read(info.pbi_uid != euid && info.pbi_ruid != uid))
+    Ok(Seen::Read(info.pbsi_uid != euid && info.pbsi_ruid != uid))
 }
 
 /// What a failed libproc call on `pid` means, from `errno`.

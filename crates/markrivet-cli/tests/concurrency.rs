@@ -2652,6 +2652,8 @@ fn commit_clear_lock_vetoes_proc_enumeration_errors_without_changing_bytes() {
     assert_eq!(read(&s.root, WIDGETS), document);
 }
 
+// Its faults are the Linux `/proc` scan's; on macOS no row would meet one.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_clear_lock_skips_unreadable_or_departed_processes() {
     for (point, errno, hidden) in [
