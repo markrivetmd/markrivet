@@ -860,7 +860,8 @@ Under the lock a write re-reads the file, plans and verifies, then:
 1. walks to the file from the project root with `O_NOFOLLOW` directory
    descriptors and refuses symlinks, non-regular files, hard links, other
    owners, setuid/setgid/sticky bits, and every extended attribute or ACL
-   except the SELinux label, `security.selinux`, which it records;
+   except the SELinux label, `security.selinux`. It records the permission
+   bits, group, attribute names and label;
 2. creates `.<name>.rivet-<pid>-<nanos>-<n>.tmp` with `O_EXCL` in the parent
    descriptor, restores the original group before copying the permission bits,
    gives it the recorded label, then writes and syncs it. A failed group
@@ -872,7 +873,9 @@ Under the lock a write re-reads the file, plans and verifies, then:
    live Emacs lock or does not parse as one (see
    [usage.md](usage.md#write-safety)), then re-reads the target through the
    same descriptor and refuses with `external_change` if it differs from the
-   planned preimage or its label from the recorded one;
+   planned preimage, if step 1 would now refuse it, or if its permission bits,
+   group, attribute names or label differ from the recorded ones. Times are
+   not compared. The gap between this check and the rename remains;
 4. `renameat` over the target, then `fsync` the directory descriptor.
 
 Replacement and recovery sync open document descriptors with `O_NONBLOCK`

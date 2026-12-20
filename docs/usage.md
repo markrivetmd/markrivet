@@ -2417,7 +2417,8 @@ than delaying the refusal for an unbounded history search.
    fault was introduced.
 4. Write a temporary file in the same directory, carry over the group,
    permission bits and SELinux label, sync it, check for a live Emacs lock,
-   re-read the target once more, rename over it, then sync the directory.
+   re-read the target and its metadata once more, rename over it, then sync
+   the directory.
 
 The project root is opened once and held by descriptor. Every document,
 configuration and lock access walks from it with `O_NOFOLLOW` directory
@@ -2425,7 +2426,13 @@ descriptors, and the temporary file, recheck and rename all work relative to
 the checked parent directory, so renaming or replacing a path mid-write cannot
 redirect it. Symlinks, hard-linked targets, files owned by
 another user, special mode bits, ACLs and every extended attribute except the
-SELinux label are refused before writing.
+SELinux label are refused before writing. The final re-read checks these again
+through the descriptor it reads the bytes through, and compares the permission
+bits, group, attribute names and label with the ones recorded before writing:
+a hard link, chmod, chgrp, attribute or ACL added while the write is prepared
+refuses with `external_change`, nothing written and the change kept. Times are
+not compared. As with the bytes, a change in the short gap between that re-read
+and the rename is not detected.
 
 On an SELinux host the replacement takes the original's label
 (`security.selinux`) before any content is written to it, so a file relabelled

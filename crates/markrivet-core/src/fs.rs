@@ -1573,8 +1573,11 @@ impl Project {
         let dir = loc.dir.as_raw_fd();
         use std::os::unix::fs::MetadataExt;
         let target = open_write_target(&loc, rel)?;
-        let Carried { metadata, label } = check_metadata(&target, rel)?;
+        let carried = check_metadata(&target, rel)?;
         drop(target);
+        let Carried {
+            metadata, label, ..
+        } = &carried;
         let temp = stage_document(&loc, rel, candidate, 0o600, |file| {
             let mode = (|| {
                 // A setgid parent can give the temporary inode a different group
@@ -1595,31 +1598,22 @@ impl Project {
             unsafe { libc::unlinkat(dir, temp.as_ptr(), 0) };
         };
         // Best-effort outside-edit check; the gap to rename remains. The
-        // label comes from the descriptor the bytes were read through.
-        match read_labelled(&loc, rel) {
-            Ok((now, now_label)) if now == expected => {
-                if now_label != label {
-                    unlink();
-                    return Err(Diagnostic::new(
-                        ErrorCode::ExternalChange,
-                        "the file's SELinux label changed outside Rivet while this write was prepared; nothing written",
-                    ));
-                }
-            }
-            Ok(_) => {
-                unlink();
+        // metadata comes from the descriptor the bytes were read through.
+        let rechecked = read_held(&loc, rel).and_then(|(now, held)| {
+            if now != expected {
                 return Err(Diagnostic::new(
                     ErrorCode::ExternalChange,
                     "the file changed outside Rivet while this write was prepared; nothing written",
                 ));
             }
+            recheck_metadata(&held, rel, &carried)
+        });
+        if let Err(mut e) = rechecked {
+            unlink();
             // Located from this read of the held directory, the one the rename
             // goes to: resolving the path again could check another.
-            Err(mut e) => {
-                unlink();
-                e.apply_site(rel);
-                return Err(e);
-            }
+            e.apply_site(rel);
+            return Err(e);
         }
         if let Err(e) = hook("rename_ready") {
             unlink();
@@ -1914,12 +1908,11 @@ fn read_at(loc: &Located, rel: &str) -> Result<String, Diagnostic> {
     read_text(file, rel)
 }
 
-/// [`read_at`] with the SELinux label of the same opened file.
-fn read_labelled(loc: &Located, rel: &str) -> Result<(String, Option<Vec<u8>>), Diagnostic> {
+/// [`read_at`], keeping the opened file for checks of the same inode.
+fn read_held(loc: &Located, rel: &str) -> Result<(String, File), Diagnostic> {
     let file = open_read(loc.dir.as_raw_fd(), &loc.name).map_err(|e| io(ErrorCode::Io, rel, e))?;
     let held = file.try_clone().map_err(|e| io(ErrorCode::Io, rel, e))?;
-    let text = read_text(file, rel)?;
-    Ok((text, read_label(&held, rel)?))
+    Ok((read_text(file, rel)?, held))
 }
 
 fn read_text(file: File, rel: &str) -> Result<String, Diagnostic> {
@@ -1940,47 +1933,115 @@ fn read_text(file: File, rel: &str) -> Result<String, Diagnostic> {
     })
 }
 
-/// What a replacement takes over from the file it replaces: the group and
-/// permission bits in `metadata`, and the SELinux label.
+/// What a replacement records of the file it replaces: the group and
+/// permission bits in `metadata`, which it takes over with the SELinux label,
+/// and the link count, owner and attribute names it refuses on.
 struct Carried {
     metadata: fs::Metadata,
+    /// Sorted.
+    names: Vec<Vec<u8>>,
     label: Option<Vec<u8>>,
+}
+
+impl Carried {
+    fn read(file: &File, rel: &str) -> Result<Self, Diagnostic> {
+        let unreadable =
+            |why: String| Diagnostic::new(ErrorCode::PathRejected, format!("{rel:?}: {why}"));
+        let metadata = file.metadata().map_err(|e| io(ErrorCode::Io, rel, e))?;
+        let names = attribute_names(file)
+            .map_err(|e| unreadable(format!("its extended attributes cannot be listed: {e}")))?;
+        let mut names: Vec<Vec<u8>> = names
+            .split(|b| *b == 0)
+            .filter(|n| !n.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect();
+        names.sort();
+        let label = read_label(file, rel)?;
+        Ok(Carried {
+            metadata,
+            names,
+            label,
+        })
+    }
+
+    /// Why a replacement could not preserve this file's identity.
+    fn refusal(&self) -> Option<&'static str> {
+        use std::os::unix::fs::MetadataExt;
+        if self.metadata.nlink() != 1 {
+            return Some("hard-linked files are not written");
+        }
+        // SAFETY: geteuid has no preconditions.
+        if self.metadata.uid() != unsafe { libc::geteuid() } {
+            return Some("owned by another user; replacement would change ownership");
+        }
+        if self.metadata.mode() & 0o7000 != 0 {
+            return Some("setuid, setgid or sticky bits are not preserved");
+        }
+        let carried = label_attribute();
+        // Under a test's stand-in, an SELinux host still lists the real label.
+        if self.names.iter().any(|name| {
+            name.as_slice() != carried.to_bytes() && name.as_slice() != SELINUX_LABEL.to_bytes()
+        }) {
+            return Some("extended attributes or ACLs are not preserved");
+        }
+        if self.label.is_none()
+            && self
+                .names
+                .iter()
+                .any(|n| n.as_slice() == carried.to_bytes())
+        {
+            return Some("its SELinux label is listed but cannot be read");
+        }
+        None
+    }
 }
 
 /// Refuse writes whose replacement could not preserve the file's identity.
 /// An SELinux label is the one extended attribute a replacement carries over.
 fn check_metadata(file: &File, rel: &str) -> Result<Carried, Diagnostic> {
+    let carried = Carried::read(file, rel)?;
+    match carried.refusal() {
+        Some(why) => Err(Diagnostic::new(
+            ErrorCode::PathRejected,
+            format!("{rel:?}: {why}"),
+        )),
+        None => Ok(carried),
+    }
+}
+
+/// Before the rename, check the target again: a file `check_metadata` would
+/// refuse now, or one whose recorded metadata moved, changed while the write
+/// was prepared. Times are not compared; they cannot change what is carried.
+fn recheck_metadata(file: &File, rel: &str, recorded: &Carried) -> Result<(), Diagnostic> {
     use std::os::unix::fs::MetadataExt;
-    let refuse = |why: &str| Diagnostic::new(ErrorCode::PathRejected, format!("{rel:?}: {why}"));
-    let metadata = file.metadata().map_err(|e| io(ErrorCode::Io, rel, e))?;
-    if metadata.nlink() != 1 {
-        return Err(refuse("hard-linked files are not written"));
+    let now = Carried::read(file, rel)?;
+    let changed = |what: &str, why: &str| {
+        Err(Diagnostic::new(
+            ErrorCode::ExternalChange,
+            format!(
+                "{what} changed outside Rivet while this write was prepared{why}; nothing written"
+            ),
+        ))
+    };
+    if let Some(why) = now.refusal() {
+        return changed("the file", &format!(" ({why})"));
     }
-    // SAFETY: geteuid has no preconditions.
-    if metadata.uid() != unsafe { libc::geteuid() } {
-        return Err(refuse(
-            "owned by another user; replacement would change ownership",
-        ));
+    let mut moved = vec![];
+    if now.metadata.mode() & 0o7777 != recorded.metadata.mode() & 0o7777 {
+        moved.push("permission bits");
     }
-    if metadata.mode() & 0o7000 != 0 {
-        return Err(refuse("setuid, setgid or sticky bits are not preserved"));
+    if now.metadata.gid() != recorded.metadata.gid() {
+        moved.push("group");
     }
-    let names = attribute_names(file)
-        .map_err(|e| refuse(&format!("its extended attributes cannot be listed: {e}")))?;
-    let names: Vec<&[u8]> = names.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
-    let carried = label_attribute();
-    // Under a test's stand-in, an SELinux host still lists the real label.
-    if names
-        .iter()
-        .any(|name| *name != carried.to_bytes() && *name != SELINUX_LABEL.to_bytes())
-    {
-        return Err(refuse("extended attributes or ACLs are not preserved"));
+    if now.label != recorded.label {
+        moved.push("SELinux label");
+    } else if now.names != recorded.names {
+        moved.push("extended attributes");
     }
-    let label = read_label(file, rel)?;
-    if label.is_none() && names.contains(&carried.to_bytes()) {
-        return Err(refuse("its SELinux label is listed but cannot be read"));
+    match moved.as_slice() {
+        [] => Ok(()),
+        _ => changed(&format!("the file's {}", moved.join(" and ")), ""),
     }
-    Ok(Carried { metadata, label })
 }
 
 const SELINUX_LABEL: &CStr = c"security.selinux";

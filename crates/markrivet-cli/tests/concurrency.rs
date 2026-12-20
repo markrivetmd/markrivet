@@ -29,6 +29,9 @@ mod refresh;
 #[path = "concurrency/label.rs"]
 mod label;
 
+#[path = "concurrency/metadata.rs"]
+mod metadata;
+
 #[path = "concurrency/lock_veto.rs"]
 mod lock_veto;
 
