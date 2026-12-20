@@ -119,6 +119,7 @@ restore the regular log before retrying recovery.
 | `find` | `{"text", "path"}` (`path` is optional) | Each unit that holds the literal text, with a `select`, its native guard in `revision` and, for a typed item, the guard for `update-item` in `typed.<collection>`. |
 | `get` | `{"path", "select"}` | One unit: its exact `text`, its guard in `revision`, and for an item the `content` that `set` takes and, per collection, the guard for `update-item` in `typed.<collection>.revision`. |
 | `query` | `{"collection", "where"}`, where `where` is a list such as `[{"field": "done", "op": "eq", "value": false}]` | Typed items across files with their typed guard in `revision`: a checkbox item also has `select`, a file record only its `path`. Only for a collection that `.rivet/project.json` binds. |
+| `inspect` | `{"source"}`, Markdown text; needs no project | The parser's blocks. A paragraph, heading or table row has `text_runs`: the text it shows, with `struck` and `strong`. Use it to tell whether text is struck through. Its spans are not write targets. |
 
 Selectors:
 

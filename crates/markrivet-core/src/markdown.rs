@@ -1,7 +1,12 @@
 use crate::document::Document;
 use crate::markers;
 use crate::{Diagnostic, Span, contract::unsupported, revision};
-use comrak::{Arena, Options, nodes::NodeValue, parse_document};
+use comrak::{
+    Arena, Options,
+    arena_tree::NodeEdge,
+    nodes::{AstNode, NodeValue},
+    parse_document,
+};
 use serde::{Deserialize, Serialize};
 
 /// Inspection exposes GFM tables; the editing contract treats them as paragraphs.
@@ -9,16 +14,20 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum ParseMode {
     Document,
     Inspection,
+    /// `Inspection` plus strikethrough, for [`text_runs`] only.
+    TextRuns,
     LinkReport,
 }
 
 /// Keep every parse used for planning, extraction and verification on the same
 /// dialect. `LinkReport` alone turns `autolink` on, so bare URLs count as links;
-/// only [`link_targets`] reads it, and no guard, plan or verification does.
+/// only [`link_targets`] reads it, and no guard, plan or verification does. The
+/// same holds for `TextRuns`, which alone turns `strikethrough` on.
 pub(crate) fn options(mode: ParseMode) -> Options<'static> {
     let mut options = Options::default();
     options.extension.tasklist = true;
-    options.extension.table = matches!(mode, ParseMode::Inspection);
+    options.extension.table = matches!(mode, ParseMode::Inspection | ParseMode::TextRuns);
+    options.extension.strikethrough = matches!(mode, ParseMode::TextRuns);
     options.extension.autolink = matches!(mode, ParseMode::LinkReport);
     options
 }
@@ -279,12 +288,125 @@ pub(crate) fn paragraph_source_spans(doc: &Document, paragraph: Span) -> Option<
     Some(spans)
 }
 
+/// One stretch of a block's inline content, as the parser's node tree gives it.
+/// It carries no source position: comrak's inline positions are not reliable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextRun {
+    /// `text`, `code` or `html`.
+    pub kind: String,
+    pub text: String,
+    /// Inside a strikethrough.
+    pub struck: bool,
+    /// Inside a strong node.
+    pub strong: bool,
+    /// The zero-based column, on a run of a `table_row` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<usize>,
+}
+
+/// Whether `inspect` reports the text of a block of this kind.
+fn shows_text(value: &NodeValue) -> bool {
+    matches!(
+        value,
+        NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::TableRow(_)
+    )
+}
+
+/// Append the runs below `node`. Adjacent text and line-break siblings are one
+/// run; a run never crosses into or out of an inline element. Inline nesting is
+/// bounded only by the source, so this walks rather than recurses.
+fn collect_runs<'a>(node: &'a AstNode<'a>, cell: Option<usize>, out: &mut Vec<TextRun>) {
+    let (mut struck, mut strong) = (0usize, 0usize);
+    // Whether the previous sibling was text or a line break.
+    let mut joins = false;
+    for edge in node.traverse() {
+        let (node, opens) = match edge {
+            NodeEdge::Start(node) => (node, true),
+            NodeEdge::End(node) => (node, false),
+        };
+        let data = node.data.borrow();
+        let (kind, text) = match &data.value {
+            NodeValue::Text(text) => ("text", text.to_string()),
+            NodeValue::SoftBreak | NodeValue::LineBreak => ("text", "\n".into()),
+            // comrak reads a line ending inside a span as a space but keeps a
+            // CRLF's CR; a document holds no lone CR.
+            NodeValue::Code(code) => ("code", code.literal.replace('\r', "")),
+            NodeValue::HtmlInline(html) => ("html", html.clone()),
+            value => {
+                let depth = match value {
+                    NodeValue::Strikethrough => Some(&mut struck),
+                    NodeValue::Strong => Some(&mut strong),
+                    _ => None,
+                };
+                if let Some(depth) = depth {
+                    *depth = if opens { *depth + 1 } else { *depth - 1 };
+                }
+                joins = false;
+                continue;
+            }
+        };
+        if !opens {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if joins && kind == "text" => last.text.push_str(&text),
+            _ => out.push(TextRun {
+                kind: kind.into(),
+                text,
+                struck: struck > 0,
+                strong: strong > 0,
+                cell,
+            }),
+        }
+        joins = kind == "text";
+    }
+}
+
+/// The runs of one paragraph, heading or table row.
+fn block_runs<'a>(node: &'a AstNode<'a>) -> Vec<TextRun> {
+    let mut runs = vec![];
+    if matches!(node.data.borrow().value, NodeValue::TableRow(_)) {
+        for (column, cell) in node.children().enumerate() {
+            collect_runs(cell, Some(column), &mut runs);
+        }
+    } else {
+        collect_runs(node, None, &mut runs);
+    }
+    runs
+}
+
+fn block_nodes<'a>(root: &'a AstNode<'a>) -> Vec<&'a AstNode<'a>> {
+    root.descendants()
+        .skip(1)
+        .filter(|node| node.data.borrow().value.block())
+        .collect()
+}
+
+/// Whether two parses list the same blocks in document order. A task box read
+/// in one only (`- [ ]~~x~~`) leaves the same block, so both item kinds agree.
+fn same_blocks<'a, 'b>(blocks: &[&'a AstNode<'a>], other: &[&'b AstNode<'b>]) -> bool {
+    let kind = |value: &NodeValue| match value {
+        NodeValue::TaskItem(_) => "item",
+        value => value.xml_node_name(),
+    };
+    blocks.len() == other.len()
+        && blocks
+            .iter()
+            .zip(other)
+            .all(|(a, b)| kind(&a.data.borrow().value) == kind(&b.data.borrow().value))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Block {
     pub kind: String,
     /// Parser source extent; container prefixes inside this span are retained.
     pub span: Span,
     pub top_level: bool,
+    /// The inline content of a paragraph, heading or table row in reading
+    /// order, empty when it shows no text. Absent on every other kind, and on
+    /// every block when the parse it comes from lists other blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_runs: Option<Vec<TextRun>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +428,9 @@ pub struct Inspection {
 
 /// This spike reports source extents, not mutation-safe handles. No serializer
 /// runs, and the caller retains the original bytes.
+///
+/// The blocks come from a parse without strikethrough and their text from a
+/// second one with it, since the extension can turn an item into a task item.
 pub fn inspect(source: &str) -> Inspection {
     let mut result = Inspection {
         revision: revision("document", "", source.as_bytes(), &[]),
@@ -328,12 +453,36 @@ pub fn inspect(source: &str) -> Inspection {
     }
     let offset = frontmatter.span.map_or(bom, |s| s.end);
     let input = &source[offset..];
-    let mut starts = vec![0];
-    starts.extend(input.match_indices('\n').map(|(i, _)| i + 1));
     let arena = Arena::new();
-    let options = options(ParseMode::Inspection);
-    let root = parse_document(&arena, input, &options);
-    for node in root.descendants().skip(1) {
+    let root = parse_document(&arena, input, &options(ParseMode::Inspection));
+    let shown = Arena::new();
+    let shown = parse_document(&shown, input, &options(ParseMode::TextRuns));
+    list_blocks(&mut result, source, offset, root, shown);
+    result
+}
+
+/// Fill in the blocks and sections of `root`, the parse of `source` from
+/// `offset`, with each block's runs read from `shown`, the same text parsed
+/// with strikethrough.
+fn list_blocks<'a, 'b>(
+    result: &mut Inspection,
+    source: &str,
+    offset: usize,
+    root: &'a AstNode<'a>,
+    shown: &'b AstNode<'b>,
+) {
+    let mut starts = vec![0];
+    starts.extend(source[offset..].match_indices('\n').map(|(i, _)| i + 1));
+    let nodes = block_nodes(root);
+    let shown = block_nodes(shown);
+    let paired = same_blocks(&nodes, &shown);
+    if !paired {
+        result.diagnostics.push(unsupported(
+            "the parse that reads strikethrough lists other blocks; no text_runs are reported",
+            None,
+        ));
+    }
+    for (index, node) in nodes.into_iter().enumerate() {
         let data = node.data.borrow();
         if !matches!(
             data.value,
@@ -387,6 +536,7 @@ pub fn inspect(source: &str) -> Inspection {
             kind: data.value.xml_node_name().into(),
             span,
             top_level,
+            text_runs: (paired && shows_text(&data.value)).then(|| block_runs(shown[index])),
         });
         if let NodeValue::Heading(ref h) = data.value
             && top_level
@@ -419,7 +569,6 @@ pub fn inspect(source: &str) -> Inspection {
             result.sections[i].whole.end = end;
         }
     }
-    result
 }
 
 /// Source extents of every code span and code block in `text`, as comrak
@@ -620,3 +769,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod text_runs_tests;

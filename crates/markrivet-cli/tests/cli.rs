@@ -96,6 +96,26 @@ fn inspect_exit_statuses_and_request_limits() {
 }
 
 #[test]
+fn usage_inspect_example_reports_the_documented_text_runs() {
+    let section = include_str!("../../../docs/usage.md")
+        .split("### `inspect`: parser view")
+        .nth(1)
+        .unwrap();
+    let mut examples = section
+        .split("```json\n")
+        .skip(1)
+        .map(|block| block.split("\n```").next().unwrap());
+    // The first example is the bare request.
+    let request = examples.nth(1).unwrap();
+    let blocks: serde_json::Value = serde_json::from_str(examples.next().unwrap()).unwrap();
+    let out = raw(&["inspect"], request.as_bytes());
+    assert_eq!(out.status.code(), Some(0));
+    let got: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(got["blocks"], blocks);
+    assert_eq!(got["diagnostics"], json!([]));
+}
+
+#[test]
 fn usage_section_archive_binding_loads_beside_collection_archives() {
     let root = project("usage-section-archives");
     let example = include_str!("../../../docs/usage.md")

@@ -97,7 +97,8 @@ Source text:
   rendering.
 - `markdown.rs`: the comrak queries planning and verification ask of a page (code
   extents, code spans wrapped across a line, the rendered page, a rendered item
-  parsed on its own), and the `inspect` spike.
+  parsed on its own), and the `inspect` spike with its text runs, whose tests are in
+  `markdown/text_runs_tests.rs`.
 - `document.rs`: the owned document model (comrak): sections, items, stay
   attachment, revisions, evidence digests.
 - `find.rs`: literal text search over one document's body.

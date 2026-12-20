@@ -25,6 +25,16 @@ all bytes outside a write's splices survive unchanged.
 - `inspect` is a separate read-only view that also enables GFM tables and
   reports parser node extents. Its nested extents keep container prefixes and
   are not mutation targets.
+- `inspect`'s `text_runs` come from a second parse of the same body, with
+  strikethrough also on. The block list stays the first parse's, since
+  strikethrough turns `- [ ]~~x~~` from an item into a task item. The two trees
+  are paired by walking every block node in document order: the same count and
+  the same kinds, an item and a task item counting as one kind. When they do not
+  pair, no block has `text_runs` and one `unsupported_syntax` diagnostic is
+  listed. A block dropped for an invalid extent takes its runs with it.
+- A text run is what the node tree holds, with no source position: comrak's
+  inline positions are wrong for wrapped links, lazy lines and some tables. No
+  plan, guard, digest or verification reads the strikethrough parse or the runs.
 
 ## Frontmatter
 

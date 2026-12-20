@@ -812,6 +812,60 @@ diagnostics listed, as `map` does. These are **inspection
 spans**, not mutation targets: nested extents keep container prefixes, and
 GFM tables appear here although identity treats them as paragraphs.
 
+A `paragraph`, `heading` or `table_row` block also has `text_runs`: the text it
+shows, in reading order, and whether that text is struck through. For
+
+```json
+{"source": "*~~a*~~b~~ `c`\n\n| d | ~~e~~ |\n| - | - |\n"}
+```
+
+the blocks are
+
+```json
+[{"kind": "paragraph", "span": {"start": 0, "end": 14}, "top_level": true,
+  "text_runs": [
+   {"kind": "text", "text": "~~a", "struck": false, "strong": false},
+   {"kind": "text", "text": "b", "struck": true, "strong": false},
+   {"kind": "text", "text": " ", "struck": false, "strong": false},
+   {"kind": "code", "text": "c", "struck": false, "strong": false}]},
+ {"kind": "table", "span": {"start": 16, "end": 39}, "top_level": true},
+ {"kind": "table_row", "span": {"start": 16, "end": 29}, "top_level": false,
+  "text_runs": [
+   {"kind": "text", "text": "d", "struck": false, "strong": false, "cell": 0},
+   {"kind": "text", "text": "e", "struck": true, "strong": false, "cell": 1}]}]
+```
+
+The emphasis closes over the first `~~`, so only `b` is struck. `struck` and
+`strong` are true inside a strikethrough (`~~x~~`, or GFM's `~x~`) and inside
+strong emphasis, at any depth. `cell` is the zero-based column, on a table row's
+runs only. A block that shows no text has an empty list; other kinds have no
+`text_runs` at all.
+
+| Source | In the runs |
+| --- | --- |
+| plain text | one `text` run; a run never crosses into or out of an inline element, so `a **b** c` is three |
+| a soft or hard line break | `\n` in the `text` run around it, without the next line's indentation or container prefix |
+| a backslash escape or character reference | the character it stands for |
+| a code span | one `code` run: no backticks, line breaks as spaces, one space dropped from each end when both have one |
+| raw inline HTML, a comment included | one `html` run each, as written; `<del>` and `<b>` set no flag |
+| emphasis, a link, an image, an autolink | its text (an image's alt text) in place; no destination, title or reference label |
+| a delimiter that pairs with nothing | itself, as text |
+| a task item's checkbox, a link reference definition, a cell past the header's last column | nothing |
+
+**A run has no position.** To find a word in the source, take every copy of it
+in the lines the block's span touches and every copy in its runs, code and HTML
+included: when the counts are equal, the k-th of one is the k-th of the other.
+When they differ, a copy is somewhere the block does not show, such as a link's
+title. Do not pair them either when a character reference (`&#68;`) spells part
+of the word, or when a table's last line is not its header row's line plus its
+number of rows, which puts that header row and the text block listed before it
+on the wrong lines.
+
+`text_runs` come from a second parse with strikethrough on. Should it ever list
+other blocks than the first, no block has `text_runs` and an `unsupported_syntax`
+diagnostic says so, so an absent list on these three kinds never means that
+nothing is struck.
+
 ## Selectors
 
 | Selector | Resolves to |
