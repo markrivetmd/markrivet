@@ -11,6 +11,9 @@ pub use test_support::birth_time_ns;
 #[allow(unused_imports)] // Only the Git fixture binaries use this shared helper.
 pub use test_support::git as git_command;
 pub use test_support::scratch;
+#[allow(unused_imports)]
+// Each binary uses its own share of the process and native-name helpers.
+pub use test_support::{NON_UTF8_NAMES, process, stage_native};
 
 /// Fixture readiness includes multiple Git calls and durable bookkeeping.
 /// Keep it above the three production ref-phase budgets plus scheduling slack;
@@ -268,9 +271,9 @@ pub fn item_guard(root: &Path, rel: &str, id: &str) -> String {
 /// Read the launched child's environment, after ambient hooks were removed and
 /// explicit overrides applied. A departed child has no inspectable budget.
 pub fn child_git_deadline(child: &Child) -> std::io::Result<Duration> {
-    let environ = std::fs::read(format!("/proc/{}/environ", child.id()))?;
+    let environ = test_support::process::environ(child.id())?;
     Ok(environ
-        .split(|b| *b == 0)
+        .iter()
         .find_map(|entry| entry.strip_prefix(b"RIVET_TEST_GIT_DEADLINE_MS="))
         .and_then(|value| std::str::from_utf8(value).ok())
         .and_then(|value| value.parse().ok())
@@ -368,26 +371,14 @@ pub fn host_name() -> String {
     String::from_utf8_lossy(&buf[..len]).replace([' ', '\t'], "-")
 }
 
-/// `/proc/stat`'s boot time, in seconds since the epoch.
+/// This boot's start, in seconds since the epoch.
 pub fn boot_time() -> u64 {
-    std::fs::read_to_string("/proc/stat")
-        .unwrap()
-        .lines()
-        .find_map(|l| l.strip_prefix("btime "))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap()
+    test_support::process::boot_time()
 }
 
-/// A pid no process can have: `pid_max` is one more than the largest pid
-/// the kernel allocates (proc(5)).
+/// A pid no process can have.
 pub fn unused_pid() -> u64 {
-    std::fs::read_to_string("/proc/sys/kernel/pid_max")
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap()
+    test_support::process::unused_pid()
 }
 
 /// An Emacs lock text naming this test process on this host: live for as
@@ -412,7 +403,11 @@ pub fn emacs_lock(root: &Path, rel: &str, text: &str, file: bool) -> PathBuf {
 
 /// Whether this test runs in the initial pid namespace, where a pid that
 /// names no process proves an Emacs lock dead.
+/// macOS has no pid namespaces.
 pub fn initial_pid_namespace() -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
     std::fs::read_link("/proc/self/ns/pid")
         .is_ok_and(|ns| ns.to_string_lossy() == "pid:[4026531836]")
 }

@@ -93,10 +93,7 @@ fn wait_for(path: &Path) -> String {
 
 /// Running, not merely a zombie awaiting its new parent.
 fn running(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| s.rsplit_once(") ").map(|(_, r)| !r.starts_with('Z')))
-        .unwrap_or(false)
+    process::running(pid)
 }
 
 fn gone_soon(pid: u32) -> bool {
@@ -334,24 +331,16 @@ fn status_marks_failed_git_enumeration_incomplete_but_keeps_tree_paths() {
 
 #[test]
 fn status_accounts_for_unrepresentable_paths_only_in_head_or_index() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
     let r = Repo::new("status-native-git");
+    // Index-only paths remain relevant after their working-tree entries
+    // vanish, so stage them without ever writing the working tree.
     for (bytes, content) in [
         (&b"tracking/\xfe.md"[..], "## Action\n"),
         (&b"tracking/\xfe.txt"[..], "not a document\n"),
         (&b"outside/\xfe.md"[..], "## Action\n"),
     ] {
-        let path = r.root.join(OsStr::from_bytes(bytes));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
+        stage_native(&r.root, &r.home, bytes, content.as_bytes());
     }
-    r.git(&["add", "-A"]);
-    // Index-only paths remain relevant after their working-tree entries vanish.
-    for directory in ["tracking", "outside"] {
-        std::fs::remove_file(r.root.join(directory).join(OsStr::from_bytes(b"\xfe.md"))).unwrap();
-    }
-    std::fs::remove_file(r.root.join("tracking").join(OsStr::from_bytes(b"\xfe.txt"))).unwrap();
     let out = r.status();
     assert_eq!(out["complete"], false, "{out}");
     assert!(
@@ -383,33 +372,23 @@ fn status_accounts_for_unrepresentable_paths_only_in_head_or_index() {
 
 #[test]
 fn status_checks_the_entire_native_git_path_against_the_binding() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
     let r = Repo::new("status-native-directory");
     std::fs::write(
         r.root.join(".rivet/project.json"),
         json!({"collections":{"actions":{"schema":"tracker-action@1","files":["tracking/*/one.md",".rivet/**/*.md"],"section":"Action","level":2}}}).to_string(),
     ).unwrap();
+    // Staged in the index only, .rivet included, a namespace status
+    // deliberately omits; the working tree never holds them.
+    r.git(&["add", "-f", ".rivet"]);
     for bytes in [
         &b"tracking/\xfe/other.md"[..],
         &b"tracking/\xfe/one.txt"[..],
         &b".rivet/\xfe/one.md"[..],
     ] {
-        let path = r.root.join(OsStr::from_bytes(bytes));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "## Action\n").unwrap();
-    }
-    // Forced add includes .rivet, a namespace status deliberately omits.
-    r.git(&["add", "-f", ".rivet", "tracking"]);
-    for directory in ["tracking", ".rivet"] {
-        std::fs::remove_dir_all(r.root.join(directory).join(OsStr::from_bytes(b"\xfe"))).unwrap();
+        stage_native(&r.root, &r.home, bytes, b"## Action\n");
     }
     assert_eq!(r.status()["complete"], true);
-    let path = r.root.join(OsStr::from_bytes(b"tracking/\xfe/one.md"));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "## Action\n").unwrap();
-    r.git(&["add", "tracking"]);
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    stage_native(&r.root, &r.home, b"tracking/\xfe/one.md", b"## Action\n");
     assert_eq!(r.status()["complete"], false);
 }
 

@@ -63,10 +63,14 @@ def proxy_alive():
     # remove the marker must not slow the reads that follow.
     try:
         pid = open(MARKER).read().strip()
-        state = open('/proc/%s/stat' % pid).read().rsplit(') ', 1)[1][0]
+        if sys.platform == 'darwin':
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', pid],
+                                   stdout=subprocess.PIPE).stdout.strip()[:1].decode()
+        else:
+            state = open('/proc/%s/stat' % pid).read().rsplit(') ', 1)[1][0]
     except (OSError, IndexError):
         return False
-    return state != 'Z'
+    return state not in ('', 'Z')
 def log(message):
     with open(HOME + '/ref-proxy.log', 'a') as f:
         f.write('%.3f %s\n' % (time.monotonic(), message))
@@ -179,12 +183,8 @@ fn proxied_git_gone(s: &Store) {
     else {
         return;
     };
-    let stat = format!("/proc/{pid}/stat");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while std::fs::read_to_string(&stat).is_ok_and(|text| {
-        text.rsplit_once(") ")
-            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
-    }) {
+    while process::running(pid.parse().unwrap()) {
         assert!(
             Instant::now() < deadline,
             "proxied git {pid} outlived the kill"
@@ -688,6 +688,12 @@ fn ref_phase_single_phase_overrun_is_killed_and_stays_human_recovery() {
 /// A child that stops reading before `commit` costs the completion budget,
 /// not an unbounded write; its prepared locks stay human recovery.
 #[test]
+// The proxy fills its own stdin by reopening it for writing through
+// /proc/self/fd; macOS has no way to open a pipe's read end for writing.
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "a child cannot fill its own stdin pipe on macOS"
+)]
 fn ref_phase_blocked_commit_write_is_bounded_by_completion() {
     let f = Fixture::new("ref-phase-deaf-commit");
     let stall = Stall {

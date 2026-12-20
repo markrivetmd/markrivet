@@ -522,6 +522,11 @@ fn item_identity_agrees_across_query_analytics_get_and_find() {
     assert_eq!(read(&root, "tracking/a.md"), text);
 }
 #[test]
+// The corpus needs names that are not UTF-8 on disk, which APFS refuses.
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "APFS refuses names that are not UTF-8"
+)]
 fn analytics_native_filenames_and_exclusions() {
     use std::os::unix::ffi::OsStringExt;
     let root = corpus("analytics-native");

@@ -2917,6 +2917,11 @@ mod snapshot_walk_tests {
     use super::*;
 
     #[test]
+    // The archive entry's name is on disk and not UTF-8.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "APFS refuses names that are not UTF-8"
+    )]
     fn native_archive_relevance_uses_the_entry_not_its_parent_directory() {
         use std::os::unix::ffi::OsStringExt;
         let root = crate::test_support::scratch("snapshot-native-child");

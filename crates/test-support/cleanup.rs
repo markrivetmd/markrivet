@@ -13,9 +13,9 @@ pub(super) fn register(owner: Owner) {
 pub(super) struct Owner {
     path: PathBuf,
     keep: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     identity: (u64, u64),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     born: Result<u64, String>,
 }
 
@@ -23,10 +23,10 @@ impl Owner {
     pub(super) fn reserve(parent: &Path, name: &str) -> Self {
         // Take the cutoff before allocation: even a process in the same clock
         // tick must be inspected. Older processes cannot be fixture children.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let born = process_clock();
         let path = super::scratch_in(parent, name);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let identity = {
             use std::os::unix::fs::MetadataExt;
             let metadata = std::fs::symlink_metadata(&path).unwrap();
@@ -35,9 +35,9 @@ impl Owner {
         Self {
             path,
             keep: std::env::var_os("MARKRIVET_KEEP_FIXTURES").is_some_and(|v| v == "1"),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             identity,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             born,
         }
     }
@@ -47,7 +47,7 @@ impl Owner {
     }
 
     fn remove(&self) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::unix::fs::MetadataExt;
             let Some(metadata) = missing_ok(std::fs::symlink_metadata(&self.path))? else {
@@ -69,8 +69,8 @@ impl Owner {
             }
             std::fs::remove_dir_all(&self.path).map_err(|e| e.to_string())
         }
-        #[cfg(not(target_os = "linux"))]
-        Err("process inspection requires Linux /proc".into())
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        Err("process inspection requires Linux or macOS".into())
     }
 }
 
@@ -93,7 +93,7 @@ impl Drop for Owner {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn missing_ok<T>(result: std::io::Result<T>) -> Result<Option<T>, String> {
     match result {
         Ok(value) => Ok(Some(value)),
@@ -195,6 +195,75 @@ fn quiescent(root: &Path, born: u64) -> Result<(), String> {
             Ok(())
         };
         inspect().map_err(|why| format!("process {pid}: {why}"))?;
+    }
+    Ok(())
+}
+
+/// Wall-clock microseconds, the unit of a macOS process's start time. Keep a
+/// full second of margin, as on Linux.
+#[cfg(target_os = "macos")]
+fn process_clock() -> Result<u64, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    Ok((now.as_micros() as u64).saturating_sub(1_000_000))
+}
+
+/// The macOS counterpart of the `/proc` walk above: every process of this
+/// user started since `born`, checked for a fixture path in its arguments,
+/// working directory, executable or open descriptors. macOS has no
+/// per-thread working directory or descriptor table to walk.
+#[cfg(target_os = "macos")]
+fn quiescent(root: &Path, born: u64) -> Result<(), String> {
+    use super::process::macos;
+    use std::os::unix::ffi::OsStrExt;
+    // A process that exits while it is inspected holds nothing; anything
+    // else that refuses inspection keeps the fixture.
+    let gone = |pid: libc::c_int| super::process::state(pid as u32).is_none_or(|s| s == 'Z');
+    // SAFETY: getuid has no arguments or failure mode.
+    let uid = unsafe { libc::getuid() };
+    for pid in macos::all_pids().map_err(|e| e.to_string())? {
+        if pid as u32 == std::process::id() || pid == 0 {
+            continue;
+        }
+        let Ok(info) = macos::bsd_info(pid) else {
+            // System processes refuse; ours exited or became zombies.
+            continue;
+        };
+        if info.pbi_uid != uid || info.pbi_status == libc::SZOMB {
+            continue;
+        }
+        let start = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
+        if start < born {
+            continue;
+        }
+        let inspect = || -> Result<(), String> {
+            let (args, _) = macos::arguments(pid).map_err(|e| e.to_string())?;
+            if args
+                .iter()
+                .any(|arg| Path::new(std::ffi::OsStr::from_bytes(arg)).starts_with(root))
+            {
+                return Err("command names fixture".into());
+            }
+            let cwd = macos::cwd(pid).map_err(|e| e.to_string())?;
+            let exe = macos::executable(pid).map_err(|e| e.to_string())?;
+            if cwd.is_some_and(|p| p.starts_with(root)) || exe.starts_with(root) {
+                return Err("working directory or executable uses fixture".into());
+            }
+            if macos::open_paths(pid)
+                .map_err(|e| e.to_string())?
+                .iter()
+                .any(|p| p.starts_with(root))
+            {
+                return Err("open descriptor uses fixture".into());
+            }
+            Ok(())
+        };
+        match inspect() {
+            Ok(()) => {}
+            Err(_) if gone(pid) => {}
+            Err(why) => return Err(format!("process {pid}: {why}")),
+        }
     }
     Ok(())
 }

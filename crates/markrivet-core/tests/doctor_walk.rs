@@ -166,6 +166,11 @@ fn a_walk_gap_outside_the_selection_is_named_by_the_citation_check() {
 /// walk, but another collection's glob could match it, so the citation check
 /// still names it.
 #[test]
+// Both names are on disk and not UTF-8, which APFS refuses.
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "APFS refuses names that are not UTF-8"
+)]
 fn a_name_only_another_collection_could_match_is_named_by_the_citation_check() {
     use std::os::unix::ffi::OsStrExt;
     let dir = test_support::scratch("doctor-walk-citation-name");

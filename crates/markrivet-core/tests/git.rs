@@ -750,18 +750,13 @@ fn absent_is_only_for_a_creation() {
 
 #[test]
 fn a_non_utf8_name_never_stands_in_for_another_path() {
-    use std::os::unix::ffi::OsStrExt;
     let f = Fixture::new("non-utf8");
-    let raw = f
-        .dir
-        .join("tracking")
-        .join(std::ffi::OsStr::from_bytes(b"\xff.md"));
-    std::fs::write(&raw, "# Raw\n").unwrap();
-    f.git(&["add", "-A"]);
+    // Committed through the index alone: the working tree never holds it.
+    test_support::stage_native(&f.dir, &f.home, b"tracking/\xff.md", b"# Raw\n");
     f.git(&["commit", "-qm", "raw name"]);
     // Rename to the name a lossy decode of the old one would produce.
     let lossy = "tracking/\u{FFFD}.md";
-    std::fs::rename(&raw, f.dir.join(lossy)).unwrap();
+    std::fs::write(f.dir.join(lossy), "# Raw\n").unwrap();
     f.git(&["add", "-A"]);
     let repo = f.repo_with("git");
     let all = repo.paths(None, |_| true).unwrap();
@@ -787,10 +782,7 @@ fn leaves_a_sleeper(f: &Fixture, name: &str, rest: &str) -> PathBuf {
 }
 
 fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| s.rsplit_once(") ").map(|(_, r)| !r.starts_with('Z')))
-        .unwrap_or(false)
+    test_support::process::running(pid)
 }
 
 fn gone_soon(pid: u32) -> bool {
@@ -881,6 +873,14 @@ fn executable_fixture_replaces_an_inode_with_an_inherited_writer() {
     assert!(result.unwrap().success());
 }
 
+/// Run the rest of the line in a new session, leaving Git's process group.
+/// macOS has no setsid(1); perl calls setsid(2) and execs in the same pid,
+/// as util-linux setsid does for a process that leads no group.
+#[cfg(target_os = "linux")]
+const SETSID: &str = "setsid";
+#[cfg(target_os = "macos")]
+const SETSID: &str = "perl -MPOSIX -e 'defined POSIX::setsid() or die \"setsid: $!\"; exec @ARGV or die \"exec: $!\"'";
+
 #[test]
 fn a_descendant_that_escapes_the_group_cannot_hold_rivet_past_the_deadline() {
     let f = Fixture::new("escape");
@@ -889,7 +889,7 @@ fn a_descendant_that_escapes_the_group_cannot_hold_rivet_past_the_deadline() {
         "escapes",
         // The pause lets setsid leave the group before git exits.
         &format!(
-            "setsid sleep 30 &\necho $! > {}\nsleep 0.2\nexit 0",
+            "{SETSID} sleep 30 &\necho $! > {}\nsleep 0.2\nexit 0",
             pid.display()
         ),
     );
@@ -1000,7 +1000,7 @@ fn a_descendant_holding_only_stdin_cannot_hold_rivet() {
         "keeps-stdin",
         &format!(
             // A background job's stdin is /dev/null, so pass the pipe on fd 3.
-            "exec 3<&0\nsetsid sleep 30 <&3 >/dev/null 2>&1 &\necho $! > {}\nsleep 0.2\nexit 0",
+            "exec 3<&0\n{SETSID} sleep 30 <&3 >/dev/null 2>&1 &\necho $! > {}\nsleep 0.2\nexit 0",
             pid.display()
         ),
     );
@@ -1016,13 +1016,10 @@ fn a_descendant_holding_only_stdin_cannot_hold_rivet() {
         .trim()
         .parse()
         .unwrap();
-    let stdin = std::fs::read_link(format!("/proc/{escaped}/fd/0"));
+    let stdin = test_support::process::holds_pipe(escaped as u32, 0);
     // SAFETY: signalling a process this test started.
     unsafe { libc::kill(escaped, libc::SIGKILL) };
-    assert!(
-        stdin.unwrap().to_string_lossy().starts_with("pipe:"),
-        "the escapee holds the input pipe"
-    );
+    assert!(stdin.unwrap(), "the escapee holds the input pipe");
     assert!(out.unwrap().ok());
     assert!(took < Duration::from_millis(1500), "{took:?}");
 }

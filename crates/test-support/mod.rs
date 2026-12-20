@@ -3,6 +3,48 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod cleanup;
+pub mod process;
+
+/// Whether the fixture filesystem stores a file name that is not UTF-8.
+/// APFS, the macOS default, refuses one (`EILSEQ`), so a fixture that needs
+/// one on disk runs on Linux only. Git's index holds any bytes on both; see
+/// [`stage_native`].
+#[allow(dead_code)] // This module is compiled separately into each test binary.
+pub const NON_UTF8_NAMES: bool = cfg!(target_os = "linux");
+
+/// Stage `content` at the native path `name` in the index only, leaving the
+/// working tree alone, as a file added and then deleted from disk would be.
+/// A repository can carry a name that is not UTF-8 even where the
+/// filesystem refuses one.
+#[allow(dead_code)] // This module is compiled separately into each test binary.
+pub fn stage_native(dir: &Path, home: &Path, name: &[u8], content: &[u8]) {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut hash = git(dir, home, &["hash-object", "-w", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    hash.stdin.take().unwrap().write_all(content).unwrap();
+    let out = hash.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let blob = String::from_utf8(out.stdout).unwrap();
+    let out = git(
+        dir,
+        home,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            blob.trim(),
+        ],
+    )
+    .arg(std::ffi::OsStr::from_bytes(name))
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
 
 /// Prepare fixture Git with the production KEEP_ENV allowlist and an isolated home.
 /// Return the command so tests can also inspect failures or hold a child open.

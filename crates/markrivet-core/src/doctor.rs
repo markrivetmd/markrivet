@@ -1752,6 +1752,11 @@ mod tests {
     }
 
     #[test]
+    // The symlink's own name is not UTF-8.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "APFS refuses names that are not UTF-8"
+    )]
     fn non_utf8_symlink_under_a_file_glob_is_a_coverage_gap() {
         let p = project();
         std::fs::write(
@@ -1832,6 +1837,11 @@ mod tests {
     }
 
     #[test]
+    // Every name under test is on disk and not UTF-8.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "APFS refuses names that are not UTF-8"
+    )]
     fn malformed_native_names_are_reported_reversibly_and_never_guessed() {
         let p = project();
         let native = |parent: &str, name: &[u8]| p.root.join(parent).join(OsStr::from_bytes(name));
@@ -1933,29 +1943,32 @@ mod tests {
             assert_eq!(analytics::finish_scan(&q, &ctx, &mut s).is_ok(), complete);
             assert_eq!(r.body["complete"], complete, "{}", r.body);
         }
-        // Matching native names leave both strict analytics and doctor incomplete.
-        std::fs::write(
-            p.root.join("records").join(OsStr::from_bytes(b"\xfe.md")),
-            "## Tasks\n",
-        )
-        .unwrap();
-        assert!(analytics::execute(&p, q.clone()).is_err());
-        let live = analytics::execute(
-            &p,
-            analytics::Query {
-                mode: analytics::Mode::Diagnostic,
-                ..q.clone()
-            },
-        )
-        .unwrap();
-        let r = doctor(&p, None, &WalkFaults::default());
-        assert_eq!(r.body["traversal_events"], live["events"]);
-        assert_eq!(
-            r.body["summary"]["files_discovered"],
-            live["coverage"]["files_discovered"]
-        );
-        assert_eq!(r.body["complete"], false);
-        assert_eq!(codes(&r, "malformed_name"), ["records"]);
+        // The native name is not UTF-8, which only a Linux filesystem stores.
+        if crate::test_support::NON_UTF8_NAMES {
+            // Matching native names leave both strict analytics and doctor incomplete.
+            std::fs::write(
+                p.root.join("records").join(OsStr::from_bytes(b"\xfe.md")),
+                "## Tasks\n",
+            )
+            .unwrap();
+            assert!(analytics::execute(&p, q.clone()).is_err());
+            let live = analytics::execute(
+                &p,
+                analytics::Query {
+                    mode: analytics::Mode::Diagnostic,
+                    ..q.clone()
+                },
+            )
+            .unwrap();
+            let r = doctor(&p, None, &WalkFaults::default());
+            assert_eq!(r.body["traversal_events"], live["events"]);
+            assert_eq!(
+                r.body["summary"]["files_discovered"],
+                live["coverage"]["files_discovered"]
+            );
+            assert_eq!(r.body["complete"], false);
+            assert_eq!(codes(&r, "malformed_name"), ["records"]);
+        }
         std::fs::remove_dir_all(&p.root).unwrap();
     }
 

@@ -257,12 +257,7 @@ mod tests {
     #[test]
     fn this_process_exists_and_an_unallocated_pid_does_not() {
         assert!(exists(std::process::id() as libc::pid_t));
-        // pid_max is one more than the largest pid the kernel allocates.
-        let max: libc::pid_t = std::fs::read_to_string("/proc/sys/kernel/pid_max")
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(!exists(max));
+        let unused = crate::test_support::process::unused_pid() as libc::pid_t;
+        assert!(!exists(unused));
     }
 }

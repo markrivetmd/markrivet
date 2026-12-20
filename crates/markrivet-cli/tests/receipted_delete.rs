@@ -1999,6 +1999,10 @@ fn list_delete_citation_scope_is_complete_and_candidate_only() {
         "preview",
         "preview-no-git",
     ] {
+        // An archive member named with bytes that are not UTF-8 needs a filesystem that stores one.
+        if !NON_UTF8_NAMES && variant == "non-utf8" {
+            continue;
+        }
         let s = Fixture::sole("list-citations", false);
         let source = read(&s.root, WIDGETS);
         let doc = Document::parse(&source).unwrap();

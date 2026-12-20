@@ -219,6 +219,10 @@ fn pair_unsupported_pending_entries_block_clear_writes_and_snapshots() {
         fs::FileTypeExt,
     };
     for kind in ["directory", "fifo", "hidden", "native"] {
+        // A pending entry named with bytes that are not UTF-8 needs a filesystem that stores one.
+        if !NON_UTF8_NAMES && kind == "native" {
+            continue;
+        }
         let (s, older, pair) = two_pending_records(&format!("pair-nonregular-{kind}"));
         let pair_op = pair["op"].as_str().unwrap();
         let original = s.root.join(format!(".rivet/pending/{pair_op}.json"));

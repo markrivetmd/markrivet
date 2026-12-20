@@ -1636,7 +1636,7 @@ exec git "$@""#))
         };
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(gone(helper), "git outlived Rivet");
+        git_died_with_rivet(helper);
         pid
     }
 
@@ -1673,6 +1673,32 @@ fn wait_text(path: &Path) -> String {
 }
 
 /// Exited, disappeared, or no longer the recorded process.
+/// Rivet was just killed while `helper`, its git child, ran. On Linux the
+/// child dies with it (`PR_SET_PDEATHSIG`). macOS has no such signal: there
+/// the child must still run, and the test ends its process group itself, as
+/// a person would, before recovery looks for live git.
+fn git_died_with_rivet(helper: markrivet_core::git::GitChild) {
+    #[cfg(target_os = "macos")]
+    {
+        let pid = helper.pid.expect("a running git child");
+        assert!(
+            !helper.dead(),
+            "git {pid} died with Rivet, which macOS has no signal for"
+        );
+        // Rivet starts every git child as its own process group leader.
+        // SAFETY: signalling a process group this test started.
+        assert_eq!(
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        assert!(gone(helper), "git {pid} outlived its process group's kill");
+    }
+    #[cfg(target_os = "linux")]
+    assert!(gone(helper), "git outlived Rivet");
+}
+
 fn gone(child: markrivet_core::git::GitChild) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
@@ -2522,7 +2548,7 @@ fn proc_lock_fixture(name: &str) -> (Store, Value, String) {
     let mut writer = writer;
     writer.kill().unwrap();
     writer.wait().unwrap();
-    assert!(gone(helper), "git outlived Rivet");
+    git_died_with_rivet(helper);
 
     let out = s.recover(json!({}), &[]);
     let op = one_result(&out)["op"].clone();
@@ -3481,11 +3507,7 @@ fn commit_a_panic_during_the_commit_kills_git_before_the_lock_is_released() {
         }
         assert!(std::time::Instant::now() < deadline);
     }
-    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| s.rsplit_once(") ").map(|(_, r)| !r.starts_with('Z')))
-        .unwrap_or(false);
-    assert!(!alive, "git ran past the lock release");
+    assert!(!process::running(pid), "git ran past the lock release");
     // SAFETY: release the lock this test took.
     unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
     let (code, out) = finish(writer);
@@ -5918,7 +5940,7 @@ exec git "$@""#,
         .parse()
         .unwrap();
     assert!(
-        !Path::new(&format!("/proc/{pid}")).exists(),
+        process::state(pid).is_none(),
         "the stalled Git child must be killed and reaped"
     );
     let message = panic.downcast_ref::<String>().unwrap();
@@ -6026,7 +6048,7 @@ fn receipted_delete_rejects_a_changed_payload_or_parent_during_commit_and_recove
                 "alter-receipt",
                 r#"case "$*" in *" commit-tree "*)
 prev=""; for a in "$@"; do [ "$prev" = "-F" ] && msg="$a"; prev="$a"; done
-sed -i 's/Rivet-Delete: ./Rivet-Delete: X/' "$msg";;
+perl -pi -e 's/Rivet-Delete: ./Rivet-Delete: X/' "$msg";;
 esac
 exec git "$@""#,
             )
@@ -7768,13 +7790,12 @@ fn transaction_exposes_the_locked_and_planned_debug_boundaries() {
 }
 
 fn wait_for_writer_lock(root: &Path, child: &std::process::Child) {
-    let descriptors = format!("/proc/{}/fd", child.id());
     let lock_path = root.join(".rivet/lock");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let waiting = std::fs::read_dir(&descriptors)
+        let waiting = process::open_paths(child.id())
             .unwrap()
-            .any(|fd| std::fs::read_link(fd.unwrap().path()).is_ok_and(|path| path == lock_path));
+            .contains(&lock_path);
         if waiting {
             break;
         }
@@ -7882,6 +7903,10 @@ fn prune_archive_changes_and_gaps_are_checked_under_the_delete_lock() {
         "native-helper",
     ] {
         if change == "unreadable" && unsafe { libc::geteuid() } == 0 {
+            continue;
+        }
+        // These two rows need a name that is not UTF-8 on disk.
+        if !NON_UTF8_NAMES && ["native", "native-helper"].contains(&change) {
             continue;
         }
         let s = archive_store(&format!("archive-locked-{change}"));
@@ -8214,7 +8239,7 @@ fn prune_archive_pending_recovery_refuses_changed_archives_and_old_guards() {
 
 #[test]
 fn prune_archive_committed_names_modes_and_wildcard_exclusions_refuse_explicitly() {
-    use std::os::unix::{ffi::OsStringExt, fs::symlink};
+    use std::os::unix::fs::symlink;
     for shape in [
         "native-missing",
         "control-name",
@@ -8240,19 +8265,14 @@ fn prune_archive_committed_names_modes_and_wildcard_exclusions_refuse_explicitly
             serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
         match shape {
             "native-missing" | "native-helper" => {
-                let name = std::ffi::OsString::from_vec(if shape == "native-missing" {
-                    b"archive/month/\xff.txt".to_vec()
+                let name: &[u8] = if shape == "native-missing" {
+                    b"archive/month/\xff.txt"
                 } else {
-                    b"helper-\xff.txt".to_vec()
-                });
-                std::fs::write(s.root.join(&name), "# Native\n").unwrap();
-                let output = git_command(&s.root, &s.home, &["add", "--"])
-                    .arg(&name)
-                    .output()
-                    .unwrap();
-                assert!(output.status.success());
+                    b"helper-\xff.txt"
+                };
+                // Committed, then gone from the working tree.
+                stage_native(&s.root, &s.home, name, b"# Native\n");
                 s.git(&["commit", "-qm", "synthetic native name"]);
-                std::fs::remove_file(s.root.join(name)).unwrap();
                 config["collections"]["actions"]["archive"] = json!(["archive/**/*"]);
             }
             "control-name" => {
@@ -8830,6 +8850,10 @@ fn prune_archive_index_only_changes_are_not_policy_inputs_and_keep_their_stage()
 fn prune_snapshot_root_native_names_and_empty_inputs_omit_empty_error_paths() {
     use std::os::unix::ffi::OsStringExt;
     for shape in ["working-name", "committed-name", "empty-input"] {
+        // A working-tree name that is not UTF-8 needs a filesystem that stores one.
+        if !NON_UTF8_NAMES && shape == "working-name" {
+            continue;
+        }
         let s = archive_store(&format!("policy-root-{shape}"));
         let path = s.root.join(".rivet/project.json");
         let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -8843,17 +8867,12 @@ fn prune_snapshot_root_native_names_and_empty_inputs_omit_empty_error_paths() {
         s.git(&["add", ".rivet/project.json"]);
         s.git(&["commit", "-qm", "synthetic root policy scope"]);
         let name = std::ffi::OsString::from_vec(b"\xff.md".to_vec());
-        if shape != "empty-input" {
+        if shape == "working-name" {
             std::fs::write(s.root.join(&name), "# Root native name\n").unwrap();
-            if shape == "committed-name" {
-                let output = git_command(&s.root, &s.home, &["add", "--"])
-                    .arg(&name)
-                    .output()
-                    .unwrap();
-                assert!(output.status.success());
-                s.git(&["commit", "-qm", "synthetic committed root native name"]);
-                std::fs::remove_file(s.root.join(&name)).unwrap();
-            }
+        } else if shape == "committed-name" {
+            // Committed, then gone from the working tree.
+            stage_native(&s.root, &s.home, b"\xff.md", b"# Root native name\n");
+            s.git(&["commit", "-qm", "synthetic committed root native name"]);
         }
         let source = read(&s.root, WIDGETS);
         let archive = read(&s.root, "archive/month/closed.md");
