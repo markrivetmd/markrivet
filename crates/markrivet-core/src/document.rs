@@ -1571,6 +1571,7 @@ mod tests {
     //! the linear searches they replace selected. The linear versions are kept
     //! here verbatim as oracles.
     use super::*;
+    use crate::test_support::Rng;
 
     fn strip_markers_oracle(doc: &Document, span: Span) -> String {
         let mut out = String::with_capacity(span.len());
@@ -1614,20 +1615,6 @@ mod tests {
         }
         text.bytes()
             .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c'))
-    }
-
-    /// xorshift64*, seeded per case; no dependency.
-    struct Rng(u64);
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 >> 12;
-            self.0 ^= self.0 << 25;
-            self.0 ^= self.0 >> 27;
-            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-        }
-        fn below(&mut self, n: usize) -> usize {
-            (self.next() % n as u64) as usize
-        }
     }
 
     const MALFORMED: &str = "<!-- stay:hash=sha256:111111111111 -->";

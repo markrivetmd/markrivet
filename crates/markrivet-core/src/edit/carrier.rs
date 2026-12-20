@@ -293,6 +293,7 @@ impl<'d> Carriers<'d> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Rng;
     use serde_json::Value;
 
     /// Comparable form of a verdict: every field, not just accept or refuse.
@@ -344,20 +345,6 @@ mod tests {
         }
         assert!(vectors >= 20, "only {vectors} carrier vectors loaded");
         eprintln!("carrier vectors: {vectors} vectors, {queries} prefixes, 0 mismatches");
-    }
-
-    /// A deterministic generator: xorshift64*, seeded per case.
-    struct Rng(u64);
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 >> 12;
-            self.0 ^= self.0 << 25;
-            self.0 ^= self.0 >> 27;
-            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-        }
-        fn below(&mut self, n: usize) -> usize {
-            (self.next() % n as u64) as usize
-        }
     }
 
     /// Pieces chosen to reach every step of the argument: backtick runs of
