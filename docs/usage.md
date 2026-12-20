@@ -2418,9 +2418,10 @@ another user and special mode bits are refused before writing. On Linux, so are
 ACLs and every extended attribute except the SELinux label. macOS (not yet
 supported) carries every extended attribute, the access control list and the
 file flags (`chflags`) to the replacement and reads them back, refusing when one
-does not arrive. Flags the system sets (compression, tracking, the archive bit)
-and the `com.apple.provenance` attribute, which only the system may be allowed to
-set, are carried where they can be and not compared. Immutable and append-only
+does not arrive. Flags only the system sets (compression, document tracking,
+the archive bit) are left as the system gives them to the replacement. The
+`com.apple.provenance` attribute, which only the system may be allowed to set,
+is carried where it can be and not compared. Immutable and append-only
 files are refused. A file whose access list denies deleting it cannot be
 replaced, and refuses.
 
