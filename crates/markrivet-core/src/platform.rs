@@ -63,14 +63,21 @@ pub(crate) fn dir_path(dir: RawFd) -> std::io::Result<PathBuf> {
 
 /// A path by which a child process can open `name` in a held directory.
 ///
-/// Linux's goes through the descriptor, so it survives a rename of the
-/// directory. macOS has no such path: this one is the directory's name now, and
-/// the caller must read the result back through the held directory.
+/// Both bind to the directory itself, so renaming it, or putting another in its
+/// place, cannot send the child elsewhere: Linux's goes through this process's
+/// descriptor, and macOS's names the directory by device and inode. A volume
+/// that cannot be addressed so leaves the child with no file to open.
 pub(crate) fn path_in(dir: RawFd, name: &str) -> std::io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
     return Ok(format!("/proc/{}/fd/{dir}/{name}", std::process::id()).into());
     #[cfg(target_os = "macos")]
-    return Ok(dir_path(dir)?.join(name));
+    {
+        // SAFETY: a zeroed stat is a valid out-parameter.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: an owned out-parameter; fstat rejects an invalid descriptor.
+        check(unsafe { libc::fstat(dir, &mut st) })?;
+        Ok(format!("/.vol/{}/{}/{name}", st.st_dev, st.st_ino).into())
+    }
 }
 
 /// The running executable, for a child that must run the same one.
@@ -331,15 +338,19 @@ pub(crate) struct Entries {
 /// List a held directory through its descriptor, so no path is looked up again.
 pub(crate) fn read_dir(dir: RawFd) -> std::io::Result<Entries> {
     // A fresh open of the same directory: the stream owns its descriptor and
-    // reads from the start, whatever the held one's offset is.
-    // SAFETY: a NUL-terminated name; openat rejects an invalid descriptor.
-    let raw = unsafe {
-        libc::openat(
-            dir,
-            c".".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
+    // reads from the start, whatever the held one's offset is. Linux reopens the
+    // descriptor, which needs only read permission; `.` needs search as well, so
+    // macOS refuses a directory that has the first without the second.
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    #[cfg(target_os = "linux")]
+    let raw = {
+        let path = CString::new(format!("/proc/self/fd/{dir}")).expect("digits hold no NUL");
+        // SAFETY: a NUL-terminated path that lives through the call.
+        unsafe { libc::open(path.as_ptr(), flags) }
     };
+    #[cfg(target_os = "macos")]
+    // SAFETY: a NUL-terminated name; openat rejects an invalid descriptor.
+    let raw = unsafe { libc::openat(dir, c".".as_ptr(), flags) };
     check(raw)?;
     // SAFETY: openat returned a fresh descriptor.
     let held = unsafe { OwnedFd::from_raw_fd(raw) };
@@ -483,6 +494,46 @@ mod tests {
         assert_eq!(list(), want);
         assert_eq!(dir_path(held.as_raw_fd()).unwrap(), root.join("moved"));
         sync_dir(held.as_raw_fd()).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_directory_that_can_be_read_but_not_searched_is_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("read-only");
+        let dir = root.join("d");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.md"), "x").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let held = std::fs::File::open(&dir).unwrap();
+        let listed = read_dir(held.as_raw_fd()).map(|entries| {
+            entries
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect::<Vec<_>>()
+        });
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(listed.unwrap(), ["a.md"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A child opens the held directory's file after another takes its name.
+    #[test]
+    fn a_path_in_a_held_directory_follows_the_directory() {
+        let root = scratch("path-in");
+        let dir = root.join("held");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("f"), "held").unwrap();
+        let held = std::fs::File::open(&dir).unwrap();
+        let path = path_in(held.as_raw_fd(), "f").unwrap();
+        std::fs::rename(&dir, root.join("moved")).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("f"), "decoy").unwrap();
+        let read = std::process::Command::new("cat")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(read.stdout, b"held", "{path:?}: {read:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
 
