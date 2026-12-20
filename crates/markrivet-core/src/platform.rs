@@ -342,12 +342,15 @@ pub(crate) fn set_acl_text(file: RawFd, text: &CStr) -> std::io::Result<()> {
 /// stores as `tracking.md`; a write through that spelling would publish it
 /// under the other name.
 ///
-/// An ASCII name is checked by one lookup with every letter's case swapped:
-/// only when that finds the same file can the directory be insensitive, and
-/// only then is it listed. Any other name is looked for in a listing.
+/// On Linux an ASCII name is checked by one lookup with every letter's case
+/// swapped: only when that finds the same file can the directory be insensitive
+/// (a casefolded one folds case and normalization together), and only then is it
+/// listed. macOS normalizes on case-sensitive volumes too, where `K.md` opens a
+/// file stored under the Kelvin sign, so there every name, like every other
+/// name on Linux, is looked for in a listing.
 pub(crate) fn spelled_as_stored(dir: RawFd, name: &CStr) -> std::io::Result<bool> {
     let bytes = name.to_bytes();
-    if bytes.is_ascii() {
+    if cfg!(target_os = "linux") && bytes.is_ascii() {
         let swapped: Vec<u8> = bytes
             .iter()
             .map(|b| {

@@ -1666,6 +1666,19 @@ impl Project {
                         "the file's SELinux label changed outside Rivet while this write was prepared; nothing written",
                     ));
                 }
+                #[cfg(target_os = "macos")]
+                if open_read(dir, &loc.name)
+                    .and_then(|file| apple_metadata(&file))
+                    .ok()
+                    .as_ref()
+                    != Some(&apple)
+                {
+                    unlink();
+                    return Err(Diagnostic::new(
+                        ErrorCode::ExternalChange,
+                        "the file's extended attributes or access list changed outside Rivet while this write was prepared; nothing written",
+                    ));
+                }
             }
             Ok(_) => {
                 unlink();
