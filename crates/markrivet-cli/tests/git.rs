@@ -156,7 +156,23 @@ fn a_helper_launched_git_keeps_its_pid_and_dies_with_rivet() {
     assert_eq!(git_pid, helper, "git kept the helper's PID");
     rivet.kill().unwrap();
     rivet.wait().unwrap();
+    #[cfg(target_os = "linux")]
     assert!(gone_soon(git_pid), "git outlived Rivet");
+    // macOS has no parent-death signal: git outlives Rivet until its process
+    // group, which Rivet started it as the leader of, is ended for it.
+    #[cfg(target_os = "macos")]
+    {
+        assert!(
+            running(git_pid),
+            "git died with Rivet, which macOS has no signal for"
+        );
+        // SAFETY: signalling a process group this test started.
+        assert_eq!(
+            unsafe { libc::kill(-(git_pid as libc::pid_t), libc::SIGKILL) },
+            0
+        );
+        assert!(gone_soon(git_pid), "git outlived its process group's kill");
+    }
 }
 
 #[test]

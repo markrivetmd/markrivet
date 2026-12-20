@@ -230,13 +230,15 @@ fn scoped_strict_walk_keeps_relevant_gaps_and_proves_unrelated_entries_outside_s
             .any(|e| e.path.as_deref() == Some("docs/pipe.md"))
     );
     std::fs::remove_file(dir.join("docs/pipe.md")).unwrap();
-    std::fs::write(
-        dir.join("docs")
-            .join(std::ffi::OsStr::from_bytes(b"other\xff.md")),
-        "unknown",
-    )
-    .unwrap();
-    assert_eq!(project.list_strict_scoped(&globs).1.len(), 1);
+    if test_support::NON_UTF8_NAMES {
+        std::fs::write(
+            dir.join("docs")
+                .join(std::ffi::OsStr::from_bytes(b"other\xff.md")),
+            "unknown",
+        )
+        .unwrap();
+        assert_eq!(project.list_strict_scoped(&globs).1.len(), 1);
+    }
     assert_eq!(std::fs::read(dir.join("docs/a.md")).unwrap(), b"# A\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
