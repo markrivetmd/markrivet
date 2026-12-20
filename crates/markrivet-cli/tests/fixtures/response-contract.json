@@ -180,6 +180,12 @@
     "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
     "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["minted"]]}
   },
+  "stamp-list": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","minted","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","minted","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["id","minted","revision"]]}
+  },
   "status": {
     "refusal": {"code":"not_found","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
     "success": {"exit":0,"keys":["complete","diagnostics","git","ok","paths","receipts","receipts_read_at","status"]}

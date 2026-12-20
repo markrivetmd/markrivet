@@ -584,6 +584,11 @@ move apply (an item stay needs plain attributes and a stored `subhash`; a stored
 digest must prefix the current one), and reports whether `refresh` could rewrite
 it with the same selection checks.
 
+`stamp_list` declares one minted list stay as `stamp` does, so steps 1 to 3 hold
+every block and item to their bytes. Which stays already name the list, and where
+its marker goes, are one function each, shared with `stamp`. Its expectation
+requires that the minted id names the selected list and that no other stay does.
+
 Only a candidate that passes every check reaches the filesystem.
 
 ### Portable deletion evidence and archive provenance

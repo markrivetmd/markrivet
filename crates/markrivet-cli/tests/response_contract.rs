@@ -164,6 +164,19 @@ impl Store {
                 let doc = Document::parse(&read(&self.root, WIDGETS)).unwrap();
                 json!({"id":"custom01","guard":doc.target_revision(Target::Block(doc.lists[0].block))})
             }
+            "stamp-list" => {
+                let doc = Document::parse(&read(&self.root, WIDGETS)).unwrap();
+                let list = doc.stay_ids(&doc.blocks[doc.lists[0].block].markers)[0].clone();
+                let marker = format!("<!-- stay:{list} ");
+                let kept: Vec<&str> = doc
+                    .source
+                    .lines()
+                    .filter(|l| !l.starts_with(&marker))
+                    .collect();
+                std::fs::write(self.root.join(WIDGETS), kept.join("\n") + "\n").unwrap();
+                let doc = Document::parse(&read(&self.root, WIDGETS)).unwrap();
+                json!({"select":{"kind":"id","id":id},"guard":doc.target_revision(Target::Block(doc.lists[0].block))})
+            }
             "refresh" => {
                 let text = read(&self.root, WIDGETS);
                 let expect = text

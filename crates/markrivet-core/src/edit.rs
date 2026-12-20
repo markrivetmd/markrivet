@@ -179,6 +179,10 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         collection_guard: Option<String>,
     },
+    /// Repair: mint the container stay of a top-level list that has none, and
+    /// stamp no item. `select` names any direct item of the list by id or
+    /// position, as a list without a stay has no name; the guard is the list's.
+    StampList { select: Selector, guard: String },
     /// Typed whole-item field edits under an item-scoped guard. The item is
     /// named by exactly one of `id` and `select` (a position or id selector).
     UpdateItem {
@@ -246,6 +250,10 @@ impl Op {
                 // knows the binding, refuses it for a checkbox collection.
                 (None, None) => Ok(()),
                 (Some(_), Some(_)) => Err(err(ErrorCode::InvalidRequest, UPDATE_ITEM_NAMING)),
+            },
+            Op::StampList { select, .. } => match select {
+                Selector::Id { .. } | Selector::Position { .. } => Ok(()),
+                _ => Err(err(ErrorCode::InvalidRequest, stays::LIST_NAMING)),
             },
             Op::Set { .. }
             | Op::AddKey { .. }
@@ -909,6 +917,7 @@ mod intent;
 mod move_intent;
 mod record;
 mod refresh;
+mod stays;
 pub(crate) use carrier::Carriers;
 pub(crate) use intent::{Expectation, Guard, GuardSubject};
 pub(crate) use move_intent::{plan as move_item, plan_section as move_section};
@@ -1563,28 +1572,29 @@ pub(crate) fn stamp_item_carrier(
 /// content, reads as the list's but already addresses the item for whoever
 /// cites it. Stamping beside it would give the item a second id, so stamp
 /// leaves the item to `adopt_stay`, which keeps the id. Returns the skip and
-/// every id it covers. Shared with doctor. `carriers` indexes the document.
+/// every marker it covers: another marker of the list may repeat the id. Shared
+/// with doctor. `carriers` indexes the document.
 pub(crate) fn hand_written_stay(
     carriers: &Carriers,
     list: usize,
     item: usize,
-) -> Option<(Diagnostic, Vec<String>)> {
+) -> Option<(Diagnostic, Vec<usize>)> {
     let doc = carriers.doc();
     let it = &doc.lists[list].items[item];
-    let stays: Vec<(&str, &markers::Lexical)> = doc.blocks[doc.lists[list].block]
+    let (found, stays): (Vec<usize>, Vec<(&str, &markers::Lexical)>) = doc.blocks
+        [doc.lists[list].block]
         .markers
         .iter()
-        .map(|&m| &doc.markers[m].lexical)
-        .filter(|x| {
+        .map(|&m| (m, &doc.markers[m].lexical))
+        .filter(|(_, x)| {
             let line = doc.line_of(x.span.start);
             x.hash.is_none()
                 && it.span.start <= x.span.start
                 && x.span.end <= it.span.end
                 && !it.nested.iter().any(|&(a, z)| a <= line && line <= z)
         })
-        .filter_map(|x| Some((x.id.as_deref()?, x)))
-        .collect();
-    let ids: Vec<String> = stays.iter().map(|(id, _)| id.to_string()).collect();
+        .filter_map(|(m, x)| Some((m, (x.id.as_deref()?, x))))
+        .unzip();
     let d = match stays.as_slice() {
         [] => return None,
         [(id, x)] => {
@@ -1610,7 +1620,11 @@ pub(crate) fn hand_written_stay(
             let mut message = format!(
                 "item carries hand-written stays {}; keep one, drop the rest by hand, \
                  then adopt it with adopt_stay",
-                ids.join(", ")
+                stays
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
             for (id, x) in &stays {
                 let dropped: Vec<Span> = stays
@@ -1629,7 +1643,7 @@ pub(crate) fn hand_written_stay(
             err(ErrorCode::StampRefused, message)
         }
     };
-    Some((d.with_line(doc.file_line(it.span.start)), ids))
+    Some((d.with_line(doc.file_line(it.span.start)), found))
 }
 
 struct AdoptionBlocker {
@@ -2100,6 +2114,10 @@ impl<'a> Planner<'a> {
             }
             Op::AdoptStay { id, guard } => (adoption_target(doc, id)?.0, guard),
             Op::Refresh { guard, .. } => (Target::Document, guard),
+            Op::StampList { select, guard } => match doc.resolve(select)? {
+                Target::Item { list, .. } => (Target::Block(doc.lists[list].block), guard),
+                _ => return Err(err(ErrorCode::InvalidRequest, stays::LIST_NAMING)),
+            },
             _ => {
                 return Err(err(
                     ErrorCode::InvalidRequest,
@@ -2110,6 +2128,9 @@ impl<'a> Planner<'a> {
         let positional = matches!(
             op,
             Op::Set {
+                select: Selector::Position { .. },
+                ..
+            } | Op::StampList {
                 select: Selector::Position { .. },
                 ..
             }
@@ -2253,6 +2274,10 @@ impl<'a> Planner<'a> {
                 _ => Err(err(ErrorCode::InvalidRequest, "rejoin targets a section")),
             },
             Op::AdoptStay { id, .. } => self.adopt_stay(id),
+            Op::StampList { .. } => match target {
+                Target::Block(b) => self.stamp_list(doc.blocks[b].list.expect("a list's block")),
+                _ => unreachable!("stamp_list targets a list"),
+            },
             Op::Refresh { select, .. } => refresh::plan(doc, select),
             Op::Stamp { .. } => self.stamp(target),
             Op::UpdateItem { .. } | Op::InsertItem { .. } => Err(err(
@@ -3457,7 +3482,7 @@ impl<'a> Planner<'a> {
             let mut stamped_any = false;
             // A skipped item's hand-written stay reads as the list's until it is
             // adopted, so it does not count as the list's container stay.
-            let mut adoptable: Vec<String> = vec![];
+            let mut adoptable: Vec<usize> = vec![];
             for (index, it) in l.items.iter().enumerate() {
                 if checkbox_only && it.checkbox.is_none() {
                     continue;
@@ -3465,8 +3490,8 @@ impl<'a> Planner<'a> {
                 if !it.markers.is_empty() {
                     continue;
                 }
-                if let Some((d, ids)) = hand_written_stay(&carriers, li, index) {
-                    adoptable.extend(ids);
+                if let Some((d, found)) = hand_written_stay(&carriers, li, index) {
+                    adoptable.extend(found);
                     change.refused.push(d);
                     continue;
                 }
@@ -3483,21 +3508,10 @@ impl<'a> Planner<'a> {
                 change.minted.push((id, "item", it.span.start));
                 stamped_any = true;
             }
-            if stamped_any
-                && doc
-                    .stay_ids(&block.markers)
-                    .iter()
-                    .all(|id| adoptable.contains(id))
-            {
+            if stamped_any && stays::container_stays(doc, li, &adoptable).is_empty() {
                 let id = self.mint();
-                inserts
-                    .entry(block.span.end)
-                    .or_default()
-                    .push_str(&format!(
-                        "{}{}",
-                        doc.newline,
-                        markers::format_plain(&id, "hash", PLACEHOLDER)
-                    ));
+                let (at, text) = stays::container_marker(doc, li, &id);
+                inserts.entry(at).or_default().push_str(&text);
                 change.minted.push((id, "list", block.span.start));
             }
         }

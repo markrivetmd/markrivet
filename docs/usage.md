@@ -894,8 +894,9 @@ anywhere in the document is refused with `ambiguous_selector` naming the
 other copy's line: place and bytes cannot tell the two apart, so stamp the
 file to address either. Handles Rivet returns carry the section's full
 heading path and are copied whole, like `find`'s `select`. `get`, `set` (plain
-and with `collection`) and `update-item` take a position; every other field
-that takes a selector refuses one with `invalid_request` (§ `delete`).
+and with `collection`), `update-item` and `stamp_list` take a position; every
+other field that takes a selector refuses one with `invalid_request`
+(§ `delete`).
 
 ## Revisions and guards
 
@@ -1015,8 +1016,8 @@ was **already** stale before this write, and lists each one.
 
 `set`, `insert`, `delete`, `stamp`, `update-item`, `insert-item`, `append`,
 `add-key`, `set-key-field`, `set-key-fields`, `delete-key`, `append-key-item`,
-`rejoin`, `adopt-stay`, `replace-in-section` and `remove-paragraph-in-section`
-are the same request
+`rejoin`, `adopt-stay`, `stamp-list`, `replace-in-section` and
+`remove-paragraph-in-section` are the same request
 with one op: put the op's fields beside `path`. `message` and `session` matter
 only in commit mode ([§ Git](#git)); a message line using the trailer keys
 `Rivet-Op` or `Includes-outside-edit` is refused as `invalid_request` either
@@ -2076,6 +2077,26 @@ attributes (`unsupported_syntax`); one in a nested item or on the list's own
 marker line (`invalid_request`); an item that already has Rivet's stay
 (`unsupported_syntax`: drop the hand-written one instead); and a marker
 behind a `<` or backslash in the list (`stamp_refused`).
+
+### `stamp_list`
+
+```json
+{"op": "stamp_list", "select": {"kind": "id", "id": "<an item in the list>"}, "guard": "<list revision>"}
+```
+
+Mints the container stay of a top-level list that has none, on its own line after
+the list, where `stamp` puts it. `stamp` mints one only when it also stamps an
+item, so a list whose items all have stays never gets one from it. `select` names
+any direct item of the list by id or position, since a list without a stay has no
+name of its own; the guard is the list's revision, which `map` reports with or
+without an id. Items without a stay are left alone and not reported. The result's
+`id` and `revision` are the new stay's, also listed under `minted`.
+
+Refused: a selector that is not an item (`invalid_request`); a list some stay
+already names (`already_exists`, with that stay's `id`), which counts any stay
+that reads as the list's, one typed into a nested item or beside an item's own
+included, but not one `adopt_stay` would make an item's; and a placement that
+does not read back as that list's only container stay (`invalid_content`).
 
 ### `refresh`
 

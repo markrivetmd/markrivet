@@ -40,8 +40,8 @@ Doctor exit 2 carries an incomplete report; doctor never writes.
   drilldown                    {\"query\", \"fingerprint\", \"group\", \"measure\"}
   write                        {\"path\", \"ops\": [...], \"preview\"?, \"message\"?, \"session\"?}
                                single-file batch; add_key_yaml and set_key_yaml are batch-only
-  set | insert | delete | stamp | update-item | insert-item | append | add-key
-  set-key-field | set-key-fields | delete-key | append-key-item
+  set | insert | delete | stamp | stamp-list | update-item | insert-item | append
+  | add-key | set-key-field | set-key-fields | delete-key | append-key-item
   | rejoin | adopt-stay | refresh | replace-in-section | remove-paragraph-in-section
                                {\"path\", ...op fields} a write with one op;
                                replace-in-section also takes \"top_level\"?
@@ -339,6 +339,7 @@ fn build(command: &str, mut value: Value) -> Result<Request, String> {
         | "delete-key"
         | "append-key-item"
         | "adopt-stay"
+        | "stamp-list"
         | "refresh"
         | "replace-in-section"
         | "remove-paragraph-in-section" => command.replace('-', "_"),

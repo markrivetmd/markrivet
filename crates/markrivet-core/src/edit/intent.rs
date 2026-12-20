@@ -337,8 +337,14 @@ impl Guard {
                 if self.positional {
                     e.current = None;
                     e.message = if e.message == STALE {
-                        "the item at this position changed since the guard was read (positional handle; re-read)"
-                            .to_string()
+                        let unit = match self.subject {
+                            GuardSubject::Native(Target::Block(_)) => "list",
+                            _ => "item",
+                        };
+                        format!(
+                            "the {unit} at this position changed since the guard was read \
+                             (positional handle; re-read)"
+                        )
                     } else {
                         format!("{} (positional handle; re-read)", e.message)
                     };
@@ -685,6 +691,11 @@ pub(crate) enum Expectation {
     },
     Move(Box<super::move_intent::MoveIntent>),
     Refresh(Box<super::refresh::RefreshIntent>),
+    /// One container stay minted for `list`.
+    StampList {
+        list: usize,
+        id: String,
+    },
     Archive {
         unit: crate::archive::Unit,
         section: usize,
@@ -912,7 +923,9 @@ impl Expectation {
             | Self::SetKeyYaml { k, .. } => Target::FrontmatterKey(*k),
             Self::NewKey { .. } | Self::AddKeyYaml { .. } | Self::Record(_) => Target::Document,
             Self::AppendKeyItem { k, .. } => k.map_or(Target::Document, Target::FrontmatterKey),
-            Self::InsertedItem { list, .. } | Self::Adoption { list, .. } => {
+            Self::InsertedItem { list, .. }
+            | Self::Adoption { list, .. }
+            | Self::StampList { list, .. } => {
                 let l = doc
                     .lists
                     .get(*list)
@@ -1114,6 +1127,9 @@ impl Expectation {
             }
             Self::Move(m) => return m.allowed(doc),
             Self::Refresh(r) => return r.allowed(doc),
+            Self::StampList { list, .. } => {
+                vec![point(doc.blocks[doc.lists[*list].block].span.end)]
+            }
             Self::Fields { inner, .. } => return inner.allowed(doc),
             Self::Record(r) => return r.allowed(doc),
         })
@@ -1316,7 +1332,14 @@ impl Expectation {
                 }
                 _ => return Err(invalid("unsupported deletion intent")),
             },
-            Self::Stamp { .. } => {
+            Self::Stamp { .. } | Self::StampList { .. } => {
+                if let Self::StampList { list, id } = self {
+                    super::stays::lacks_container(doc, *list)?;
+                    let start = doc.blocks[doc.lists[*list].block].span.start;
+                    if change.minted != [(id.clone(), "list", start)] {
+                        return Err(invalid("stamp_list mints exactly its list's stay"));
+                    }
+                }
                 let mut placements: BTreeMap<usize, String> = BTreeMap::new();
                 for (id, kind, start) in &change.minted {
                     if *kind == "section" {
@@ -2012,6 +2035,7 @@ impl Expectation {
             }
             Self::Move(m) => m.check(doc, c, map),
             Self::Refresh(r) => r.check(doc, c, map),
+            Self::StampList { list, id } => super::stays::check_stamped(doc, c, map, list, &id),
             Self::Fields { inner, fields } => {
                 inner.check(doc, c, map)?;
                 fields.check(c, map)

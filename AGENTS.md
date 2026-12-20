@@ -130,6 +130,7 @@ Records and planning:
 - `edit/move_intent.rs`: item and section placement, and what a move may change.
 - `edit/record.rs`: file-record writes, from a request to its key edits.
 - `edit/refresh.rs`: evidence refresh of named stays.
+- `edit/stays.rs`: marker repair: minting the container stay a list lacks.
 - `edit/carrier.rs`: whether the text before a child stay lets it be read as a marker
   (markstay §3.4).
 
