@@ -148,7 +148,7 @@ Each write below is a command of its own. Put the op's fields beside `path`.
 | Change one field of a frontmatter mapping | `set-key-field`: `key_path` (two keys), `value` | The parent key's `revision` from `get` |
 | Change several existing scalar fields of one mapping | `set-key-fields`: `key`, `fields` (a nonempty list of `{field, value}` pairs) | The parent key's `revision` from `get` |
 | Add an entry to a list of mappings | `append-key-item`: `key`, `item` | The key's `revision`, or the document `revision` if the key is absent |
-| Add a new Markdown file | `create`: `content`, optional `"stamp": true` | None. It refuses with `already_exists` if the file exists, so it never replaces one, and with `not_found` if its directory does not exist. On an exFAT volume on macOS it always refuses, with `io`: tell the user. |
+| Add a new Markdown file | `create`: `content`, optional `"stamp": true` | None. It refuses with `already_exists` if the file exists, so it never replaces one, and with `not_found` if its directory does not exist. On an exFAT volume on macOS it always refuses: tell the user. |
 
 `set-key-fields` changes only existing immediate scalar fields of one mapping.
 Key and field names are literal. A missing parent or field returns

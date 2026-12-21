@@ -94,6 +94,16 @@ fn exfat_replaces_but_neither_creates_nor_commits() {
     assert_eq!(exit, 2, "{out}");
     assert_eq!(out["error"]["code"], "commit_refused", "{out}");
     assert_eq!(read(&root, "notes.md"), "# Plan\n\nText.\n");
+    let create = || {
+        rivet(
+            &root,
+            "create",
+            json!({"path": "new.md", "content": "# New\n"}),
+        )
+    };
+    let (exit, out) = create();
+    assert_eq!(exit, 2, "{out}");
+    assert_eq!(out["error"]["code"], "commit_refused", "{out}");
 
     // The write lands, uncommitted, and leaves no lock or record.
     policy("skip");
@@ -104,16 +114,17 @@ fn exfat_replaces_but_neither_creates_nor_commits() {
     assert_eq!(read(&root, "notes.md"), "# Plan\n\nText.\n\nAdded.\n");
     assert_eq!(git(&["rev-parse", "HEAD"]), head);
     assert!(!root.join(".git/index.lock").exists());
+    let before = read(&root, "notes.md");
+    let (exit, out) = rivet(&root, "adopt", json!({"path": "notes.md"}));
+    assert_eq!(exit, 2, "{out}");
+    assert_eq!(out["error"]["code"], "commit_refused", "{out}");
+    assert_eq!(read(&root, "notes.md"), before);
     let records = std::fs::read_dir(root.join(".rivet/pending")).map_or(0, Iterator::count);
     assert_eq!(records, 0);
 
     // Creation cannot promise to replace nothing.
     std::fs::write(root.join(".rivet/project.json"), "{}").unwrap();
-    let (exit, out) = rivet(
-        &root,
-        "create",
-        json!({"path": "new.md", "content": "# New\n"}),
-    );
+    let (exit, out) = create();
     assert_eq!(exit, 2, "{out}");
     assert_eq!(out["error"]["code"], "io", "{out}");
     let left: Vec<_> = std::fs::read_dir(&root)

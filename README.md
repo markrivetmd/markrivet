@@ -262,7 +262,8 @@ to keep debugging evidence; teardown prints each retained container path.
 Cleanup checks newer processes for fixture paths in their arguments, working
 directories, executables and open descriptors, and on Linux those of their
 worker threads. A live process or an inspection failure keeps the container and
-prints the reason; on macOS a process the system hides is passed over.
+prints the reason; on macOS a process whose owner the system hides is passed
+over.
 
 ## Layout
 

@@ -102,9 +102,10 @@ What differs from Linux:
 - **Volumes.** The tests run on APFS, and one of them on exFAT. On an exFAT
   volume a write to an existing file works, and `create` is refused with `io`,
   since exFAT has no rename that refuses to replace. In a repository whose
-  `.git` is on exFAT or FAT, commit mode commits nothing: a write lands
-  uncommitted as `unsupported_layout`, or with `on_dirty: refuse` is refused
-  with `commit_refused` ([§ Preflight](#preflight)).
+  `.git` is on exFAT or FAT, commit mode commits nothing: an edit lands
+  uncommitted as `unsupported_layout`, and a write that must commit, such as
+  `adopt` or `move`, is refused with `commit_refused`. With `on_dirty: refuse`
+  every write is refused so, `create` included ([§ Preflight](#preflight)).
 - **Spelling.** A default volume opens `notes/a.md` for a file stored as
   `Notes/a.md`; Rivet refuses such a path ([§ Protocol](#protocol)).
 - **Metadata.** A replacement carries extended attributes, the access control
