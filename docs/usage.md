@@ -17,15 +17,14 @@ which the test suite executes. Anything not implemented is listed under
 
 ## Install
 
-Linux is supported; CI builds and tests on Linux x86_64, and release builds
-are also tested on Linux aarch64. The release binaries need glibc 2.34 or
-later; musl-based distributions such as Alpine can build from source. CI also
-builds and tests `x86_64-unknown-linux-musl`. macOS is not
-supported yet: Rivet does not build for it, per-write commits and recovery
-read Linux `/proc`, and its durability and path-identity guarantees are
-unchecked on APFS. Windows is not supported (the code imports
-`std::os::unix` unconditionally). The crates declare Rust 1.89 as their
-minimum; per-write commits and history need git 2.36 or later.
+Linux and macOS on Apple silicon are supported. CI builds and tests on Linux
+x86_64 and macOS 15, and release builds are also tested on Linux aarch64. The
+Linux release binaries need glibc 2.34 or later; musl-based distributions such
+as Alpine can build from source. CI also builds and tests
+`x86_64-unknown-linux-musl`. What differs on a Mac is in [§ macOS](#macos).
+Windows is not supported (the code imports `std::os::unix` unconditionally).
+The crates declare Rust 1.89 as their minimum; per-write commits and history
+need git 2.36 or later.
 
 Install from `github.com/markrivetmd/markrivet` with Cargo:
 
@@ -47,8 +46,21 @@ tar -xzf "$asset"
 "${asset%.tar.gz}/markrivet" --version
 ```
 
+```sh
+# macOS on Apple silicon (releases after v0.1.0)
+set -e
+asset=markrivet-aarch64-apple-darwin.tar.gz
+base=https://github.com/markrivetmd/markrivet/releases/latest/download
+curl -fLO "$base/$asset"
+curl -fLO "$base/SHA256SUMS"
+grep "  $asset\$" SHA256SUMS | shasum -a 256 -c
+tar -xzf "$asset"
+"${asset%.tar.gz}/markrivet" --version
+```
+
 The release workflow builds and tests the binaries on x86_64 and aarch64
-Linux and runs each one through the walkthrough on glibc 2.34.
+Linux and on macOS 15, and runs each one through the walkthrough, the Linux
+ones on glibc 2.34.
 `gh attestation verify <archive> -R markrivetmd/markrivet` checks an
 archive's build provenance.
 
@@ -69,6 +81,41 @@ the exported commit; it does not detect later edits to the extracted files.
 A release binary names its tag's commit.
 
 The walkthrough script also needs `jq`.
+
+### macOS
+
+The release binary is for Apple silicon and is tested on macOS 15; Intel Macs
+are untested. It carries an ad-hoc signature, not a Developer ID one, and is not
+notarized. A download made with `curl`, as above, runs. A browser marks its
+download as quarantined, `tar` passes the mark on to the files it unpacks, and
+macOS refuses to run the binary. Once the archive's digest has been checked,
+clear the mark:
+
+```sh
+xattr -d com.apple.quarantine markrivet-aarch64-apple-darwin/markrivet
+```
+
+`cargo install` builds on the Mac itself and needs none of this.
+
+What differs from Linux:
+
+- **Volumes.** APFS is what the tests run on. On an exFAT volume a write to an
+  existing file works. `create` is refused with `io`, since exFAT has no rename
+  that refuses to replace. On exFAT and FAT nothing is committed: commit mode
+  reports `unsupported_layout` ([§ Preflight](#preflight)).
+- **Spelling.** A default volume opens `notes/a.md` for a file stored as
+  `Notes/a.md`; Rivet refuses such a path ([§ Protocol](#protocol)).
+- **Metadata.** A replacement carries extended attributes, the access control
+  list and file flags instead of refusing them
+  ([§ Write safety](#write-safety)).
+- **Durability.** Directories are synced with `F_FULLFSYNC`, which asks the drive
+  to write its cache out. A volume without it fails the sync.
+- **Git after a kill.** macOS cannot tie a git process's life to Rivet's. If
+  Rivet is killed, a git it had already told to run finishes, and recovery
+  waits for it ([§ Invocation policy](#invocation-policy)).
+- **Stale git locks.** Any git whose working directory was deleted under it
+  keeps every stale lock, in every repository, until it ends
+  ([§ Recovery](#recovery-commit-pending)).
 
 ## A project
 
@@ -2043,8 +2090,8 @@ not exist yet and never replaces one. The directory must exist (`not_found`
 otherwise); Rivet does not make directories. Content is UTF-8 Markdown, LF or
 CRLF, with no stay markers outside code; `stamp: true` mints them as `stamp`
 does with no selector, using the collections the path would belong to. The
-file is published with `renameat2(RENAME_NOREPLACE)` under the project
-lock, so a file that appears meanwhile, from any writer, is kept and the
+file is published with `renameat2(RENAME_NOREPLACE)`, on macOS
+`renameatx_np(RENAME_EXCL)`, under the project lock, so a file that appears meanwhile, from any writer, is kept and the
 create is refused with `already_exists`, nothing written. The response
 carries the new document's `revision` and any `minted` stays.
 
@@ -2444,7 +2491,7 @@ as that open or read failure does (`io` or `path_rejected`), also with nothing
 written. Times are not compared. As with the bytes, a change in the short gap between that re-read
 and the rename is not detected.
 
-macOS (not yet supported) differs: it carries every extended attribute, the
+macOS differs: Rivet carries every extended attribute, the
 access control list and the file flags (`chflags`) to the replacement and reads
 them back, refusing when one does not arrive, and the final re-read compares
 those. Flags only the system sets (compression, document tracking, the archive
@@ -2558,8 +2605,8 @@ Every git child Rivet starts:
 - runs with hooks, fsmonitor, signing and automatic maintenance off and
   `core.fsync=committed,index`, so git cannot call back into Rivet or reach
   the network. Git 2.36 or later is needed;
-- leads its own process group, gets `SIGKILL` if Rivet dies, and is killed
-  and reaped after 30 seconds, or on any early exit from Rivet. The one
+- leads its own process group, gets `SIGKILL` if Rivet dies (Linux only), and is
+  killed and reaped after 30 seconds, or on any early exit from Rivet. The one
   exception is the ref transaction of a per-write commit (step 7 below),
   which has three budgets of 30 seconds each and so may run up to their sum
   plus reaping. A child whose
@@ -2567,7 +2614,9 @@ Every git child Rivet starts:
   git exits, anything left in its group is killed, and output a descendant
   keeps open cannot hold Rivet past the deadline. If Rivet itself is killed,
   git dies but a process git started would not; with hooks, fsmonitor and
-  maintenance off, Rivet's git calls start none.
+  maintenance off, Rivet's git calls start none. On macOS nothing kills git when
+  Rivet dies: a git already told to run finishes, one not yet told exits, and
+  recovery reports `git_child_running` until it is gone.
 
 Calls that change refs or indexes start through a launch helper (the `markrivet`
 binary itself), so the pending record names the child before git runs; git
@@ -2749,7 +2798,7 @@ write lands and does not commit.
 | --- | --- |
 | `git_too_old` | git is older than 2.36 |
 | `git_error` | a git call failed or ran past its deadline |
-| `unsupported_layout` | the root is not the work tree's top level, `.git` is not a directory, a linked worktree, a bare repository, `core.worktree` set, or a partial clone |
+| `unsupported_layout` | the root is not the work tree's top level, `.git` is not a directory, a linked worktree, a bare repository, `core.worktree` set, a partial clone, or on macOS a `.git` on an exFAT or FAT volume, where a lock file's inode number changes when it is written |
 | `no_branch` | HEAD is detached or unborn |
 | `repo_busy` | a merge, rebase, cherry-pick, revert or sequencer is in progress, or the index has unmerged entries |
 | `untracked` | the path is not at HEAD (a `create` excepted) |
@@ -2980,7 +3029,7 @@ number from `.rivet/seq`, the path, SHA-256 of the bytes read and of the
 candidate, the session and message, and the git facts preflight read: a
 write that will commit also carries the branch, base HEAD, base and
 candidate blob ids and modes, and the git child's PID, spawn time, boot id
-and process start time (clock ticks since boot). These are recorded before
+and process start time (clock ticks since boot; on macOS, microseconds since the epoch). These are recorded before
 Git is released to run. If the process identity cannot be read, Git does not
 run. A skipped or ineligible write's record carries only what preflight
 managed to read, so it can be written while git is unavailable.
@@ -3383,7 +3432,22 @@ The last skip happens on an ordinary desktop: a process holding a capability
 yours lack, such as `systemd --user` on some systems, has its descriptors
 listed and refused. The veto does not see what such a process holds open.
 
-The scan reads `/proc/<pid>` only. What it finds missing or cannot read counts
+On macOS the veto asks the kernel for the same facts through `libproc` and
+`KERN_PROCARGS2`, and the rule is the same: a process holding the file open or a
+git working in the repository keeps the lock, and so does a git that cannot be
+read. It differs in four ways:
+
+- it passes over a process that has exited, and one whose descriptors or
+  arguments the kernel hides when its program can be read and is not a git.
+  Another user's git keeps the lock;
+- no git is passed over for only serving objects: a `git cat-file --batch` in the
+  repository keeps the lock;
+- a git whose working directory was deleted cannot be placed, so it keeps every
+  lock as `process_unknown`, whichever repository it was in, until it ends. The
+  refusal names the process;
+- a process that cannot be read is looked at again for up to 2 seconds.
+
+The Linux scan reads `/proc/<pid>` only. What it finds missing or cannot read counts
 only if the process is not exiting when it is asked again, so an exiting one is
 looked at again until it has gone, for up to 2 seconds from when it was first
 seen exiting. One still exiting after that keeps the lock as `process_unknown`.
@@ -3410,7 +3474,7 @@ pending record that may own this lock, or any recorded live Git child.
 Unrelated records with no live child can remain. Under the project lock it
 checks the reported inode, mtime and size, applies the existing process veto,
 then rechecks the identity and size just before removal. A detected change
-is refused. Linux host PID visibility is required for the veto; child PID
+is refused. On Linux the veto needs the host's PIDs, so child PID
 namespaces are refused. The operator assertion remains necessary even on
 the host.
 
@@ -3455,7 +3519,7 @@ crash recovery. Its release and explicit waiver follow that lifecycle and
 the two-path recovery rules above.
 Editors and scripts that bypass those locks can still race the write, and
 Rivet reports the changes it detects. The project root must be the
-work tree's top level, and the platform is Linux. Durability covers a
+work tree's top level, on Linux or macOS. Durability covers a
 process killed at any point (Rivet, its git child); after a power cut a
 just-made commit or a record may be lost, and what is left is a dirty
 tracker that `status` reports.

@@ -133,20 +133,21 @@ write prerequisites without changing project bytes.
 
 ## Platforms
 
-Linux is supported. CI builds and tests on Linux x86_64 with the pinned
-toolchain in `.github/workflows/ci.yml`; release builds are also tested on
-Linux aarch64. The release binaries need glibc 2.34 or later. musl-based
-distributions such as Alpine can build from source; CI builds and tests the
-`x86_64-unknown-linux-musl` target. The crates declare Rust 1.89
-as their minimum (`rust-version`), which CI does not build with; per-write
-commits and history need git 2.36 or later.
+Linux and macOS on Apple silicon are supported. CI builds and tests on Linux
+x86_64 and macOS 15 with the pinned toolchain in `.github/workflows/ci.yml`;
+release builds are also tested on Linux aarch64. The Linux release binaries
+need glibc 2.34 or later. musl-based distributions such as Alpine can build
+from source; CI builds and tests the `x86_64-unknown-linux-musl` target. The
+crates declare Rust 1.89 as their minimum (`rust-version`), which CI does not
+build with; per-write commits and history need git 2.36 or later.
 
-macOS is not supported yet: Rivet does not build for it, per-write commits and
-recovery read Linux `/proc`, and its durability and path-identity guarantees
-have not been checked on APFS (case-insensitive names, extended attributes
-and ACLs, directory sync). Windows is not supported: the code imports
-`std::os::unix` unconditionally. WSL2 on its Linux filesystem may work but is
-untested.
+On macOS, Rivet works on APFS volumes, case-insensitive ones included. On an
+exFAT volume it changes existing files but does not create new ones, and it
+makes no commits. [docs/usage.md § macOS](docs/usage.md#macos) lists what
+differs from Linux. Intel Macs are untested.
+
+Windows is not supported: the code imports `std::os::unix` unconditionally.
+WSL2 on its Linux filesystem may work but is untested.
 
 ## Install
 
@@ -170,8 +171,24 @@ tar -xzf "$asset"
 "${asset%.tar.gz}/markrivet" --version
 ```
 
+```sh
+# macOS on Apple silicon (releases after v0.1.0)
+set -e
+asset=markrivet-aarch64-apple-darwin.tar.gz
+base=https://github.com/markrivetmd/markrivet/releases/latest/download
+curl -fLO "$base/$asset"
+curl -fLO "$base/SHA256SUMS"
+grep "  $asset\$" SHA256SUMS | shasum -a 256 -c
+tar -xzf "$asset"
+"${asset%.tar.gz}/markrivet" --version
+```
+
+The macOS binary is not notarized, so macOS stops one downloaded with a
+browser; [docs/usage.md § macOS](docs/usage.md#macos) says what to do.
+
 The release workflow builds and tests the binaries on x86_64 and aarch64
-Linux and runs each one through the walkthrough on glibc 2.34.
+Linux and on macOS 15, and runs each one through the walkthrough, the Linux
+ones on glibc 2.34.
 `gh attestation verify <archive> -R markrivetmd/markrivet` checks an
 archive's build provenance.
 
@@ -241,12 +258,11 @@ For a deliberate worker-count experiment, pass `-- --test-threads=N` to Cargo.
 Fixture roots and their sibling homes, pause directories and renamed roots live
 in an exclusively reserved container. The allocating test thread removes that
 container when it exits, including after a panic. Set `MARKRIVET_KEEP_FIXTURES=1`
-to keep debugging evidence; teardown prints each retained container path. On
-Linux, cleanup checks newer processes for fixture paths in their arguments,
-working directories, executables and open descriptors, including worker threads.
-A live process or an inspection failure keeps the container and prints the reason.
-Cleanup on other platforms keeps fixtures and reports that process inspection
-requires Linux.
+to keep debugging evidence; teardown prints each retained container path.
+Cleanup checks newer processes for fixture paths in their arguments, working
+directories, executables and open descriptors, and on Linux those of their
+worker threads. A live process or an inspection failure keeps the container and
+prints the reason.
 
 ## Layout
 
