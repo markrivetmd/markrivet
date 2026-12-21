@@ -194,6 +194,10 @@ fn a_git_whose_working_directory_was_removed_keeps_the_lock() {
     assert_eq!(code, 2, "{out}");
     assert_eq!(out["error"]["reason"], "process_unknown", "{out}");
     assert!(r.root.join(".git/index.lock").exists());
+    // Another repository's lock is not held by it.
+    let other = Repo::new("macos-lock-other-repo");
+    let elsewhere = other.stale_lock();
+    other.cleared(&elsewhere);
     stop(git);
     r.cleared(&request);
 }
