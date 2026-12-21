@@ -13,6 +13,11 @@ const PATH: &str = "history.md";
 const ID: &str = "abcdefgh";
 const A: &str = "## Queue\n<!-- stay:sectionA -->\n\n- [ ] first <!-- stay:abcdefgh subhash=sha256:000000000000 -->\n- [ ] sibling <!-- stay:sibling1 subhash=sha256:000000000000 -->\n";
 
+/// The git deadline of a test whose git is [`Store::script`]. Every call goes
+/// through Python, whose first start on macOS took 423 ms on an idle M1 and over
+/// 500 ms on a CI runner; only the call that hangs may run out of time.
+const SHIM_DEADLINE_MS: &str = "3000";
+
 struct Store {
     root: PathBuf,
     home: PathBuf,
@@ -689,7 +694,7 @@ os.execv('/usr/bin/git',['git']+sys.argv[1:])
         PATH,
         &[
             ("RIVET_TEST_GIT", script),
-            ("RIVET_TEST_GIT_DEADLINE_MS", "500".into()),
+            ("RIVET_TEST_GIT_DEADLINE_MS", SHIM_DEADLINE_MS.into()),
         ],
     );
     assert!(now.elapsed() < Duration::from_secs(10));
@@ -825,7 +830,7 @@ os.execv('/usr/bin/git',['git']+args)
                 PATH,
                 &[
                     ("RIVET_TEST_GIT", script),
-                    ("RIVET_TEST_GIT_DEADLINE_MS", "1000".into()),
+                    ("RIVET_TEST_GIT_DEADLINE_MS", SHIM_DEADLINE_MS.into()),
                 ],
             );
             assert!(out["history_tip"].is_null());
