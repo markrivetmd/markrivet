@@ -3373,7 +3373,7 @@ mod mac_scan {
             crate::fs::fault("lock_proc_self_fd")?;
             let root = platform::dir_path(project.root_fd())?;
             for pid in platform::all_pids()? {
-                if let Some(found) = look(pid, &root, key)? {
+                if let Some(found) = patiently(pid, &root, key)? {
                     return Ok(Some(found));
                 }
             }
@@ -3385,6 +3385,29 @@ mod mac_scan {
                 format!("cannot inspect processes for lock use: {error}"),
             ))
         })
+    }
+
+    /// How long a process that cannot be read is looked at again, as the
+    /// Linux scan does for one exiting: a git's stub hands over to the real
+    /// git, and an exiting process goes, well within it.
+    const PATIENCE: Duration = Duration::from_secs(2);
+
+    /// [`look`], again while the process cannot be read. One still unread
+    /// after [`PATIENCE`] is an unknown that keeps the lock.
+    fn patiently(
+        pid: libc::pid_t,
+        root: &std::path::Path,
+        key: (u64, u64),
+    ) -> std::io::Result<Option<(LockClearReason, String)>> {
+        let started = Instant::now();
+        loop {
+            match look(pid, root, key) {
+                Err(_) if started.elapsed() < PATIENCE => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                seen => return seen,
+            }
+        }
     }
 
     fn look(
@@ -3412,20 +3435,19 @@ mod mac_scan {
             Seen::Denied => None,
             Seen::Gone => return Ok(None),
         };
-        let (mut args, mut env) =
-            match platform::arguments(pid).map_err(|e| unread(e, "arguments"))? {
-                Seen::Read(found) => found,
-                Seen::Gone => return Ok(None),
-                Seen::Denied => match &exe {
-                    Some(exe) if !runs_git(exe) => return Ok(None),
-                    // A git whose arguments cannot be read keeps the lock.
-                    _ => {
-                        return Err(std::io::Error::other(format!(
-                            "process {pid}: the arguments of a git cannot be read"
-                        )));
-                    }
-                },
-            };
+        let (args, env) = match platform::arguments(pid).map_err(|e| unread(e, "arguments"))? {
+            Seen::Read(found) => found,
+            Seen::Gone => return Ok(None),
+            Seen::Denied => match &exe {
+                Some(exe) if !runs_git(exe) => return Ok(None),
+                // A git whose arguments cannot be read keeps the lock.
+                _ => {
+                    return Err(std::io::Error::other(format!(
+                        "process {pid}: the arguments of a git cannot be read"
+                    )));
+                }
+            },
+        };
         let git =
             exe.as_deref().is_some_and(runs_git) || args.first().is_some_and(|a| names_git(a));
         if !git {
@@ -3441,26 +3463,11 @@ mod mac_scan {
             }
         };
         // macOS withholds the environment of a protected process, such as the
-        // `/usr/bin/git` stub before it hands over to the real git. Looked at
-        // again until it is the real git, has gone, or a second has passed.
-        let mut waited = Duration::ZERO;
-        while env.is_empty() {
-            if waited >= Duration::from_secs(1) {
-                return Err(std::io::Error::other(format!(
-                    "process {pid}: the environment of a git cannot be read"
-                )));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-            waited += Duration::from_millis(20);
-            match platform::arguments(pid).map_err(|e| unread(e, "arguments"))? {
-                Seen::Read(found) => (args, env) = found,
-                Seen::Gone => return Ok(None),
-                Seen::Denied => {
-                    return Err(std::io::Error::other(format!(
-                        "process {pid}: the arguments of a git cannot be read"
-                    )));
-                }
-            }
+        // `/usr/bin/git` stub before it hands over to the real git.
+        if env.is_empty() {
+            return Err(std::io::Error::other(format!(
+                "process {pid}: the environment of a git cannot be read"
+            )));
         }
         let args: Vec<&[u8]> = args.iter().map(Vec::as_slice).collect();
         let env: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();
