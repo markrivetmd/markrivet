@@ -1,5 +1,5 @@
 name: release
-# Builds, tests and publishes the Linux release binaries.
+# Builds, tests and publishes the Linux and macOS release binaries.
 #
 # A pushed tag vX.Y.Z is the release path: every job runs, and `publish` creates
 # the GitHub release with the workflow's own token, as github-actions[bot]. The
@@ -13,13 +13,22 @@ name: release
 # workflow_dispatch from the browser. A dry run never publishes, even when
 # dispatched on a tag ref: `verify` sets release=true only for a tag push.
 #
-# The release build runs in an ubuntu:22.04 container, not on the runner. The
+# The Linux release build runs in an ubuntu:22.04 container, not on the runner. The
 # loader checks a binary's glibc version needs, and a build on the runner's
 # glibc 2.39 needs GLIBC_2.39, which Debian 12 and RHEL 9 refuse to load. Built
 # against glibc 2.35 the binary needs at most GLIBC_2.34; release-archive.sh
 # refuses one that needs more, and `floor` runs it on almalinux:9 (glibc 2.34).
-# `test` runs the suite natively on both architectures, outside a container, as
-# a non-root user in the debug profile the concurrency tests need.
+# `test` runs the suite natively on both Linux architectures and on Apple
+# silicon, outside a container, as a non-root user in the debug profile the
+# concurrency tests need.
+#
+# `build-macos` builds on the older macOS runner GitHub offers. The binary
+# declares macOS 11.0, Rust's default, but is run on nothing older than that
+# runner. It carries the linker's ad-hoc signature only: it is not signed with a
+# Developer ID and not notarized, and docs/usage.md says what that means for a
+# download.
+#
+# ARCHIVES is the one list of what a release holds, in LC_ALL=C order.
 #
 # Actions are pinned to commit ids and images to digests. No cache is restored:
 # a release build reads nothing another ref wrote. Event values reach scripts
@@ -34,6 +43,12 @@ on:
   workflow_dispatch:
 
 permissions: {}
+
+env:
+  ARCHIVES: >-
+    markrivet-aarch64-apple-darwin.tar.gz
+    markrivet-aarch64-unknown-linux-gnu.tar.gz
+    markrivet-x86_64-unknown-linux-gnu.tar.gz
 
 concurrency:
   group: release-${{ github.ref }}
@@ -113,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -242,21 +257,58 @@ jobs:
             { echo "::error::the binary prints '$got', not 'markrivet $VERSION $COMMIT'"; exit 1; }
           RIVET=$bin bash examples/tracker/walkthrough.sh
 
+  build-macos:
+    needs: verify
+    runs-on: macos-15
+    permissions:
+      contents: read
+    env:
+      TARGET: aarch64-apple-darwin
+      VERSION: ${{ needs.verify.outputs.version }}
+      COMMIT: ${{ needs.verify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout is the verified commit
+        run: '[ "$(git rev-parse --verify "HEAD^{commit}")" = "$COMMIT" ]'
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.98.1
+      - run: cargo build --locked --release -p markrivet-cli --bin markrivet
+      - run: bash tools/release-archive.sh "$TARGET" "$VERSION" "$COMMIT" dist
+      # What floor does for the Linux archives, on the machine that built this one.
+      - name: The archived binary
+        run: |
+          tar -xzf "dist/markrivet-$TARGET.tar.gz" -C "$RUNNER_TEMP"
+          bin=$RUNNER_TEMP/markrivet-$TARGET/markrivet
+          got=$("$bin" --version)
+          echo "$got"
+          [ "$got" = "markrivet $VERSION $COMMIT" ] ||
+            { echo "::error::the binary prints '$got', not 'markrivet $VERSION $COMMIT'"; exit 1; }
+          RIVET=$bin bash examples/tracker/walkthrough.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: markrivet-${{ env.TARGET }}
+          path: dist/markrivet-${{ env.TARGET }}.tar.gz
+          if-no-files-found: error
+
   assemble:
-    needs: [verify, test, floor]
+    needs: [verify, test, floor, build-macos]
     runs-on: ubuntu-24.04
     # Same-run artifacts only: no repository access.
     permissions: {}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: markrivet-*-linux-gnu
+          pattern: markrivet-*
           merge-multiple: true
           path: dist
       - name: Digests
         working-directory: dist
         run: |
-          expected=$'markrivet-aarch64-unknown-linux-gnu.tar.gz\nmarkrivet-x86_64-unknown-linux-gnu.tar.gz'
+          # shellcheck disable=SC2086 # ARCHIVES is a list of words
+          expected=$(printf '%s\n' $ARCHIVES)
           got=$(LC_ALL=C ls -A)
           [ "$got" = "$expected" ] || { echo "::error::dist holds: $(echo "$got" | paste -sd' ')"; exit 1; }
           sha256sum markrivet-*.tar.gz >SHA256SUMS
@@ -295,8 +347,9 @@ jobs:
           tag=$GITHUB_REF_NAME
           [ "v$VERSION" = "$tag" ] || fail "tag $tag is not v$VERSION"
           [[ $TAG_OBJECT =~ ^[0-9a-f]{40}$ ]] || fail "verify passed no tag object id"
-          expected=$'SHA256SUMS\nmarkrivet-aarch64-unknown-linux-gnu.tar.gz\nmarkrivet-x86_64-unknown-linux-gnu.tar.gz'
-          [ "$(cd dist && LC_ALL=C ls -A)" = "$expected" ] || fail "release-dist does not hold exactly the three files"
+          # shellcheck disable=SC2086 # ARCHIVES is a list of words
+          expected=$(printf '%s\n' SHA256SUMS $ARCHIVES)
+          [ "$(cd dist && LC_ALL=C ls -A)" = "$expected" ] || fail "release-dist does not hold exactly SHA256SUMS and $ARCHIVES"
           (cd dist && sha256sum -c SHA256SUMS)
       # Run here and again just before the release is published: the remote tag
       # must still be the exact tag object verify checked (persona tagger, name,
@@ -344,12 +397,14 @@ jobs:
           markrivet @VERSION@, built from commit @COMMIT@.
 
           Linux binaries for x86_64 and aarch64, for glibc 2.34 or later (Ubuntu 22.04,
-          Debian 12, RHEL 9 and their successors). Musl-based distributions such as
-          Alpine are not supported yet. The release workflow ran the test suite on both
-          architectures, and ran each binary below through the documented walkthrough on
-          glibc 2.34 on its own architecture.
+          Debian 12, RHEL 9 and their successors), and a macOS binary for Apple silicon.
+          There is none for musl-based distributions such as Alpine or for Intel Macs. The
+          release workflow ran the test suite on all three platforms and each binary below
+          through the documented walkthrough: the Linux ones on glibc 2.34, the macOS one
+          on macOS 15.
 
-          Download, check the digest and run (for aarch64, swap the name):
+          Download, check the digest and run (swap the name for another binary; on macOS
+          use `shasum -a 256 -c` for `sha256sum -c`):
 
               set -e
               asset=markrivet-x86_64-unknown-linux-gnu.tar.gz
@@ -360,25 +415,31 @@ jobs:
               tar -xzf "$asset"
               "${asset%.tar.gz}/markrivet" --version
 
+          The macOS binary is not notarized. curl's download runs; a browser marks its
+          download as quarantined and macOS then stops the binary. docs/usage.md says how
+          to clear the mark.
+
           Check the build provenance:
 
               gh attestation verify markrivet-x86_64-unknown-linux-gnu.tar.gz -R @REPO@
           EOF
           sed -i -e "s|@VERSION@|$VERSION|g" -e "s|@COMMIT@|$COMMIT|g" -e "s|@TAG@|$tag|g" \
             -e "s|@SERVER@|$GITHUB_SERVER_URL|g" -e "s|@REPO@|$GH_REPO|g" "$notes"
-          gh release create "$tag" --verify-tag --draft --title "markrivet $VERSION" --notes-file "$notes" \
-            dist/markrivet-x86_64-unknown-linux-gnu.tar.gz dist/markrivet-aarch64-unknown-linux-gnu.tar.gz dist/SHA256SUMS
+          # shellcheck disable=SC2086 # ARCHIVES is a list of words
+          (cd dist && gh release create "$tag" --verify-tag --draft --title "markrivet $VERSION" \
+            --notes-file "$notes" $ARCHIVES SHA256SUMS)
           export TAG=$tag
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
             --jq '.[] | select(.tag_name == env.TAG) | "\(.id) \(.draft)"' >"$RUNNER_TEMP/after"
           { [ "$(grep -c . "$RUNNER_TEMP/after")" = 1 ] && grep -q ' true$' "$RUNNER_TEMP/after"; } ||
             fail "expected one draft for $tag, found: $(paste -sd' ' "$RUNNER_TEMP/after")"
           read -r id _ <"$RUNNER_TEMP/after"
-          # The draft holds exactly the three files, each byte-identical to the local one.
+          # The draft holds exactly those files, each byte-identical to the local one.
           gh api "repos/$GH_REPO/releases/$id" --jq '.assets[] | "\(.name) \(.size) \(.state) \(.id)"' |
             LC_ALL=C sort >"$RUNNER_TEMP/assets"
           cat "$RUNNER_TEMP/assets"
-          want=$(cd dist && for f in SHA256SUMS markrivet-aarch64-unknown-linux-gnu.tar.gz markrivet-x86_64-unknown-linux-gnu.tar.gz; do
+          # shellcheck disable=SC2086 # ARCHIVES is a list of words
+          want=$(cd dist && for f in SHA256SUMS $ARCHIVES; do
             echo "$f $(stat -c %s "$f") uploaded"; done)
           [ "$(cut -d' ' -f1-3 "$RUNNER_TEMP/assets")" = "$want" ] || fail "the draft's assets differ from dist"
           while read -r name _ _ asset; do
