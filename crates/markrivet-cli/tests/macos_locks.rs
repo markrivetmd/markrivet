@@ -209,3 +209,34 @@ fn a_git_whose_working_directory_was_removed_keeps_the_lock() {
     stop(git);
     r.cleared(&request);
 }
+
+/// A process whose program was deleted while it runs, as an application that
+/// updates itself leaves one, has no path. It is judged by the name it was
+/// started under: a git keeps the lock, and anything else does not.
+#[test]
+fn a_process_whose_program_was_deleted_is_judged_by_its_name() {
+    let _turn = turn();
+    let r = Repo::new("macos-lock-gone-program");
+    let request = r.stale_lock();
+    // `argv[0]` never names git here, so the program's own name decides.
+    for (name, argv0, keeps) in [("git", "helper", true), ("helper", "helper", false)] {
+        let program = r.home.join(name);
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let child = Command::new(&program)
+            .arg0(argv0)
+            .args(["--exact", "stands_in_for_a_git", "--ignored"])
+            .current_dir(&r.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        settle();
+        std::fs::remove_file(&program).unwrap();
+        if keeps {
+            r.refused(&request, "live_git_process");
+        } else {
+            r.cleared(&request);
+        }
+        stop(child);
+    }
+}

@@ -3439,7 +3439,7 @@ listed and refused. The veto does not see what such a process holds open.
 On macOS the veto asks the kernel for the same facts through `libproc` and
 `KERN_PROCARGS2`, and the rule is the same: a process holding the file open or a
 git working in the repository keeps the lock, and so does a git that cannot be
-read. It differs in four ways:
+read. It differs in five ways:
 
 - it passes over a process that has exited, and one whose descriptors or
   arguments the kernel hides when its program can be read and is not a git.
@@ -3449,6 +3449,8 @@ read. It differs in four ways:
 - a git whose working directory was deleted cannot be placed, so it keeps every
   lock as `process_unknown`, whichever repository it was in, until it ends. The
   refusal names the process;
+- a process whose program was deleted or replaced while it runs, as by an
+  upgrade, is judged by the file name it was started under;
 - a process that cannot be read is looked at again for up to 2 seconds.
 
 The Linux scan reads `/proc/<pid>` only. What it finds missing or cannot read counts

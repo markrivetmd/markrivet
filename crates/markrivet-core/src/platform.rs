@@ -456,17 +456,53 @@ pub(crate) fn open_files(pid: libc::pid_t) -> std::io::Result<Seen<Vec<(u64, u64
     Ok(Seen::Read(files))
 }
 
-/// The path a process was started from.
+/// The path of a process's program, or its name alone once the file is deleted
+/// or replaced, as an application updating itself does: it has no path then.
 #[cfg(target_os = "macos")]
 pub(crate) fn executable(pid: libc::pid_t) -> std::io::Result<Seen<PathBuf>> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: a writable buffer of the given length.
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     if n <= 0 {
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            return started_name(pid);
+        }
         return proc_error(pid);
     }
     buf.truncate(n as usize);
     Ok(Seen::Read(PathBuf::from(OsStr::from_bytes(&buf))))
+}
+
+/// The file name a process was started under, cut to the kernel's 16 bytes. The
+/// kernel keeps it from the start and gives it for every user's processes.
+#[cfg(target_os = "macos")]
+fn started_name(pid: libc::pid_t) -> std::io::Result<Seen<PathBuf>> {
+    // SAFETY: integers and a byte array, for which all-zero is valid.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    // SAFETY: a writable buffer of the given length.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if n != size {
+        return proc_error(pid);
+    }
+    let name: Vec<u8> = info
+        .pbsi_comm
+        .iter()
+        .map(|c| c.to_ne_bytes()[0])
+        .take_while(|b| *b != 0)
+        .collect();
+    if name.is_empty() {
+        return Err(std::io::Error::other("its file is gone and it has no name"));
+    }
+    Ok(Seen::Read(PathBuf::from(OsStr::from_bytes(&name))))
 }
 
 /// A process's working directory.
