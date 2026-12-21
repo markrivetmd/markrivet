@@ -19,10 +19,6 @@ markstay = "=0.15.0"
 sha2 = "0.10"
 libc = "0.2"
 
-# macOS is refused at compile time until it is supported; this cfg lets its port build.
-[workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(markrivet_macos_preview)"] }
-
 # Diagnostics are owned, serialisable and only built on refusal paths.
 [workspace.lints.clippy]
 result_large_err = "allow"

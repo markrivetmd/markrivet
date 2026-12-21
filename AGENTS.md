@@ -65,8 +65,8 @@ When code and docs disagree, one of them is a bug; fix it in the same change.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-# macOS is not supported yet; its port must keep compiling (rustup target add aarch64-apple-darwin)
-RUSTFLAGS='--cfg markrivet_macos_preview' CARGO_TARGET_DIR=target/mac \
+# the macOS code, checked from Linux (rustup target add aarch64-apple-darwin)
+CARGO_TARGET_DIR=target/mac \
   cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
 cargo test --workspace
 # benchmark generator tests, in the venv from benchmark/README.md
