@@ -2481,6 +2481,18 @@ fn layout(repo: &Repo, project: &Project, config: &Config) -> Option<String> {
     if !same {
         return Some("the project root is not the work tree's top level".into());
     }
+    match open_dir_at(project.root_fd(), c".git")
+        .and_then(|dir| platform::stable_inodes(dir.as_raw_fd()))
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return Some(
+                ".git is on an exFAT or FAT volume, where macOS changes a lock file's inode number"
+                    .into(),
+            );
+        }
+        Err(e) => return Some(format!("the volume holding .git cannot be read: {e}")),
+    }
     if let Some(w) = config.get("core.worktree") {
         return Some(format!(
             "core.worktree is set ({})",

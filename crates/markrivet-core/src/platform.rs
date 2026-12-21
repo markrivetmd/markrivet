@@ -280,6 +280,28 @@ pub(crate) fn unlisted_metadata(file: RawFd) -> std::io::Result<Option<&'static 
     }
 }
 
+/// Whether a file on the volume holding this descriptor keeps its inode number
+/// when it is written to. macOS makes one up for an empty file on exFAT or FAT
+/// and gives another once it has content, so a lock file created empty there
+/// is not recognised again.
+pub(crate) fn stable_inodes(file: RawFd) -> std::io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = file;
+        Ok(true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a zeroed statfs is a valid out-parameter.
+        let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a held descriptor and an owned out-parameter.
+        check(unsafe { libc::fstatfs(file, &mut volume) })?;
+        // SAFETY: the kernel NUL-terminates the type name within its array.
+        let kind = unsafe { CStr::from_ptr(volume.f_fstypename.as_ptr()) };
+        Ok(!matches!(kind.to_bytes(), b"exfat" | b"msdos"))
+    }
+}
+
 /// What one read of another process found.
 #[cfg(target_os = "macos")]
 #[derive(Debug)]
