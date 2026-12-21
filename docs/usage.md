@@ -99,10 +99,12 @@ xattr -d com.apple.quarantine markrivet-aarch64-apple-darwin/markrivet
 
 What differs from Linux:
 
-- **Volumes.** APFS is what the tests run on. On an exFAT volume a write to an
-  existing file works. `create` is refused with `io`, since exFAT has no rename
-  that refuses to replace. On exFAT and FAT nothing is committed: commit mode
-  reports `unsupported_layout` ([§ Preflight](#preflight)).
+- **Volumes.** The tests run on APFS, and one of them on exFAT. On an exFAT
+  volume a write to an existing file works, and `create` is refused with `io`,
+  since exFAT has no rename that refuses to replace. In a repository whose
+  `.git` is on exFAT or FAT, commit mode commits nothing: a write lands
+  uncommitted as `unsupported_layout`, or with `on_dirty: refuse` is refused
+  with `commit_refused` ([§ Preflight](#preflight)).
 - **Spelling.** A default volume opens `notes/a.md` for a file stored as
   `Notes/a.md`; Rivet refuses such a path ([§ Protocol](#protocol)).
 - **Metadata.** A replacement carries extended attributes, the access control
@@ -2553,7 +2555,7 @@ What this does and does not promise:
   so. A `.#<name>` that cannot be read as `USER@HOST.PID[:BOOT]` is refused
   too, naming the lock. Unlike Emacs,
   Rivet does not compare the boot field or any other clock: a clock step
-  moves `/proc/stat`'s boot time and leaves the lock's fields where they
+  moves the boot time Linux gives in `/proc/stat` and leaves the lock's fields where they
   were, and Emacs's boot source (utmp, a file's mtime) can already sit tens
   of seconds from the kernel's. Not covered: Emacs with `create-lockfiles`
   off or `lock-file-name-transforms` set, an Emacs in another pid namespace
@@ -3387,8 +3389,9 @@ nothing else is using the repository first. Any other lock file is reported
 and left for you to remove.
 
 The veto, which every lock removal applies, keeps a lock when a process holds
-the file open, when a git process works in the repository, or when `/proc`
-cannot be inspected. A process is a git when `/proc/<pid>/exe` or its
+the file open, when a git process works in the repository, or when processes
+cannot be inspected. This is how it reads them on Linux; macOS is described
+below. A process is a git when `/proc/<pid>/exe` or its
 `argv[0]` names `git` or `git-*`. So a git whose binary was removed, replaced
 or renamed while it runs, as by an upgrade, still counts, although `exe` then
 ends in ` (deleted)` or carries the new name. It works in the repository when

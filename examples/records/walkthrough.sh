@@ -20,7 +20,9 @@ C=bundle/metrics/shelf-turnover.md
 step() { printf '\n== %s\n' "$*"; }
 expect() { jq -e "$1" >/dev/null || { echo "unexpected result for: $1" >&2; exit 1; }; }
 body() { sed -n '/^# /,$p' "$1"; }
-digest() { find bundle -type f | sort | xargs sha256sum; }
+# Not every macOS has sha256sum, nor every Linux shasum.
+if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
+digest() { find bundle -type f | sort | xargs "${sha[@]}"; }
 
 step "0. Diagnose the records; the index and the log are excluded"
 echo '{"collection": "concepts"}' | "$rivet" doctor | expect '.ok and .complete

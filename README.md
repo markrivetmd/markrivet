@@ -143,7 +143,7 @@ build with; per-write commits and history need git 2.36 or later.
 
 On macOS, Rivet works on APFS volumes, case-insensitive ones included. On an
 exFAT volume it changes existing files but does not create new ones, and it
-makes no commits. [docs/usage.md § macOS](docs/usage.md#macos) lists what
+makes no commits in a repository there. [docs/usage.md § macOS](docs/usage.md#macos) lists what
 differs from Linux. Intel Macs are untested.
 
 Windows is not supported: the code imports `std::os::unix` unconditionally.
@@ -262,7 +262,7 @@ to keep debugging evidence; teardown prints each retained container path.
 Cleanup checks newer processes for fixture paths in their arguments, working
 directories, executables and open descriptors, and on Linux those of their
 worker threads. A live process or an inspection failure keeps the container and
-prints the reason.
+prints the reason; on macOS a process the system hides is passed over.
 
 ## Layout
 
