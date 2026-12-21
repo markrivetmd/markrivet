@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use serde_json::{Value, json};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -94,6 +95,12 @@ fn stop(mut child: Child) {
     let _ = child.wait();
 }
 
+#[test]
+#[ignore = "run as a git's stand-in by the removed-directory test"]
+fn stands_in_for_a_git() {
+    std::thread::sleep(std::time::Duration::from_secs(30));
+}
+
 /// Wait until a child has opened what it was started to hold.
 fn settle() {
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -160,18 +167,23 @@ fn a_git_naming_the_repository_by_another_spelling_keeps_the_lock() {
 }
 
 /// A git whose working directory is removed under it is still somewhere: the
-/// lock stays until it ends. Real git moves to the top of its repository, so a
-/// process named as a git (`git-*`) that stays in `sub` stands in for one.
+/// lock stays until it ends. Real git moves to the top of its repository, so
+/// this test binary, started under a git's name, stays in `sub` in its place.
+/// (An Apple binary such as `sleep` would not do: macOS hides a protected
+/// process's environment, and the scan keeps every lock for a git it cannot
+/// read.)
 #[test]
 fn a_git_whose_working_directory_was_removed_keeps_the_lock() {
     let r = Repo::new("macos-lock-gone-cwd");
     let request = r.stale_lock();
     let sub = r.root.join("sub");
     std::fs::create_dir(&sub).unwrap();
-    let git = Command::new("bash")
-        .args(["-c", "exec -a git-fixture sleep 30"])
+    let git = Command::new(std::env::current_exe().unwrap())
+        .arg0("git-fixture")
+        .args(["--exact", "stands_in_for_a_git", "--ignored"])
         .current_dir(&sub)
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .spawn()
         .unwrap();
     settle();
