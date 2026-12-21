@@ -160,32 +160,27 @@ fn a_git_naming_the_repository_by_another_spelling_keeps_the_lock() {
 }
 
 /// A git whose working directory is removed under it is still somewhere: the
-/// lock stays until it ends.
+/// lock stays until it ends. Real git moves to the top of its repository, so a
+/// process named as a git (`git-*`) that stays in `sub` stands in for one.
 #[test]
 fn a_git_whose_working_directory_was_removed_keeps_the_lock() {
     let r = Repo::new("macos-lock-gone-cwd");
     let request = r.stale_lock();
     let sub = r.root.join("sub");
     std::fs::create_dir(&sub).unwrap();
-    let git = Command::new("git")
-        .args(["cat-file", "--batch"])
+    let git = Command::new("bash")
+        .args(["-c", "exec -a git-fixture sleep 30"])
         .current_dir(&sub)
-        .env("HOME", &r.home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdin(Stdio::null())
         .spawn()
         .unwrap();
     settle();
+    // Inside the repository by its working directory alone.
+    r.refused(&request, "live_git_process");
     std::fs::remove_dir(&sub).unwrap();
     let (code, out) = r.run("commit-pending", request.clone());
     assert_eq!(code, 2, "{out}");
-    assert!(
-        matches!(
-            out["error"]["reason"].as_str(),
-            Some("live_git_process" | "process_unknown")
-        ),
-        "{out}"
-    );
+    assert_eq!(out["error"]["reason"], "process_unknown", "{out}");
     assert!(r.root.join(".git/index.lock").exists());
     stop(git);
     r.cleared(&request);
