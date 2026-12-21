@@ -8,6 +8,15 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+/// The removed-directory test's git keeps every lock while it runs, so these
+/// tests take turns.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 struct Repo {
     root: PathBuf,
     home: PathBuf,
@@ -108,6 +117,7 @@ fn settle() {
 
 #[test]
 fn a_process_holding_the_lock_open_keeps_it() {
+    let _turn = turn();
     let r = Repo::new("macos-lock-held");
     let request = r.stale_lock();
     let holder = Command::new("sh")
@@ -125,6 +135,7 @@ fn a_process_holding_the_lock_open_keeps_it() {
 /// of its path (`/System/Volumes/Data/...`) or a relative `-C`.
 #[test]
 fn a_git_naming_the_repository_by_another_spelling_keeps_the_lock() {
+    let _turn = turn();
     let r = Repo::new("macos-lock-git");
     let request = r.stale_lock();
     let data = Path::new("/System/Volumes/Data").join(r.root.strip_prefix("/").unwrap());
@@ -174,6 +185,7 @@ fn a_git_naming_the_repository_by_another_spelling_keeps_the_lock() {
 /// read.)
 #[test]
 fn a_git_whose_working_directory_was_removed_keeps_the_lock() {
+    let _turn = turn();
     let r = Repo::new("macos-lock-gone-cwd");
     let request = r.stale_lock();
     let sub = r.root.join("sub");
@@ -194,10 +206,6 @@ fn a_git_whose_working_directory_was_removed_keeps_the_lock() {
     assert_eq!(code, 2, "{out}");
     assert_eq!(out["error"]["reason"], "process_unknown", "{out}");
     assert!(r.root.join(".git/index.lock").exists());
-    // Another repository's lock is not held by it.
-    let other = Repo::new("macos-lock-other-repo");
-    let elsewhere = other.stale_lock();
-    other.cleared(&elsewhere);
     stop(git);
     r.cleared(&request);
 }

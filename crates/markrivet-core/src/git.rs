@@ -3495,25 +3495,6 @@ mod mac_scan {
         Ok(false)
     }
 
-    /// Whether the nearest directory still there above a removed one is `root`
-    /// or below it. The kernel can leave out the start of a path too long to
-    /// give whole, and nothing of such a path is there but `/`, so reaching
-    /// `/` says nothing and is an error.
-    fn left_under(path: &std::path::Path, root: (u64, u64)) -> std::io::Result<bool> {
-        for dir in path.ancestors().skip(1) {
-            if dir == std::path::Path::new("/") {
-                break;
-            }
-            match under(dir, root) {
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
-                found => return found,
-            }
-        }
-        Err(std::io::Error::other(
-            "its removed working directory cannot be placed",
-        ))
-    }
-
     /// [`targets`] on values already read.
     fn works_in(
         cwd: &std::path::Path,
@@ -3523,20 +3504,12 @@ mod mac_scan {
     ) -> std::io::Result<bool> {
         use std::os::unix::fs::MetadataExt;
         let root = std::fs::metadata(root).map(|m| (m.dev(), m.ino()))?;
-        match under(cwd, root) {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
-            // Removed under a live git: it still counts as inside when the
-            // nearest directory left above it is, as the Linux scan reads the
-            // path the process had. Without a path, that is unknown.
-            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
-                if !cwd.is_absolute() || left_under(cwd, root)? {
-                    return Err(std::io::Error::other(
-                        "its working directory was removed inside this repository, or is unknown",
-                    ));
-                }
-            }
-            Err(e) => return Err(e),
+        // A live process is somewhere. A working directory that no longer
+        // resolves, as one removed under it, cannot be placed: the path the
+        // kernel gives can be stale after a rename, or cut short. So it keeps
+        // the lock, whatever repository it was in, until that git ends.
+        if under(cwd, root)? {
+            return Ok(true);
         }
         let inside = |value: &[u8]| under(&cwd.join(OsStr::from_bytes(value)), root);
         let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
