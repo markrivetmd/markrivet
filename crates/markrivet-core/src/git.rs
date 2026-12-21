@@ -3496,15 +3496,22 @@ mod mac_scan {
     }
 
     /// Whether the nearest directory still there above a removed one is `root`
-    /// or below it.
+    /// or below it. The kernel can leave out the start of a path too long to
+    /// give whole, and nothing of such a path is there but `/`, so reaching
+    /// `/` says nothing and is an error.
     fn left_under(path: &std::path::Path, root: (u64, u64)) -> std::io::Result<bool> {
         for dir in path.ancestors().skip(1) {
+            if dir == std::path::Path::new("/") {
+                break;
+            }
             match under(dir, root) {
                 Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
                 found => return found,
             }
         }
-        Ok(false)
+        Err(std::io::Error::other(
+            "its removed working directory cannot be placed",
+        ))
     }
 
     /// [`targets`] on values already read.
