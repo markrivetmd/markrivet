@@ -3497,12 +3497,10 @@ mod mac_scan {
     ) -> std::io::Result<bool> {
         use std::os::unix::fs::MetadataExt;
         let root = std::fs::metadata(root).map(|m| (m.dev(), m.ino()))?;
-        match under(cwd, root) {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
-            // The directory is gone, or was never there.
-            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
-            Err(e) => return Err(e),
+        // A live process is somewhere: a working directory that no longer
+        // resolves, as one removed under it, keeps the lock.
+        if under(cwd, root)? {
+            return Ok(true);
         }
         let inside = |value: &[u8]| under(&cwd.join(OsStr::from_bytes(value)), root);
         let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {

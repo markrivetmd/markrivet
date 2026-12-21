@@ -127,7 +127,7 @@ fn sleeper(r: &Repo, marker: &str) -> String {
 }
 
 #[test]
-fn a_helper_launched_git_keeps_its_pid_and_dies_with_rivet() {
+fn a_helper_launched_git_keeps_its_pid_and_ends_with_rivet() {
     let r = Repo::new("helper-pid");
     let git = sleeper(&r, "git.pid");
     let pause = Pause::new(&r.root, "git_spawned");

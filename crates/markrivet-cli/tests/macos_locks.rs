@@ -158,3 +158,35 @@ fn a_git_naming_the_repository_by_another_spelling_keeps_the_lock() {
     }
     r.cleared(&request);
 }
+
+/// A git whose working directory is removed under it is still somewhere: the
+/// lock stays until it ends.
+#[test]
+fn a_git_whose_working_directory_was_removed_keeps_the_lock() {
+    let r = Repo::new("macos-lock-gone-cwd");
+    let request = r.stale_lock();
+    let sub = r.root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let git = Command::new("git")
+        .args(["cat-file", "--batch"])
+        .current_dir(&sub)
+        .env("HOME", &r.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    settle();
+    std::fs::remove_dir(&sub).unwrap();
+    let (code, out) = r.run("commit-pending", request.clone());
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        matches!(
+            out["error"]["reason"].as_str(),
+            Some("live_git_process" | "process_unknown")
+        ),
+        "{out}"
+    );
+    assert!(r.root.join(".git/index.lock").exists());
+    stop(git);
+    r.cleared(&request);
+}

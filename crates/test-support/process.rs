@@ -275,7 +275,11 @@ pub mod macos {
                 return Err(error());
             }
             let count = got as usize / entry;
-            // SAFETY: the kernel filled `count` entries.
+            assert!(
+                count <= capacity,
+                "the kernel reported more than the buffer holds"
+            );
+            // SAFETY: the kernel filled `count` entries, which fit.
             unsafe { fds.set_len(count) };
             if count < capacity {
                 return Ok(fds);

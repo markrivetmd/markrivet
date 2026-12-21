@@ -1673,7 +1673,7 @@ exec git "$@""#))
         };
         child.kill().unwrap();
         child.wait().unwrap();
-        git_died_with_rivet(helper);
+        git_ended_with_rivet(helper);
         pid
     }
 
@@ -1709,12 +1709,11 @@ fn wait_text(path: &Path) -> String {
     }
 }
 
-/// Exited, disappeared, or no longer the recorded process.
 /// Rivet was just killed while `helper`, its git child, ran. On Linux the
 /// child dies with it (`PR_SET_PDEATHSIG`). macOS has no such signal: there
 /// the child must still run, and the test ends its process group itself, as
 /// a person would, before recovery looks for live git.
-fn git_died_with_rivet(helper: markrivet_core::git::GitChild) {
+fn git_ended_with_rivet(helper: markrivet_core::git::GitChild) {
     #[cfg(target_os = "macos")]
     {
         let pid = helper.pid.expect("a running git child");
@@ -2577,7 +2576,7 @@ fn proc_lock_fixture(name: &str) -> (Store, Value, String) {
     let mut writer = writer;
     writer.kill().unwrap();
     writer.wait().unwrap();
-    git_died_with_rivet(helper);
+    git_ended_with_rivet(helper);
 
     let out = s.recover(json!({}), &[]);
     let op = one_result(&out)["op"].clone();
