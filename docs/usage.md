@@ -2239,9 +2239,11 @@ the item's dropped stays deleted. A hand edit that changes the text around
 another stay (deleting a marker glued between two code spans joins their
 backtick runs) can expose one more refusal, which `adopt_stay` names when it
 refuses. A skipped item's stay does not count
-as its list's container stay, so when stamp mints any item in the list it also
-mints the container, and adopting afterwards ends where a fresh stamp would. A
-list whose every unstamped item is skipped gets no container stay.
+as its list's container stay, so when stamp mints any item in a list without
+one it also mints the container, and adopting afterwards ends where a fresh
+stamp would. A container stay the list already has does count, even one that
+repeats a skipped item's id. A list whose every unstamped item is skipped gets
+no container stay.
 
 A §3.4 refusal carries a `blocker` naming the character that caused it:
 
