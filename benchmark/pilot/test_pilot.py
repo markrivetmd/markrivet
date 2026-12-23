@@ -1163,9 +1163,10 @@ def test_orientation_subset() -> None:
     # Request transports name verify-delete only to explain its larger byte limit.
     # Writing adds set-key-fields beside the other omitted key operations;
     # the list remains a protocol inventory, with no next-step pointer.
-    # Writing adds stamp-list to the same list, and Selectors names stamp_list
-    # among the writes that take a position; neither line sends an agent to it.
-    reviewed = {"engine": "60894e3742b8c2fd", "minimal": "746769c2ecea9f30",
+    # Writing adds drop-stay and stamp-list to the same list, and Selectors
+    # names stamp_list among the writes that take a position; neither line
+    # sends an agent to one.
+    reviewed = {"engine": "9475c1a36615d133", "minimal": "746769c2ecea9f30",
                 "minimal-find": "5ac970dfad6d5ccf"}
     saved = pilot.FULL_GUIDE
     try:

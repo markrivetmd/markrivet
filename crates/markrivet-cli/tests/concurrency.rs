@@ -26,6 +26,9 @@ mod guarded_adopt;
 #[path = "concurrency/refresh.rs"]
 mod refresh;
 
+#[path = "concurrency/stays.rs"]
+mod stays;
+
 #[cfg(target_os = "linux")]
 #[path = "concurrency/label.rs"]
 mod label;

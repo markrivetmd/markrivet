@@ -691,6 +691,7 @@ pub(crate) enum Expectation {
     },
     Move(Box<super::move_intent::MoveIntent>),
     Refresh(Box<super::refresh::RefreshIntent>),
+    DropStay(Box<super::stays::DropIntent>),
     /// One container stay minted for `list`.
     StampList {
         list: usize,
@@ -728,6 +729,9 @@ impl Expectation {
         }
         if let Self::Refresh(r) = self {
             return r.validate(doc, splices);
+        }
+        if let Self::DropStay(d) = self {
+            return d.validate(doc, splices);
         }
         let text = |span: Span| {
             splices
@@ -921,7 +925,9 @@ impl Expectation {
             Self::Frontmatter { k, .. }
             | Self::DeletedKey { k, .. }
             | Self::SetKeyYaml { k, .. } => Target::FrontmatterKey(*k),
-            Self::NewKey { .. } | Self::AddKeyYaml { .. } | Self::Record(_) => Target::Document,
+            Self::NewKey { .. } | Self::AddKeyYaml { .. } | Self::Record(_) | Self::DropStay(_) => {
+                Target::Document
+            }
             Self::AppendKeyItem { k, .. } => k.map_or(Target::Document, Target::FrontmatterKey),
             Self::InsertedItem { list, .. }
             | Self::Adoption { list, .. }
@@ -1127,6 +1133,7 @@ impl Expectation {
             }
             Self::Move(m) => return m.allowed(doc),
             Self::Refresh(r) => return r.allowed(doc),
+            Self::DropStay(d) => return d.allowed(doc),
             Self::StampList { list, .. } => {
                 vec![point(doc.blocks[doc.lists[*list].block].span.end)]
             }
@@ -1444,6 +1451,7 @@ impl Expectation {
             }
             Self::Move(m) => return m.declare(doc, change),
             Self::Refresh(r) => return r.declare(doc, change),
+            Self::DropStay(d) => return d.declare(doc, change),
             Self::InsertedSection { .. } | Self::Append { .. } | Self::NewList { .. } => {}
             Self::Fields { .. } => unreachable!(),
         }
@@ -2035,6 +2043,7 @@ impl Expectation {
             }
             Self::Move(m) => m.check(doc, c, map),
             Self::Refresh(r) => r.check(doc, c, map),
+            Self::DropStay(d) => d.check(doc, c, map),
             Self::StampList { list, id } => super::stays::check_stamped(doc, c, map, list, &id),
             Self::Fields { inner, fields } => {
                 inner.check(doc, c, map)?;

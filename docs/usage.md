@@ -1016,7 +1016,7 @@ was **already** stale before this write, and lists each one.
 
 `set`, `insert`, `delete`, `stamp`, `update-item`, `insert-item`, `append`,
 `add-key`, `set-key-field`, `set-key-fields`, `delete-key`, `append-key-item`,
-`rejoin`, `adopt-stay`, `stamp-list`, `replace-in-section` and
+`rejoin`, `adopt-stay`, `drop-stay`, `stamp-list`, `replace-in-section` and
 `remove-paragraph-in-section` are the same request
 with one op: put the op's fields beside `path`. `message` and `session` matter
 only in commit mode ([§ Git](#git)); a message line using the trailer keys
@@ -2075,8 +2075,86 @@ id (the list's). Refused: an id no marker or more than one marker carries
 (`missing_selector`, `ambiguous_selector`); a marker with a digest or other
 attributes (`unsupported_syntax`); one in a nested item or on the list's own
 marker line (`invalid_request`); an item that already has Rivet's stay
-(`unsupported_syntax`: drop the hand-written one instead); and a marker
+(`unsupported_syntax`: drop the hand-written one with
+[`drop_stay`](#drop_stay) instead); and a marker
 behind a `<` or backslash in the list (`stamp_refused`).
+
+### `drop_stay`
+
+```json
+{"op": "drop_stay", "id": "handID01", "guard": "<document revision>"}
+```
+
+Removes one stay marker and the space it leaves behind. The guard is the
+document revision `map` returns: what makes a drop safe is the rest of the file
+(another copy of the id, another stay on the unit), so any change since the read
+refuses. It is the only op in its write (`invalid_request` otherwise), and takes
+the usual `preview`, `message` and `session`.
+
+The id must be carried once, by a marker with nothing but the id and at most one
+plain digest of each kind. Nothing but other stay markers may follow it on its line.
+It must be one of these:
+
+| Where the marker is | Dropped when |
+| --- | --- |
+| it names no unit: nothing is above it, or it is a `subhash` marker on a line of markers | always |
+| a section's, block's or item's own stay | the unit keeps another stay |
+| on a list's own marker line | the list keeps another container stay |
+| inside a list item, bare (`<!-- stay:<id> -->`, typed by hand) | the item keeps its own child stay |
+| inside a list item, with a digest (a list's stay that strayed in) | the item has its own child stay, the list keeps another container stay, and the marker ends a line of text |
+
+A stay counts as kept when its id names exactly that unit and nothing else: not
+one carried twice, nor one a heading's `{#id}` contradicts or another heading's
+claims. A list's bare marker inside an item is not a container stay.
+
+| Refused, with the file byte-identical | Code |
+| --- | --- |
+| no live marker has the id | `missing_selector` |
+| the id is carried twice, or a heading's `{#id}` claims it, so it would outlive its marker | `duplicate_id` |
+| the marker's exact text occurs elsewhere in the file, in code included | `ambiguous_selector` |
+| other attributes | `unsupported_syntax` |
+| the file holds raw HTML besides comments (below) | `unsupported_syntax` |
+| text follows the marker on its line, in a table cell too | `unsupported_syntax` |
+| the stay is its unit's only one: an address, not a duplicate | `invalid_request` |
+| bare, in an item with no stay of its own (`adopt_stay` makes it the item's) | `invalid_request` |
+| a list's digest-carrying stay alone on its line inside an item | `unsupported_syntax` |
+| a `subhash` marker inside a block that Rivet does not address (a nested item's, a table row's): another markstay reader may | `unsupported_syntax` |
+| the drop would change anything else | `invalid_content` |
+
+A marker alone on its line goes with the line. After a space it goes with that
+space, and at the start of a line with the space after it. Nothing else may
+change: no other byte, no other marker, block, list item, section or diagnostic,
+nothing in the rendered page but the comment, and no typed field of the item beyond
+the marker's own text. So a drop that would join two paragraphs, lists or list
+items is refused.
+
+No digest is rewritten either, and `evidence_refreshed` is 0: a drop that would
+change the digest of a unit that keeps a stay is refused. That happens when the
+marker is alone on a line inside an item with more of the item below it. Remove
+such a line by hand, then `refresh` the stays it leaves stale.
+
+The page is compared as three readers see it: the dialect Rivet writes (CommonMark
+with task lists), GitHub, and GitHub Flavored Markdown as its specification has it,
+which has tables, strikethrough and bare links but not GitHub's footnotes, alerts,
+maths and heading anchors. So a drop is refused where a file reads as plain text to
+Rivet and differently to a GitHub reader: after the last `|` of a table row, where
+the text above a `| - | - |` line can become a table; on a heading's own line, where
+GitHub's anchor for the heading changes; and inside an image's alt text or maths,
+where the marker shows as text. The message says which reading would change.
+
+A file that holds any raw HTML besides comments in either dialect, in its
+frontmatter too, takes no drop at all: a tag can hold the marker in its own text,
+show the spaces a page collapses or hide what follows, from anywhere in the file.
+A placeholder such as `<id>` in prose counts;
+the message names the line of the first, and putting it in backticks clears it. A
+comment a browser ends before the parser does (one that opens `<!-->` or `<!--->`,
+or holds `--!>`) counts too.
+
+For a duplicate, `id` and `revision` in the result name the stay that remains and
+its unit's guard; for debris both are absent. The dropped id is listed under
+`dropped`, and each remaining mention of it under `dangling_citations`, in a
+preview too. A mention does not refuse the drop: Rivet sees bound files only, so
+whether a citation elsewhere matters is the caller's call.
 
 ### `stamp_list`
 

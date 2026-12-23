@@ -17,18 +17,32 @@ pub(crate) enum ParseMode {
     /// `Inspection` plus strikethrough, for [`text_runs`] only.
     TextRuns,
     LinkReport,
+    /// GitHub Flavored Markdown as its specification has it, for [`raw_html`] and
+    /// [`page_less`] only.
+    Gfm,
+    /// `Gfm` with what GitHub adds when it shows a file: footnotes, alerts, maths and
+    /// heading anchors. The two read some files differently.
+    GitHub,
 }
 
 /// Keep every parse used for planning, extraction and verification on the same
 /// dialect. `LinkReport` alone turns `autolink` on, so bare URLs count as links;
 /// only [`link_targets`] reads it, and no guard, plan or verification does. The
-/// same holds for `TextRuns`, which alone turns `strikethrough` on.
+/// same holds for `TextRuns`. `Gfm` and `GitHub` decide nothing that is written
+/// either: they are a second look at the page a stay is dropped from.
 pub(crate) fn options(mode: ParseMode) -> Options<'static> {
     let mut options = Options::default();
     options.extension.tasklist = true;
-    options.extension.table = matches!(mode, ParseMode::Inspection | ParseMode::TextRuns);
-    options.extension.strikethrough = matches!(mode, ParseMode::TextRuns);
-    options.extension.autolink = matches!(mode, ParseMode::LinkReport);
+    let github = matches!(mode, ParseMode::GitHub);
+    let gfm = github || matches!(mode, ParseMode::Gfm);
+    options.extension.table = gfm || matches!(mode, ParseMode::Inspection | ParseMode::TextRuns);
+    options.extension.strikethrough = gfm || matches!(mode, ParseMode::TextRuns);
+    options.extension.autolink = gfm || matches!(mode, ParseMode::LinkReport);
+    options.extension.footnotes = github;
+    options.extension.alerts = github;
+    options.extension.math_dollars = github;
+    options.extension.math_code = github;
+    options.extension.header_id_prefix = github.then(String::new);
     options
 }
 
@@ -656,6 +670,52 @@ pub(crate) fn page(doc: &Document) -> String {
     html.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// What [`page_less`] leaves where the marker was. The parser replaces a NUL in a
+/// source, so no page holds one otherwise.
+pub(crate) const REMOVED: &str = "\0";
+
+/// The page of the file's own bytes as `mode` reads them, with the comment `dropped`
+/// as [`REMOVED`]. It is looked for in the parsed tree, among the comments a browser
+/// hides: anywhere else, an image's text included, the marker is text a reader sees,
+/// so it stays. A change to the source could change how it parses.
+pub(crate) fn page_less(doc: &Document, mode: ParseMode, dropped: &str) -> String {
+    let arena = Arena::new();
+    let mut options = options(mode);
+    options.render.r#unsafe = true;
+    let root = parse_document(&arena, &doc.source, &options);
+    for node in root.descendants() {
+        // An image shows the source of a comment in it, as its `alt`.
+        let shown = || {
+            let mut above = node.ancestors().skip(1);
+            above.any(|n| matches!(n.data.borrow().value, NodeValue::Image(_)))
+        };
+        match &mut node.data.borrow_mut().value {
+            NodeValue::HtmlBlock(html) => html.literal = less_comment(&html.literal, dropped),
+            NodeValue::HtmlInline(html) if !shown() => *html = less_comment(html, dropped),
+            _ => {}
+        }
+    }
+    let mut html = String::new();
+    comrak::format_html(root, &options, &mut html).expect("writing to a String");
+    html
+}
+
+/// `html` with each comment that is exactly `dropped` as [`REMOVED`].
+fn less_comment(html: &str, dropped: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(open) = rest.find("<!--") {
+        let Some(len) = rest[open..].find("-->").map(|n| n + 3) else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        let comment = &rest[open..open + len];
+        out.push_str(if comment == dropped { REMOVED } else { comment });
+        rest = &rest[open + len..];
+    }
+    out + rest
+}
+
 /// The literal text of every code span, in order: whitespace inside a span
 /// is content, which [`page`] collapses. comrak turns a line ending inside a
 /// span into a space but keeps a CRLF's CR; a document holds no lone CR, so
@@ -670,6 +730,69 @@ pub(crate) fn code_texts(doc: &Document) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// Whether `html`, one raw HTML node, is nothing but comments that end for a
+/// browser where they end for the parser. A browser also ends one at `--!>`, and
+/// at once when it opens with `<!-->` or `<!--->`.
+fn only_comments(html: &str) -> bool {
+    let space = |c: char| c.is_ascii_whitespace();
+    let mut rest = html.trim_matches(space);
+    while !rest.is_empty() {
+        let Some((comment, after)) = rest
+            .strip_prefix("<!--")
+            .and_then(|open| open.split_once("-->"))
+        else {
+            return false;
+        };
+        let opening = &rest[4..];
+        if opening.starts_with('>') || opening.starts_with("->") || comment.contains("--!>") {
+            return false;
+        }
+        rest = after.trim_start_matches(space);
+    }
+    true
+}
+
+/// The first raw HTML of a document, read in `mode`, that is more than comments,
+/// and an offset on its line. [`page_less`] reads the whole file as Markdown,
+/// frontmatter included, and the document only its body, so both count.
+pub(crate) fn raw_html(doc: &Document, mode: ParseMode) -> Option<(usize, String)> {
+    raw_html_from(doc, 0, mode).or_else(|| raw_html_from(doc, doc.body_start, mode))
+}
+
+/// An inline position can be wrong, so where it does not hold the tag, the tag's
+/// first line is looked for from the start of the block around it. Its first line
+/// only: a container's prefix parts the lines of the source.
+fn raw_html_from(doc: &Document, base: usize, mode: ParseMode) -> Option<(usize, String)> {
+    let text = &doc.source[base..];
+    let lines = markers::line_starts(text);
+    let arena = Arena::new();
+    let root = parse_document(&arena, text, &options(mode));
+    let start = |line: usize| lines.get(line.saturating_sub(1)).copied().unwrap_or(0);
+    root.descendants().find_map(|node| {
+        let data = node.data.borrow();
+        let at = data.sourcepos.start;
+        let (offset, html) = match &data.value {
+            NodeValue::HtmlBlock(html) => (start(at.line), &html.literal),
+            NodeValue::HtmlInline(html) => {
+                let own = start(at.line) + at.column.saturating_sub(1);
+                let first = html.lines().next().unwrap_or("");
+                let found = || {
+                    let block = node
+                        .ancestors()
+                        .find(|n| n.data.borrow().value.block())
+                        .map_or(0, |n| start(n.data.borrow().sourcepos.start.line));
+                    let rest = &text[block..];
+                    block + rest.find(first).unwrap_or(0)
+                };
+                let held = text.get(own..).is_some_and(|s| s.starts_with(first));
+                (if held { own } else { found() }, html)
+            }
+            _ => return None,
+        };
+        (!only_comments(html)).then(|| (base + offset, html.clone()))
+    })
 }
 
 /// Parse a rendered item on its own and return (item count, carrier offset).
@@ -722,6 +845,33 @@ mod tests {
         assert_eq!(&source[extent[0].start..extent[0].end], "`two`");
         let item = "- item\n\n  | Key | Value |\n  | --- | --- |\n  | one | two |";
         assert_eq!(standalone_item(item), (1, Some(item.len())));
+    }
+
+    /// Only a comment a browser hides is taken out of the page. In an image's text
+    /// it is part of the `alt`, and every other comment stays with its digest.
+    #[test]
+    fn page_less_removes_the_comment_only_where_it_is_hidden() {
+        let drop = "<!-- stay:dropID01 -->";
+        let keep = "<!-- stay:keepID01 hash=sha256:000000000000 -->";
+        let page = |src: String, mode| page_less(&Document::parse(&src).unwrap(), mode, drop);
+        for mode in [ParseMode::Document, ParseMode::Gfm, ParseMode::GitHub] {
+            assert_eq!(
+                page(format!("a {drop} {keep}\n"), mode),
+                format!("<p>a {REMOVED} {keep}</p>\n")
+            );
+            assert_eq!(
+                page(format!("[a {drop}](/u) *{keep}*\n"), mode),
+                format!("<p><a href=\"/u\">a {REMOVED}</a> <em>{keep}</em></p>\n")
+            );
+            for alt in [
+                format!("![a {drop}](m.png)"),
+                format!("![*a* [b {drop}](/u)](m.png)"),
+            ] {
+                let page = page(format!("{alt} {keep}\n"), mode);
+                assert!(page.contains("&lt;!-- stay:dropID01 --&gt;"), "{page}");
+                assert!(!page.contains(REMOVED) && page.contains(keep), "{page}");
+            }
+        }
     }
 
     #[test]

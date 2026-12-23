@@ -157,6 +157,10 @@ pub enum Op {
     /// inside an unstamped list item Rivet's child-stay form, so the id
     /// becomes the item's. The guard is the list's, which that marker names.
     AdoptStay { id: String, guard: String },
+    /// Repair: remove one stay marker that names nothing, or that duplicates
+    /// another stay of its unit, and the space it leaves. The guard is the
+    /// document's, since the rest of the file is what makes the drop safe.
+    DropStay { id: String, guard: String },
     /// Repair: rewrite the named stays' stored digests to their units'
     /// current digests at the stored precision, and nothing else. Each id
     /// carries the stored digest the caller saw; the guard is the document's.
@@ -264,6 +268,7 @@ impl Op {
             | Op::SetKeyYaml { .. }
             | Op::AppendKeyItem { .. }
             | Op::AdoptStay { .. }
+            | Op::DropStay { .. }
             | Op::Refresh { .. }
             | Op::InsertItem { .. } => Ok(()),
         }
@@ -1771,7 +1776,7 @@ fn adoption_blockers(
                 repair: format!("drop {id}"),
                 diagnostic: err(
                     ErrorCode::UnsupportedSyntax,
-                    format!("the item already has Rivet's stay; drop {id} by hand"),
+                    format!("the item already has Rivet's stay; drop {id} with drop_stay"),
                 ),
             });
         }
@@ -2113,7 +2118,7 @@ impl<'a> Planner<'a> {
                 (target, guard)
             }
             Op::AdoptStay { id, guard } => (adoption_target(doc, id)?.0, guard),
-            Op::Refresh { guard, .. } => (Target::Document, guard),
+            Op::Refresh { guard, .. } | Op::DropStay { guard, .. } => (Target::Document, guard),
             Op::StampList { select, guard } => match doc.resolve(select)? {
                 Target::Item { list, .. } => (Target::Block(doc.lists[list].block), guard),
                 _ => return Err(err(ErrorCode::InvalidRequest, stays::LIST_NAMING)),
@@ -2274,6 +2279,7 @@ impl<'a> Planner<'a> {
                 _ => Err(err(ErrorCode::InvalidRequest, "rejoin targets a section")),
             },
             Op::AdoptStay { id, .. } => self.adopt_stay(id),
+            Op::DropStay { id, .. } => stays::plan_drop(doc, id),
             Op::StampList { .. } => match target {
                 Target::Block(b) => self.stamp_list(doc.blocks[b].list.expect("a list's block")),
                 _ => unreachable!("stamp_list targets a list"),
@@ -2298,6 +2304,20 @@ impl<'a> Planner<'a> {
         }
         change.guard = Some(intent_guard);
         change.preflight(doc)?;
+        Ok(change)
+    }
+
+    /// A `drop_stay` in a project: the file's bindings join its verification,
+    /// so no typed field may lose more than the marker's own text.
+    pub fn drop_stay_bound(
+        &mut self,
+        op: &Op,
+        bindings: &[crate::schema::Bound],
+    ) -> Result<Change, Diagnostic> {
+        let mut change = self.structural(op)?;
+        if let Some(Expectation::DropStay(intent)) = &mut change.expectation {
+            intent.bindings = bindings.to_vec();
+        }
         Ok(change)
     }
 

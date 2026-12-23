@@ -49,7 +49,8 @@ frontmatter. The examples here use a task tracker, the busiest case.
   subsequent delete proves the committed copy still preserves them; section
   copies and deletes also require the original direct parent's heading stay.
 - **Repairs**: `rejoin` moves a line break out of a wrapped code span,
-  `adopt_stay` turns a hand-typed stay into the item's own, and `stamp_list`
+  `adopt_stay` turns a hand-typed stay into the item's own, `drop_stay`
+  removes a stay that names nothing or duplicates another, and `stamp_list`
   gives a list the stay it lacks, each refusing any shape but the one it fixes.
 - **Typed lists**: a flat schema bound to the checkbox actions of a named
   section, and optionally of its subsections less an exclude list, so a new

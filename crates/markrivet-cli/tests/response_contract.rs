@@ -164,6 +164,15 @@ impl Store {
                 let doc = Document::parse(&read(&self.root, WIDGETS)).unwrap();
                 json!({"id":"custom01","guard":doc.target_revision(Target::Block(doc.lists[0].block))})
             }
+            "drop-stay" => {
+                let text = read(&self.root, WIDGETS);
+                std::fs::write(
+                    self.root.join(WIDGETS),
+                    text.replacen("**First**", "**First** Text <!-- stay:custom01 -->", 1),
+                )
+                .unwrap();
+                json!({"id":"custom01","guard":self.doc_guard()})
+            }
             "stamp-list" => {
                 let doc = Document::parse(&read(&self.root, WIDGETS)).unwrap();
                 let list = doc.stay_ids(&doc.blocks[doc.lists[0].block].markers)[0].clone();

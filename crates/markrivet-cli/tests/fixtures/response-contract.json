@@ -67,6 +67,12 @@
     "refusal": {"code":"external_change","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
     "success": {"exit":0,"keys":["consistency","contract_version","coverage","denominator","diagnostics","events","facets","fingerprint","group","groups","keys","measure","ok","omitted_groups","partitions","returned_group_rows","rows","scope","status","total","total_groups","unit"]}
   },
+  "drop-stay": {
+    "committed": {"commit":["op","retries","sha","status"],"exit":0,"keys":["commit","durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["dropped","id","revision"]],"optional_commit":["hint"]},
+    "preview": {"exit":0,"keys":["changed","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["dropped","id","revision"]]},
+    "refusal": {"code":"guard_conflict","error":["code","current","message","path"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["durable","evidence_refreshed","ok","ops","path","revision","status"],"ops":[["dropped","id","revision"]]}
+  },
   "export": {
     "refusal": {"code":"invalid_request","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
     "success": {"exit":0,"keys":["bundle","bundle_digest","consistency","ok","report","scan_end","scan_start","status"]}

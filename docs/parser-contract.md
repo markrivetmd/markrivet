@@ -584,6 +584,40 @@ move apply (an item stay needs plain attributes and a stored `subhash`; a stored
 digest must prefix the current one), and reports whether `refresh` could rewrite
 it with the same selection checks.
 
+`drop_stay` is the other op that is alone in its write, under the document guard.
+One function decides from the preimage which marker goes, the bytes cut and the
+stay that remains, for the plan and again for the intent. The blocks around the
+marker skip step 2's whole-block byte comparison, and its expectation compares the
+whole candidate with the preimage: the bytes are exactly the preimage's without the
+cut, so no stored digest is rewritten; every other live marker is at its mapped
+place with the same attachment, and its unit has the same digest; the lexical
+markers, quoted ones included, are the same but one; blocks, lists, items and
+sections keep their kind, mapped extent, tightness and place, and nested blocks
+their kind and depth, less the comment's own; identities and diagnostics are the
+same but for the dropped marker's; in each checkbox collection bound to the file the
+same items are members and the one that held the marker reads the same fields, less
+the marker's text; and the rendered page is the same, byte for byte, but for the one
+comment and the space around it, in each of three readings: the write dialect; GitHub
+Flavored Markdown (tables, strikethrough, autolinks); and that with what GitHub adds
+(footnotes, alerts, maths, heading anchors).
+
+A digest is text wherever its marker is, in an image's alt text for one, so a unit
+whose digest would change takes no drop. Nor is a marker dropped with anything but
+markers after it on its line: the text on either side would then meet, and what a
+renderer makes of the pair (a mention, an emoji) is not in the readings.
+
+Each reading parses the file's own bytes, before and after. The comment is looked
+for in the parsed tree and not in the source, since GFM counts a pipe inside a
+comment as a cell border. Where a reading shows the marker as text, in an image's
+alt text or in maths, it finds no comment there and the drop is refused.
+
+That page comparison holds only where a browser reads the page as the parser wrote
+it, so `drop_stay` refuses every document with a raw HTML node, block or inline,
+that is more than comments, in the body or in the whole file read as Markdown, in
+any of those readings. Nothing else reads the GFM ones: they decide no block,
+guard or digest. A comment counts as one only if it does not
+open `<!-->` or `<!--->` and holds no `--!>`, where a browser would end it early.
+
 `stamp_list` declares one minted list stay as `stamp` does, so steps 1 to 3 hold
 every block and item to their bytes. Which stays already name the list, and where
 its marker goes, are one function each, shared with `stamp`. Its expectation

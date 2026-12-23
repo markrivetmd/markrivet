@@ -42,7 +42,8 @@ Doctor exit 2 carries an incomplete report; doctor never writes.
                                single-file batch; add_key_yaml and set_key_yaml are batch-only
   set | insert | delete | stamp | stamp-list | update-item | insert-item | append
   | add-key | set-key-field | set-key-fields | delete-key | append-key-item
-  | rejoin | adopt-stay | refresh | replace-in-section | remove-paragraph-in-section
+  | rejoin | adopt-stay | drop-stay | refresh | replace-in-section
+  | remove-paragraph-in-section
                                {\"path\", ...op fields} a write with one op;
                                replace-in-section also takes \"top_level\"?
   create                       {\"path\", \"content\", \"stamp\"?, \"preview\"?, \"message\"?, \"session\"?}
@@ -339,6 +340,7 @@ fn build(command: &str, mut value: Value) -> Result<Request, String> {
         | "delete-key"
         | "append-key-item"
         | "adopt-stay"
+        | "drop-stay"
         | "stamp-list"
         | "refresh"
         | "replace-in-section"

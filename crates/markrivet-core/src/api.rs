@@ -1174,6 +1174,12 @@ fn write(
             "evidence refresh is its own write; send refresh as the only op",
         ));
     }
+    if ops.len() > 1 && ops.iter().any(|op| matches!(op, Op::DropStay { .. })) {
+        return refused(Diagnostic::new(
+            ErrorCode::InvalidRequest,
+            "dropping a stay is its own write; send drop_stay as the only op",
+        ));
+    }
     if ops.is_empty() && restore.is_none() {
         return refused(Diagnostic::new(
             ErrorCode::InvalidRequest,
@@ -1358,6 +1364,7 @@ fn write(
                             schema::plan_bound_set(&mut planner, bindings, op)
                         }
                         Op::Stamp { .. } => schema::plan_stamp(&mut planner, bindings, op),
+                        Op::DropStay { .. } => planner.drop_stay_bound(op, bindings),
                         _ => planner.structural(op),
                     }
                     .map_err(|mut e| {
