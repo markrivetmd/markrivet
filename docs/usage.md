@@ -1451,6 +1451,11 @@ An item lands at the end of the destination section's own body, before any
 child section: appended to the own body's final block when that block is a
 list with the same marker delimiter (`-`, `*`, `+`, `.` or `)`), otherwise as
 a new list. A list using another delimiter is left as it is.
+An item copy refuses when the archive would read a checkbox in it, its own or a
+nested one, differently from the source. A link reference definition elsewhere
+in either file decides that: `- [x]![ref] Done` is a ticked task only where
+`[ref]` is defined, and `- [x] Done` is a link where `[x]` is. A retry, a
+guarded deletion and recovery repeat the comparison.
 Unsupported native deletions (including a foreign stayed child),
 hash drift in copied markers, incompatible newline/layout, conflicting ids,
 missing archive configuration, dirty or staged paths, symlinks and confinement

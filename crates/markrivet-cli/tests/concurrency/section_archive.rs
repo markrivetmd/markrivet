@@ -772,6 +772,149 @@ fn a_copy_whose_tasks_would_read_differently_in_the_archive_refuses() {
     }
 }
 
+/// Two collection items under `## Action`, `body` first, with the reference
+/// definitions each file carries outside every item.
+fn item_store(name: &str, body: &str, in_source: &str, in_archive: &str) -> Store {
+    let s = archive_store(name);
+    source_stamped(
+        &s,
+        &format!(
+            "# Synthetic\n\n{in_source}## Action\n\n{body}\n\n- [x] **Plain.** Unaffected.\n  - [x] A nested box\n"
+        ),
+        &[json!({"kind":"collections"})],
+    );
+    s.configure(json!({"commit":"off"}));
+    std::fs::write(
+        s.root.join(ARCHIVE),
+        format!("# Archive\n\n{in_archive}## Closed\n"),
+    )
+    .unwrap();
+    stamp(&s.root, ARCHIVE);
+    s.configure(json!({"commit":"per-write","on_dirty":"refuse"}));
+    commit_fixture(&s);
+    s
+}
+
+/// The stay of the item of `item_store` holding `title`. `query` lists valid
+/// members only, and a box followed by an image leaves the title unread.
+fn stay_of(s: &Store, title: &str) -> String {
+    let doc = Document::parse(&read(&s.root, WIDGETS)).unwrap();
+    doc.lists
+        .iter()
+        .flat_map(|l| &l.items)
+        .find(|it| it.span.slice(&doc.source).unwrap().contains(title))
+        .map(|it| doc.stay_ids(&it.markers)[0].clone())
+        .unwrap()
+}
+
+const REF: &str = "[ref]: /synthetic\n\n";
+const OWN_BOX: &str = "- [x]![ref] **Widget.** Done.";
+const NESTED_BOX: &str = "- [x] **Widget.** Done.\n  - [x]![ref] Nested.";
+
+/// A definition outside the item decides whether `[x]![ref]`, or `[x]` itself,
+/// is a checkbox, so an item copy compares every box the parser reads in it.
+#[test]
+fn an_item_copy_whose_boxes_would_read_differently_in_the_archive_refuses() {
+    const BOX_LABEL: &str = "[x]: /synthetic\n\n";
+    const NESTED_OPEN: &str = "- [x] **Widget.** Done.\n  - Plain\n    - [ ]![ref] Nested.";
+    const QUOTED: &str = "- [x] **Widget.** Done.\n\n  > - [x]![ref] Quoted.";
+    for (body, in_source, in_archive) in [
+        (OWN_BOX, REF, ""),
+        ("- [x] **Widget.** Done.", "", BOX_LABEL),
+        (NESTED_BOX, REF, ""),
+        (NESTED_BOX, "", REF),
+        (NESTED_OPEN, REF, ""),
+        (NESTED_OPEN, "", REF),
+        (QUOTED, REF, ""),
+        (QUOTED, "", REF),
+    ] {
+        let s = item_store("item-task-context", body, in_source, in_archive);
+        unchanged(
+            &s,
+            "archive-copy",
+            archive_request(&s, &stay_of(&s, "**Widget.**")),
+            "task state",
+        );
+        // The sibling's boxes read the same in both files, unless `[x]` is a link.
+        if in_archive == BOX_LABEL {
+            continue;
+        }
+        let plain = stay_of(&s, "**Plain.**");
+        let (code, copy) = s.run("archive-copy", archive_request(&s, &plain), &[]);
+        assert_eq!(code, 0, "{body:?}: {copy}");
+        let (code, out) = s.run("delete", deletion(&s, &plain, &copy), &[]);
+        assert_eq!(code, 0, "{body:?}: {out}");
+    }
+}
+
+/// The definition leaves the archive after the copy: the source item stays.
+#[test]
+fn an_item_retry_and_delete_compare_boxes_with_the_current_archive() {
+    for body in [OWN_BOX, NESTED_BOX] {
+        let s = item_store("item-task-retry", body, REF, REF);
+        let id = stay_of(&s, "**Widget.**");
+        let request = archive_request(&s, &id);
+        let (code, copy) = s.run("archive-copy", request.clone(), &[]);
+        assert_eq!(code, 0, "{copy}");
+        let (code, retry) = s.run("archive-copy", request.clone(), &[]);
+        assert_eq!(code, 0, "{retry}");
+        assert_eq!(retry["status"], "unchanged", "{retry}");
+        let text = read(&s.root, ARCHIVE).replace(REF, "");
+        std::fs::write(s.root.join(ARCHIVE), text).unwrap();
+        commit_fixture(&s);
+        unchanged(&s, "archive-copy", request, "task state");
+        unchanged(&s, "delete", deletion(&s, &id, &copy), "task state");
+    }
+}
+
+/// Recovery repeats the comparison: a definition that leaves the `edited` file
+/// between the crash and the recovery keeps the write uncommitted.
+fn recovery_refuses(command: &str, body: &str, edited: &str, reason: &str) {
+    let s = item_store("item-task-recovery", body, REF, REF);
+    let id = stay_of(&s, "**Widget.**");
+    let mut request = archive_request(&s, &id);
+    if command == "delete" {
+        let (code, copy) = s.run("archive-copy", request, &[]);
+        assert_eq!(code, 0, "{copy}");
+        request = deletion(&s, &id, &copy);
+    }
+    s.kill_at("after_rename", command, &request, &[]);
+    let text = read(&s.root, edited).replace(REF, "");
+    std::fs::write(s.root.join(edited), text).unwrap();
+    s.git(&["commit", "-qm", "outside definition edit", "--", edited]);
+    let before = (read(&s.root, WIDGETS), read(&s.root, ARCHIVE), s.head());
+    let out = s.recover(json!({}), &[]);
+    let result = one_result(&out);
+    assert_eq!(result["result"], "repair_required", "{out}");
+    assert_eq!(result["reason"], reason, "{out}");
+    assert!(
+        result["detail"].as_str().unwrap().contains("task state"),
+        "{out}"
+    );
+    assert_eq!(
+        (read(&s.root, WIDGETS), read(&s.root, ARCHIVE), s.head()),
+        before
+    );
+}
+
+/// An own box that stops being one leaves its collection, which refuses first.
+#[test]
+fn item_copy_recovery_compares_boxes_with_the_current_source() {
+    recovery_refuses(
+        "archive-copy",
+        NESTED_BOX,
+        WIDGETS,
+        "archive_source_changed",
+    );
+}
+
+#[test]
+fn item_delete_recovery_compares_boxes_with_the_current_archive() {
+    for body in [OWN_BOX, NESTED_BOX] {
+        recovery_refuses("delete", body, ARCHIVE, "delete_receipt_rebind");
+    }
+}
+
 /// A prune policy reads its bundle, not the project, so the bundle carries
 /// what a wait resolves from: the section archive, committed and unchanged.
 #[test]

@@ -782,6 +782,36 @@ fn tightness_follows_the_parser_and_copied_bytes_never_change() {
     }
 }
 
+/// A plain bullet whose text the archive's own definition would turn into a
+/// ticked box is not copied; the other bullet in the same files still is.
+#[test]
+fn a_bullet_the_archive_would_read_as_a_task_refuses() {
+    for old in [
+        "- [x]![ref] **2026-10-06: Old** Body.",
+        "- **2026-10-06: Old** Body.\n  - [x]![ref] Nested.",
+    ] {
+        let fx = Fx::new(
+            "log-item-task-context",
+            log_binding(),
+            &[
+                (
+                    LOG,
+                    &format!("# Synthetic\n\n## Log\n\n- **2026-11-12: New** Body.\n\n{old}\n"),
+                ),
+                (HISTORY, "# Log history\n\n[ref]: /synthetic\n\n## Log\n"),
+            ],
+        );
+        let parent = fx.heading(LOG, &["Synthetic", "Log"]);
+        let id = fx.item(LOG, "Old");
+        fx.refuses(
+            "archive-copy",
+            fx.copy_request(&id, Some(&parent), HISTORY),
+            "task state",
+        );
+        fx.copy(&fx.item(LOG, "New"), &parent, HISTORY);
+    }
+}
+
 #[test]
 fn destination_placement_stays_in_the_history_log_own_body() {
     let entry = "### 2026-09-30: Archived entry\n\nEntry body.\n";

@@ -669,6 +669,10 @@ Value conversion.
 It accepts source identity/guard and destination identity/guard, never caller
 content. Under the project lock it proves native deletability and the binding
 for an item or stayed section subtree. Items keep their original span.
+An item's archive copy compares the position of every parsed task item inside that
+span, nested and quoted ones included, with the source wherever the copied bytes
+are compared, since a definition outside the item can decide whether `[x]` is a
+checkbox.
 Collection items keep their collection archive scope; a heading item (a direct
 plain bullet of a heading a section binding's `items` names by exact path under
 the level-1 title) searches every archive namespace for duplicates. Sections use `ids_in(whole)`, exactly as native section

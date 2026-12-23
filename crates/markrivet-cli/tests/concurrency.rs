@@ -5781,6 +5781,21 @@ fn recovery_rebind_keeps_delete_and_archive_trailers_in_the_same_record() {
     assert_eq!(code, 0, "{copy}");
     let mut receipt: markrivet_core::archive::CopyReceipt =
         serde_json::from_value(copy["commit"]["archive_copy"].clone()).unwrap();
+    // Recovery compares the archived item with its source, so the file the
+    // composite receipt names holds the copied bytes too.
+    let archived =
+        markrivet_core::Document::parse(&read(&s.root, "archive/month/closed.md")).unwrap();
+    let target = archived
+        .resolve(&markrivet_core::Selector::Id { id: id.into() })
+        .unwrap();
+    let item = archived
+        .target_span(target)
+        .0
+        .slice(&archived.source)
+        .unwrap();
+    let held = format!("{}\n## Copied\n\n{item}", read(&s.root, WIDGETS));
+    std::fs::write(s.root.join(WIDGETS), held).unwrap();
+    s.git(&["commit", "-qm", "hold the copied item", "--", WIDGETS]);
 
     let ids = s.items();
     let before = read(&s.root, WIDGETS);

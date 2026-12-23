@@ -651,31 +651,70 @@ fn clean(project: &Project, path: &str) -> Result<(), Diagnostic> {
     }
 }
 
+/// What an archived unit must still read as, taken from its source.
+struct Original<'a> {
+    bytes: &'a str,
+    unit: Unit,
+    /// An item's own boxes. A section compares its stayed items' boxes instead.
+    boxes: Vec<usize>,
+}
+
+impl<'a> Original<'a> {
+    fn new(doc: &'a Document, target: Target, id: &str) -> Result<Self, Diagnostic> {
+        let span = unit_span(doc, target)?;
+        let unit = Unit::from_source(doc, target, id)?;
+        Ok(Self {
+            bytes: span.slice(&doc.source).expect("parsed extent"),
+            boxes: match unit {
+                Unit::Item => boxes(doc, span),
+                Unit::Section { .. } => vec![],
+            },
+            unit,
+        })
+    }
+}
+
+/// Where each task item the parser reads in `span` starts, relative to it, at any
+/// depth: the item model omits nested and quoted ones. Two spans with equal bytes
+/// and equal boxes have equal ticks.
+fn boxes(doc: &Document, span: Span) -> Vec<usize> {
+    crate::markdown::block_layout(doc)
+        .into_iter()
+        .filter(|b| b.kind == "taskitem" && span.contains(b.span.start))
+        .map(|b| b.span.start - span.start)
+        .collect()
+}
+
 fn unit_matches(
     doc: &Document,
     intent: &CopyIntent,
-    bytes: &str,
-    unit: &Unit,
+    original: &Original,
 ) -> Result<(), Diagnostic> {
     let target = doc.resolve(&Selector::Id {
         id: intent.id.clone(),
     })?;
-    if let Unit::Section { markers, .. } = unit {
+    if let Unit::Section { markers, .. } = &original.unit {
         let Target::Section(s) = target else {
             return Err(refused(
                 "archive source did not retain its section attachment",
             ));
         };
-        section_matches(doc, s, bytes, &intent.ids, markers)?;
+        section_matches(doc, s, original.bytes, &intent.ids, markers)?;
         // The archive's own definitions must not turn copied text into open work.
         return section_tasks(doc, s);
     }
+    let span = doc.target_span(target).0;
     if !matches!(target, Target::Item { .. })
-        || unit_span(doc, target)?.slice(&doc.source) != Some(bytes)
+        || span.slice(&doc.source) != Some(original.bytes)
         || unit_ids(doc, target) != intent.ids
     {
         return Err(refused(
             "archive item bytes, ids or attachment differ from the source",
+        ));
+    }
+    if boxes(doc, span) != original.boxes {
+        return Err(refused(
+            "archive item task state differs from the source: a reference definition outside the item decides whether text such as `[x]` reads as a checkbox",
         ));
     }
     Ok(())
@@ -802,15 +841,13 @@ pub(crate) fn check_guard(
         return Err(refused("archive copy commit is not ancestral"));
     }
     let receipt = evidence(&git, &guard.commit)?;
-    let bytes = unit_span(doc, target)?
-        .slice(&doc.source)
-        .expect("parsed extent");
+    let original = Original::new(doc, target, id)?;
     if receipt.op != guard.copy_op
         || receipt.copy.path != guard.path
         || receipt.copy.source != source
         || receipt.copy.id != *id
         || receipt.copy.guard != native_guard
-        || receipt.copy.item_sha256 != hash(bytes.as_bytes())
+        || receipt.copy.item_sha256 != hash(original.bytes.as_bytes())
         || receipt.copy.ids != unit_ids(doc, target)
     {
         return Err(refused(
@@ -818,20 +855,10 @@ pub(crate) fn check_guard(
         ));
     }
     let committed = committed_archive(&git, &guard.commit, &guard.path)?;
-    unit_matches(
-        &committed,
-        &receipt.copy,
-        bytes,
-        &Unit::from_source(doc, target, id)?,
-    )?;
+    unit_matches(&committed, &receipt.copy, &original)?;
     clean(project, &guard.path)?;
     let current = read_archive(project, &guard.path)?;
-    unit_matches(
-        &current,
-        &receipt.copy,
-        bytes,
-        &Unit::from_source(doc, target, id)?,
-    )
+    unit_matches(&current, &receipt.copy, &original)
 }
 
 pub(crate) fn check_source(
@@ -850,41 +877,28 @@ pub(crate) fn check_source(
         parent,
     )?;
     archive_namespace(project, &copy.source, &source, target, &copy.path)?;
-    if hash(
-        unit_span(&source, target)?
-            .slice(&source.source)
-            .expect("parsed extent")
-            .as_bytes(),
-    ) != copy.item_sha256
-        || unit_ids(&source, target) != copy.ids
+    let original = Original::new(&source, target, &copy.id)?;
+    if hash(original.bytes.as_bytes()) != copy.item_sha256 || unit_ids(&source, target) != copy.ids
     {
         return Err(refused("archive source changed before publication"));
     }
-    if matches!(target, Target::Section(_)) {
-        let archived;
-        let candidate = match candidate {
-            Some(candidate) => candidate,
-            None => {
-                archived = project.read(&copy.path)?;
-                &archived
-            }
-        };
-        let doc = Document::parse(candidate)?;
-        let unit = Unit::from_source(&source, target, &copy.id)?;
-        let bytes = unit_span(&source, target)?
-            .slice(&source.source)
-            .expect("source extent");
-        unit_matches(&doc, copy, bytes, &unit)?;
-    }
+    let archived;
+    let candidate = match candidate {
+        Some(candidate) => candidate,
+        None => {
+            archived = project.read(&copy.path)?;
+            &archived
+        }
+    };
+    unit_matches(&Document::parse(candidate)?, copy, &original)?;
     clean(project, &copy.source)
 }
 
 fn existing(
     project: &Project,
     namespace: &[String],
-    unit: &Unit,
     intent: &CopyIntent,
-    bytes: &str,
+    original: &Original,
 ) -> Result<Option<(String, String)>, Diagnostic> {
     let (paths, errors) = schema::files(project, namespace);
     if let Some(e) = errors.into_iter().next() {
@@ -902,7 +916,7 @@ fn existing(
             if path != intent.path || found {
                 return Err(refused("another archive already carries a copied stay"));
             }
-            unit_matches(&doc, intent, bytes, unit)?;
+            unit_matches(&doc, intent, original)?;
             found = true;
         }
     }
@@ -928,7 +942,7 @@ fn existing(
             && receipt.copy == *intent
         {
             let committed = committed_archive(&git, sha, &intent.path)?;
-            unit_matches(&committed, intent, bytes, unit)?;
+            unit_matches(&committed, intent, original)?;
             return Ok(Some((receipt.op, sha.into())));
         }
     }
@@ -971,19 +985,16 @@ pub fn copy(project: &Project, request: CopyRequest) -> Response {
             let namespace =
                 archive_namespace(project, &request.source, &source, target, &request.path)?;
             clean(project, &request.source)?;
-            let bytes = unit_span(&source, target)?
-                .slice(&source.source)
-                .expect("parsed extent");
+            let original = Original::new(&source, target, &request.id)?;
             let intent = CopyIntent {
                 source: request.source.clone(),
                 id: request.id.clone(),
                 guard: request.guard.clone(),
                 path: request.path.clone(),
-                item_sha256: hash(bytes.as_bytes()),
+                item_sha256: hash(original.bytes.as_bytes()),
                 ids: unit_ids(&source, target),
             };
-            let unit = Unit::from_source(&source, target, &request.id)?;
-            if let Some((op, sha)) = existing(project, &namespace, &unit, &intent, bytes)? {
+            if let Some((op, sha)) = existing(project, &namespace, &intent, &original)? {
                 hook("archive_retry_checked")?;
                 // Keep the ownership snapshot that matched committed provenance:
                 // outside reference edits can switch both live owners together.
@@ -993,11 +1004,9 @@ pub fn copy(project: &Project, request: CopyRequest) -> Response {
                     request.parent.as_deref(),
                     Some(&source.source),
                 )?;
-                if matches!(unit, Unit::Section { .. }) {
-                    let current = parse_target(&intent.path, &project.read_target(&intent.path)?)?;
-                    unit_matches(&current, &intent, bytes, &unit)?;
-                    clean(project, &intent.path)?;
-                }
+                let current = parse_target(&intent.path, &project.read_target(&intent.path)?)?;
+                unit_matches(&current, &intent, &original)?;
+                clean(project, &intent.path)?;
                 return Ok(Plan::Unchanged(
                     json!({"status":"unchanged", "path":request.path, "copy_op":op, "commit":crate::commit::with_op(&op, json!({"status":"committed", "sha":sha, "copy_op":op}))}),
                 ));
