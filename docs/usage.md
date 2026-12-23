@@ -2706,10 +2706,9 @@ What this does and does not promise:
   write is refused, not merged.
 - A file an editor saved before the lock was taken is simply the new
   preimage. An editor that saves during a write, ignoring the lock, is
-  detected by the final re-read (`external_change`, or `limit_exceeded` or
-  `unsupported_syntax` for a save past the 8 MiB limit or not in UTF-8; nothing
-  written) except in the short gap before the rename. This is best effort, not
-  isolation.
+  detected by the final re-read, with the result described above for a write of
+  one document, a move or recovery, except in the short gap before the rename.
+  This is best effort, not isolation.
 - An Emacs buffer with unsaved changes holds a lock beside the file,
   `.#<name>`. While that lock is live a write, `create` included, is refused
   with `editor_lock` and nothing is written. A lock is dead only when it is
