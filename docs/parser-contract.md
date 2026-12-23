@@ -932,7 +932,9 @@ Under the lock a write re-reads the file, plans and verifies, then:
    same descriptor and refuses with `external_change` if it differs from the
    planned preimage, if step 1 would now refuse it, or if its permission bits,
    group, attribute names or label differ from the recorded ones. A target
-   it cannot open, list or read refuses with that failure's code instead.
+   it cannot open, list or read refuses with that failure's code instead:
+   `limit_exceeded` for one that grew past `MAX_FILE_BYTES`,
+   `unsupported_syntax` for one that is no longer UTF-8.
    Times are not compared. The gap between this check and the rename remains;
 4. `renameat` over the target, then `fsync` the directory descriptor
    (`F_FULLFSYNC` on macOS, which fails where the volume has none).

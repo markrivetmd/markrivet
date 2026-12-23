@@ -705,6 +705,55 @@ fn an_outside_edit_during_planning_is_detected_best_effort() {
     assert!(read(&root, WIDGETS).contains("Edited in an editor."));
 }
 
+/// The final re-read refuses a target it cannot take as a document before it
+/// compares bytes, so these outside changes answer with that refusal's code.
+#[test]
+fn a_target_grown_past_the_cap_or_made_non_utf8_during_a_write_refuses_with_its_own_code() {
+    let grown = |path: &Path| {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_len(markrivet_core::fs::MAX_FILE_BYTES + 1)
+            .unwrap();
+    };
+    let not_utf8 = |path: &Path| {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes.extend_from_slice(b"\xff\n");
+        std::fs::write(path, bytes).unwrap();
+    };
+    type Change<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Change, &str, &str); 2] = [
+        ("past the cap", &grown, "limit_exceeded", "is larger than"),
+        ("not UTF-8", &not_utf8, "unsupported_syntax", "is not UTF-8"),
+    ];
+    for (name, change, code, message) in cases {
+        let (root, open) = stamped("reread-unusable");
+        let path = root.join(WIDGETS);
+        let before = read(&root, WIDGETS);
+        let guard = item_guard(&root, WIDGETS, &open[0].1);
+        let request = set_item(&open[0].1, &guard, "[x] **Ship.** Mine.");
+        let pause = Pause::new(&root, "before_rename");
+        let writer = spawn(&root, "set", &request, &[pause.env()]);
+        pause.wait();
+        change(&path);
+        let changed = std::fs::read(&path).unwrap();
+        pause.release();
+        let (exit, out) = finish(writer);
+        assert_eq!(exit, 2, "{name}: {out}");
+        assert_eq!(out["status"], "refused", "{name}: {out}");
+        assert_eq!(out["error"]["code"], code, "{name}: {out}");
+        let said = out["error"]["message"].as_str().unwrap();
+        assert!(said.contains(message), "{name}: {out}");
+        // Not `assert_eq!`: a failure would print the whole file.
+        assert!(std::fs::read(&path).unwrap() == changed, "{name}");
+        assert!(temp_files(&root).is_empty(), "{name}");
+
+        // With the outside change undone, the same guard still writes.
+        std::fs::write(&path, &before).unwrap();
+        let (exit, out) = rivet(&root, "set", request);
+        assert_eq!(exit, 0, "{name}: {out}");
+        assert!(read(&root, WIDGETS).contains("Mine."), "{name}");
+    }
+}
+
 #[test]
 fn many_disjoint_writers_all_land() {
     let (root, open) = stamped("many");

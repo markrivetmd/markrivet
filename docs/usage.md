@@ -2650,9 +2650,15 @@ bits, group, attribute names and label with the ones recorded before writing:
 a hard link, chmod, chgrp, attribute or ACL added while the write is prepared
 refuses with `external_change`, nothing written and the change kept. A target
 the re-read can no longer open or inspect, such as one made unreadable, refuses
-as that open or read failure does (`io` or `path_rejected`), also with nothing
-written. Times are not compared. As with the bytes, a change in the short gap between that re-read
-and the rename is not detected.
+as that open or read failure does (`io` or `path_rejected`), one that grew past
+the 8 MiB file limit refuses with `limit_exceeded`, and one that is no longer
+UTF-8 refuses with `unsupported_syntax`, all with nothing written and the
+change kept. Those codes answer a write of one document. A move whose files'
+bytes change while it replaces them can have replaced one, and reports
+`pending`; recovery reports `repair_required`
+([two-path recovery](#two-path-recovery)).
+Times are not compared. As with the bytes, a change in the short gap between
+that re-read and the rename is not detected.
 
 macOS differs: Rivet carries every extended attribute, the
 access control list and the file flags (`chflags`) to the replacement and reads
@@ -2700,8 +2706,10 @@ What this does and does not promise:
   write is refused, not merged.
 - A file an editor saved before the lock was taken is simply the new
   preimage. An editor that saves during a write, ignoring the lock, is
-  detected by the final re-read (`external_change`, nothing written) except in
-  the short gap before the rename. This is best effort, not isolation.
+  detected by the final re-read (`external_change`, or `limit_exceeded` or
+  `unsupported_syntax` for a save past the 8 MiB limit or not in UTF-8; nothing
+  written) except in the short gap before the rename. This is best effort, not
+  isolation.
 - An Emacs buffer with unsaved changes holds a lock beside the file,
   `.#<name>`. While that lock is live a write, `create` included, is refused
   with `editor_lock` and nothing is written. A lock is dead only when it is
