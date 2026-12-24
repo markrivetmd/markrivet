@@ -55,8 +55,18 @@ fn blocks(doc: &Document) -> Vec<Value> {
 fn tree_tier_vectors() {
     let corpus = load("tree-parse52.json");
     for v in corpus["vectors"].as_array().unwrap() {
-        let doc = Document::parse(v["doc"].as_str().unwrap()).unwrap();
-        assert_eq!(Value::Array(blocks(&doc)), v["treeBlocks"], "{}", v["name"]);
+        let source = v["doc"].as_str().unwrap();
+        let doc = Document::parse(source).unwrap();
+        let mut want = v["treeBlocks"].clone();
+        // Rivet keeps a leading byte-order mark in the file and out of every
+        // block; markstay counts it as text of the first one. Only that
+        // block's content may differ, and only by the mark.
+        if source.starts_with('\u{feff}') {
+            let first = &mut want[0]["content"];
+            let text = first.as_str().unwrap().strip_prefix('\u{feff}');
+            *first = json!(text.expect("the mark is the first block's text"));
+        }
+        assert_eq!(Value::Array(blocks(&doc)), want, "{}", v["name"]);
     }
 }
 
@@ -215,11 +225,10 @@ fn block_digests_follow_the_tree_profile() {
 
 /// The spec revision these vectors were reviewed against. Bumping it is a
 /// deliberate act: regenerate with `fixtures/markstay/generate.py`, read what
-/// moved, and only then pin the new hash. markstay v1.10 is the revision pinned
-/// here: it adds a linter rule (a bare stay adopted in place as its item's child
-/// stay is kept, reported as `ADOPTED_ID`) and regenerating moved no vector, nor
-/// did v1.9's (a dropped child stay). v1.8, spec §3.4's code-span mask, is the
-/// last that moved them.
+/// moved, and only then pin the new hash. markstay v1.12 is the revision pinned
+/// here: §3.5 makes a marker-shaped string inside a closed inline code span
+/// content, which is how Rivet's tree reads one. The `quoted-marker` vectors
+/// cover it; no other vector moves under it.
 #[test]
 fn vendored_vectors_pin_the_reviewed_spec() {
     for name in [
@@ -229,10 +238,11 @@ fn vendored_vectors_pin_the_reviewed_spec() {
     ] {
         assert_eq!(
             load(name)["spec_sha256"],
-            "9dcbc452f10120af3c97ca20dd79b4d98eb77dcabc363f8abaad5a3f902cba1a",
+            "3675999a4836ff5be9ab73b7eb64d27756aa081eb82aa6799dde826a9522f60f",
             "{name} was generated against a different spec revision than the \
              other vectors; regenerate both together"
         );
+        assert_eq!(load(name)["markstay_version"], "0.16.2", "{name}");
     }
 }
 

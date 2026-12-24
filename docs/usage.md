@@ -2530,7 +2530,7 @@ re-read as asked, or nothing is written.
 
 ## Stays and evidence
 
-Stays are [markstay](https://markstay.org) v1.10 markers, so other markstay
+Stays are [markstay](https://markstay.org) v1.12 markers, so other markstay
 tools read the same ids:
 
 ```markdown
@@ -2544,6 +2544,10 @@ tools read the same ids:
 - A `subhash` marker is a list item's own stay and is never reported as its
   list's stay. One inside a nested item or a table addresses nothing and is
   diagnosed as `unaddressed_marker`.
+- A marker quoted in inline code, `` `<!-- stay:aOne7yT3 -->` ``, or in a code
+  block is content: it names nothing, is no duplicate of a live id, and is part
+  of the text its unit's digest covers. A marker with no closing backtick after
+  it is live.
 - When a write changes a unit, Rivet refreshes that unit's stored digest (and
   its list's) at the stored precision, and `evidence_refreshed` counts them.
   A digest that was **already** stale before the write is listed under `drift`

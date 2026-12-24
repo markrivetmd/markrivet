@@ -239,14 +239,20 @@ the candidate then fails its own shape check.
 
 ## markstay profile
 
-Rivet pins the markstay specification v1.10, `SPEC.md` SHA-256
-`9dcbc452f10120af3c97ca20dd79b4d98eb77dcabc363f8abaad5a3f902cba1a`, and the
-`markstay` crate 0.15.0 (repository revision
-`d000a95bc1ac8717961a9be73b792f8131d09270`) for the marker grammar (§4) and §8
-digests. That crate implements v1.11, whose changes (§9.1 exclusive assignment,
-§11 relocated ids, a §5.3 writer refusal) leave the grammar, identity and
-hashing as v1.10 has them. Rivet uses only the crate's marker scanner, fence
-mask, digest and id minting, and makes no v1.11 claim. The crate keeps marker offsets private, so `markers.rs` locates each
+Rivet pins the markstay specification v1.12, `SPEC.md` SHA-256
+`3675999a4836ff5be9ab73b7eb64d27756aa081eb82aa6799dde826a9522f60f` (`docs/spec.md`
+at revision `877d856addea8b600855b55fd96e16424c1e219f` of the public repository
+[markstay.org](https://markstay.org) is built from), and the `markstay` crate
+0.16.2 for the marker grammar (§4) and §8 digests. Rivet uses only the crate's
+marker scanner, fence mask, digest and id minting.
+
+The requirement is exact (`=0.16.2`), because which markers are live and what a
+digest covers must not change under a store without a review here. A crate that
+depends on `markrivet-core` shares the pin. Cargo builds one 0.16 release of
+`markstay` for both, so its own requirement must accept 0.16.2: `"0.16"` does,
+and `"=0.16.1"` fails to resolve. It moves when Rivet's pin does.
+
+The crate keeps marker offsets private, so `markers.rs` locates each
 marker's bytes on its line and re-parses its attributes, refusing the document
 when its reading disagrees with the crate's.
 
@@ -285,7 +291,7 @@ one the batch declared, so removing a live marker that v1.9 would report as
 (`dropped_links`) is a separate parse of the old and new bodies with comrak's
 `autolink` extension on; no guard, plan or verification reads it.
 markstay's linter can also count
-marker text Rivet reads as content, such as a marker quoted in a code span;
+marker text Rivet reads as content, such as a marker in an indented code block;
 removing that is an ordinary content edit here.
 
 v1.10 adds the linter's in-place adoption rule (markstay `SPEC.md` §16): a
@@ -297,6 +303,32 @@ content and the block must be otherwise unchanged. So not every adoption
 a table inside the item, or an adoption batched with another change to the same
 list still reports `DROPPED_ID`. Readers, writers, the grammar and digests are
 unchanged.
+
+v1.11 changes §9.1 assignment, §11 relocated ids and one §5.3 writer refusal,
+none of which Rivet implements or claims.
+
+v1.12 adds §3.5: a marker-shaped string that opens inside a closed inline code
+span is content, as one in a fence is. It names nothing, stays in the digested
+body, and is not one of a carrier's plain markers (§3.4). Rivet asks the parser
+which text is a code span, so it reads such a marker as content without the
+§3.5 line scan. The two answers part only where §5.4 lets a tree reader differ:
+
+- The scan stops short of some spans the parser finds (after a `<` or `{` on the
+  line, one that wraps, one holding a `|`) and leaves one followed by `{=html}`
+  live on purpose. markstay's own tools read a marker there and Rivet reads
+  content.
+- No marker the scan hides is live in Rivet. A test holds that over generated
+  documents.
+
+Two readings differ from markstay's outside code spans:
+
+- A marker on a line §3.3 counts as fenced is still live in Rivet when that line
+  lies inside an HTML block, where the parser sees no fence. markstay reads it
+  as content, and where that fence never closes it reads every later marker in
+  the file as content too.
+- A leading byte-order mark is no part of any block here (see Source and spans).
+  markstay counts it as text of the first block, so that block's digest differs
+  between the two, and a heading or list item right after it is a paragraph there.
 
 The attachment profile is §5.2 CommonMark-tree segmentation with §5.5 list
 children:

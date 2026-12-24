@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 comrak = { version = "=0.55.0", default-features = false }
 yaml-rust2 = { version = "=0.13.0", default-features = false }
-markstay = "=0.15.0"
+markstay = "=0.16.2"
 sha2 = "0.10"
 libc = "0.2"
 

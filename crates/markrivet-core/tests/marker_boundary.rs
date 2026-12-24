@@ -369,3 +369,178 @@ fn a_split_shape_that_is_no_live_marker_is_content() {
         assert!(!doc.ids.contains_key("Split001"), "{name}");
     }
 }
+
+/// Where the pinned crate reads each marker of `source`, and whether §3.3 or
+/// §3.5 makes it content there.
+fn crate_reading(source: &str) -> Vec<(usize, bool, markstay::Marker)> {
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let code = markstay::code_lines(source);
+    markstay::find_markers(source, 0)
+        .into_iter()
+        .map(|m| {
+            let at = starts[m.line - 1] + m.column;
+            (at, !markstay::marker_outside_code(&m, &code), m)
+        })
+        .collect()
+}
+
+const QUOTING: &str = "# T\n\n## Action\n<!-- stay:hAct0001 -->\n\n\
+    - [ ] **One.** Quotes `<!-- stay:Quote001 subhash=sha256:1234 -->` twice, `<!-- stay:Quote001 -->`. <!-- stay:item0001 subhash=sha256:000000000000 -->\n\
+    - [ ] **Two.** Quotes `<!-- stay:item0001 -->`, a live id. <!-- stay:item0002 subhash=sha256:000000000000 -->\n\n\
+    Only `<!-- stay:Quote002 -->` here.\n";
+
+/// markstay §3.5 (v1.12): a marker-shaped string inside a closed inline code
+/// span names nothing, for Rivet and for the crate alike.
+#[test]
+fn a_marker_in_a_closed_code_span_is_content() {
+    for source in [
+        QUOTING.to_string(),
+        QUOTING.replace('\n', "\r\n"),
+        format!("---\nk: v\n---\n{QUOTING}"),
+    ] {
+        let doc = Document::parse(&source).unwrap();
+        let live: Vec<usize> = doc.markers.iter().map(|m| m.lexical.span.start).collect();
+        let theirs: Vec<usize> = crate_reading(&source)
+            .iter()
+            .filter(|(_, content, _)| !content)
+            .map(|(at, ..)| *at)
+            .collect();
+        assert_eq!(live, theirs, "{source}");
+        let ids: Vec<&str> = doc.ids.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["hAct0001", "item0001", "item0002"], "{source}");
+        assert!(doc.conflicted.is_empty(), "{source}");
+        // The quote stays in the digested body, as §8 has it.
+        assert!(
+            doc.item_body(0, 0).contains("`<!-- stay:Quote001 -->`"),
+            "{source}"
+        );
+        assert!(
+            markstay::lint::lint_document(&source)
+                .1
+                .iter()
+                .all(|f| f.code != "DUPLICATE_ID"),
+            "{source}"
+        );
+    }
+    // An MDX form in a span does not make the file read-only either.
+    let mdx = Document::parse("Quote `{/* stay:Quote001 */}` here.\n").unwrap();
+    assert!(mdx.markers.is_empty() && mdx.write_blocker.is_none());
+}
+
+/// The bytes of a quoted marker are untouched by a guarded write beside it, and
+/// a refused write leaves the whole file alone.
+#[test]
+fn a_guarded_write_leaves_a_quoted_marker_alone() {
+    let dir = test_support::scratch("quoted-marker-write");
+    std::fs::create_dir_all(dir.join(".rivet")).unwrap();
+    let file = dir.join("a.md");
+    std::fs::write(&file, QUOTING).unwrap();
+    let project = Project::discover(&dir).unwrap();
+    let run = |request: Value| {
+        let request: Request = serde_json::from_value(request).unwrap();
+        execute(Some(&project), request)
+    };
+    let guard =
+        run(json!({"op": "get", "path": "a.md", "select": {"kind": "id", "id": "item0001"}}));
+    assert_eq!(guard.exit, 0, "{}", guard.body);
+    let write = |guard: &Value| {
+        run(
+            json!({"op": "write", "path": "a.md", "ops": [{"op": "set", "select": {"kind": "id", "id": "item0001"}, "guard": guard,
+            "content": "[ ] **One.** Quotes `<!-- stay:Quote001 subhash=sha256:1234 -->` once."}]}),
+        )
+    };
+    let stale = write(&json!("rivet:v1:item:00000000000000000000000000000000"));
+    assert_ne!(stale.exit, 0, "{}", stale.body);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), QUOTING);
+
+    let written = write(&guard.body["revision"]);
+    assert_eq!(written.exit, 0, "{}", written.body);
+    let after = std::fs::read_to_string(&file).unwrap();
+    // Every byte outside the one rewritten item line, terminators included.
+    let line = QUOTING.find("- [ ] **One.**").unwrap();
+    let rest = line + QUOTING[line..].find('\n').unwrap();
+    let one = after
+        .strip_prefix(&QUOTING[..line])
+        .and_then(|tail| tail.strip_suffix(&QUOTING[rest..]))
+        .unwrap_or_else(|| panic!("bytes outside the item changed: {after:?}"));
+    assert!(
+        one.starts_with("- [ ] **One.** Quotes `<!-- stay:Quote001 subhash=sha256:1234 -->` once. <!-- stay:item0001 subhash=sha256:"),
+        "{one}"
+    );
+    let doc = Document::parse(&after).unwrap();
+    let (stored, computed) = (doc.lists[0].items[0].markers[0], doc.item_hash(0, 0));
+    let stored = doc.markers[stored].lexical.subhash.clone().unwrap();
+    assert_eq!(stored, computed[..stored.len()], "{after}");
+    let findings = markstay::lint::lint_diff(QUOTING, &after);
+    assert!(
+        findings.iter().all(|f| f.level.as_str() != "error"),
+        "{:?}",
+        findings.iter().map(|f| (f.code, &f.id)).collect::<Vec<_>>()
+    );
+}
+
+/// The two readings part only where markstay §5.4 lets them: Rivet asks the
+/// parser, which finds spans the §3.5 scan stops short of or leaves live.
+#[test]
+fn a_code_span_the_line_scan_leaves_live_is_still_content_here() {
+    for (name, source) in [
+        (
+            "raw-html-attribute",
+            "a `<!-- stay:Quote001 -->`{=html} b\n",
+        ),
+        ("pipe", "a `x | <!-- stay:Quote001 -->` b\n"),
+        ("after-a-tag", "a <b>x</b> `<!-- stay:Quote001 -->` b\n"),
+        ("wrapped", "a `x\nb <!-- stay:Quote001 -->` c\n"),
+    ] {
+        assert!(!crate_reading(source)[0].1, "{name}");
+        assert!(
+            Document::parse(source).unwrap().markers.is_empty(),
+            "{name}"
+        );
+    }
+}
+
+/// Whatever the scan makes content is content here too, over documents built
+/// from the pieces that make inline code hard. The reverse error would report a
+/// quoted example as a stay, and a write would then move or restamp it.
+#[test]
+fn no_marker_the_crate_reads_as_quoted_is_live() {
+    #[rustfmt::skip]
+    const PIECES: &[&str] = &[
+        "`", "`", "`", "``", "```", "\\", "|", "{=html}", "<b>", "<a href=\"`\">",
+        "<https://x/`>", "[a](b)", "[a](`)", "![i](", "[l]", "[l][", "]: /u", "[r]: /u\n",
+        "[", "]", "{/* stay:mm */}", "{/*", "*/}", "<!-- stay:aa -->",
+        "<!-- stay:cc subhash=sha256:abcd -->", "<!-- stay:dd x=\"`\" -->",
+        "`<!-- stay:ee -->`", "``<!-- stay:gg -->``", "<!-- note -->", "<!--", "-->",
+        "<div>\n", "</div>\n", "<script>", "</script>", "<pre>", "</pre>", "<?", "?>",
+        "- ", "1. ", "> ", "- [ ] ", "  ", "    ", "\t", "\n", "\n", "\n\n", "\n\n",
+        "```\n", "~~~\n", "# ", "===\n", "---\n", "text ", "\u{e9} ", "*", "\n- ",
+        "\n> ", "| a | b |\n|---|---|\n",
+    ];
+    let mut rng = test_support::Rng(0x5ea1);
+    let mut quoted = 0;
+    for _ in 0..20_000 {
+        let mut source = String::from(if rng.below(20) == 0 { "\u{feff}" } else { "" });
+        for _ in 0..2 + rng.below(14) {
+            source.push_str(PIECES[rng.below(PIECES.len())]);
+        }
+        let Ok(doc) = Document::parse(&source) else {
+            continue;
+        };
+        let fences = markstay::fence_state(&source).inside;
+        for (at, content, marker) in crate_reading(&source) {
+            // §3.3's fences are not this rule: see the parser contract.
+            if !content || fences.contains(&marker.line) {
+                continue;
+            }
+            quoted += 1;
+            assert!(
+                doc.markers.iter().all(|m| m.lexical.span.start != at),
+                "{source:?}: the marker at byte {at} is live"
+            );
+        }
+    }
+    assert!(quoted > 1000, "only {quoted} quoted markers were generated");
+}

@@ -181,9 +181,9 @@ dependencies = [
 
 [[package]]
 name = "markstay"
-version = "0.15.0"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffa9896aa7b762640f714ad6b252ba9b787a51f278b05b5d1c7a7769ab7d860b"
+checksum = "d853286870bd0cb4cfd56d555e601a1557c6dc40236356c8ebae62feb7f21b4e"
 
 [[package]]
 name = "memchr"
