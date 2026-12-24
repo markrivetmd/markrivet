@@ -3540,9 +3540,10 @@ fn labelled_set(root: &std::path::Path, set: serde_json::Value) -> (i32, serde_j
     )
 }
 
-/// The `## Action` body as written, stay markers taken out.
+/// The `## Action` body as written, stay markers taken out and line endings
+/// read as LF.
 fn labelled_body(root: &std::path::Path) -> String {
-    let text = read(root, LABELLED);
+    let text = read(root, LABELLED).replace("\r\n", "\n");
     assert!(text.trim_end().ends_with("\n\nUntouched."), "{text}");
     text.split("## Action\n")
         .nth(1)
@@ -5558,4 +5559,95 @@ fn find_locates_a_collection_file_and_analytics_does_not() {
     assert!(text.contains("lone CR line endings"), "{text}");
     assert!(!text.contains("\"column\""), "{text}");
     assert!(!text.contains("\"supported_form\""), "{text}");
+}
+
+/// A label with nothing after its colon has no separator of its own once its
+/// value goes, so a later value brings the space every new label is written
+/// with. A separator the source does have, or was written without in front of
+/// a value, stays as authored.
+#[test]
+fn a_label_set_after_it_was_empty_keeps_its_separator() {
+    let cases = [
+        // (name, multiline, item, the item with its gate cleared and set to `g`)
+        (
+            "last",
+            false,
+            "- [ ] **T** C\n      **Gate**: x",
+            "- [ ] **T** C\n      **Gate**: g",
+        ),
+        (
+            "middle",
+            false,
+            "- [ ] **T** C\n      **Gate**: x\n      **Waits**: w",
+            "- [ ] **T** C\n      **Gate**: g\n      **Waits**: w",
+        ),
+        (
+            "nested",
+            false,
+            "- [ ] **T** C\n      **Gate**: x\n  - nested",
+            "- [ ] **T** C\n      **Gate**: g\n  - nested",
+        ),
+        ("inline", false, "- [ ] **Gate**: x", "- [ ] **Gate**: g"),
+        (
+            "bare",
+            false,
+            "- [ ] **T** C\n      **Gate**:\n  - nested",
+            "- [ ] **T** C\n      **Gate**: g\n  - nested",
+        ),
+        (
+            "below",
+            true,
+            "- [ ] **T** C\n      **Gate**:\n        one\n        two",
+            "- [ ] **T** C\n      **Gate**: g",
+        ),
+    ];
+    for (name, multiline, item, expected) in cases {
+        for newline in ["\n", "\r\n"] {
+            let root = labelled_project(&format!("label-separator-{name}"), multiline, item);
+            let text = read(&root, LABELLED).replace('\n', newline);
+            std::fs::write(root.join(LABELLED), text).unwrap();
+            for value in ["", "g"] {
+                let (code, out) = labelled_set(&root, json!({"gate": value}));
+                assert_eq!(code, 0, "{name} {value:?}: {out}");
+                assert_eq!(
+                    labelled_item(&root)["fields"]["gate"],
+                    value,
+                    "{name} {value:?}"
+                );
+            }
+            assert_eq!(labelled_body(&root).trim(), expected, "{name} {newline:?}");
+            let text = read(&root, LABELLED);
+            assert_eq!(
+                text.matches('\n').count(),
+                text.matches(newline).count(),
+                "{name} {newline:?}"
+            );
+        }
+    }
+
+    // Straight from a value on the lines below: the old lines are replaced.
+    let root = labelled_project(
+        "label-separator-lines",
+        true,
+        "- [ ] **T** C\n      **Gate**:\n        one\n        two",
+    );
+    let (code, out) = labelled_set(&root, json!({"gate": "1\n2"}));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        labelled_body(&root).trim(),
+        "- [ ] **T** C\n      **Gate**: 1\n        2"
+    );
+
+    // An authored label with no space before its value keeps that spelling.
+    let root = labelled_project(
+        "label-separator-tight",
+        false,
+        "- [ ] **T** C\n      **Gate**:x",
+    );
+    let (code, out) = labelled_set(&root, json!({"gate": "g"}));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        labelled_body(&root).trim(),
+        "- [ ] **T** C\n      **Gate**:g"
+    );
 }

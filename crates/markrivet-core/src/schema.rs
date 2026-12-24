@@ -836,6 +836,9 @@ struct LabelAt {
     line: Span,
     /// Indentation the value's continuation lines render at.
     indent: String,
+    /// Nothing stands between the colon and `span`, and the label's own line
+    /// holds no value, so a value written there brings the separating space.
+    unseparated: bool,
 }
 
 /// A run of text lines after a one-line label.
@@ -1072,6 +1075,7 @@ fn find(text: &str, schema: &Schema) -> Found {
             end: next.max(line_end),
         };
         let on_line = text[value_start..line_end].trim_end();
+        let unseparated = on_line.is_empty() && text[..value_start].ends_with(':');
         let label_indent = line_start..line_start + {
             let l = &text[line_start..line_end];
             l.len() - l.trim_start_matches(' ').len()
@@ -1097,6 +1101,7 @@ fn find(text: &str, schema: &Schema) -> Found {
                     end: follow.end,
                 },
                 indent: " ".repeat(common),
+                unseparated,
             },
             None => {
                 if line_end < para.end
@@ -1127,6 +1132,7 @@ fn find(text: &str, schema: &Schema) -> Found {
                     } else {
                         text[label_indent].to_string()
                     },
+                    unseparated,
                 }
             }
         };
@@ -1362,6 +1368,23 @@ fn indented(value: &str, indent: &str) -> String {
         out.push_str(line);
     }
     out
+}
+
+/// A new label line, with the line break in front of it.
+fn label_line(label: &str, value: &str, indent: &str) -> String {
+    format!("\n{indent}**{label}**: {}", indented(value, indent))
+}
+
+impl LabelAt {
+    /// `value` as written at `span`.
+    fn rendered(&self, value: &str) -> String {
+        let value = indented(value, &self.indent);
+        if self.unseparated && !value.is_empty() {
+            format!(" {value}")
+        } else {
+            value
+        }
+    }
 }
 
 /// A tag needs another inline node after its separating space to be a tag.
@@ -1763,7 +1786,7 @@ fn edit_fields(
                     (Some(at), false) if scalar_text(f, value)? == at.value => {}
                     (Some(at), false) => splices.push(Splice {
                         span: at.span,
-                        text: indented(&scalar_text(f, value)?, &at.indent),
+                        text: at.rendered(&scalar_text(f, value)?),
                     }),
                     (Some(LabelAt { line, .. }), true) => splices.push(Splice {
                         // The newline in front of the label goes with it, but
@@ -1775,10 +1798,10 @@ fn edit_fields(
                         },
                         text: String::new(),
                     }),
-                    (None, false) => new_labels.push_str(&format!(
-                        "\n{}**{label}**: {}",
-                        found.label_indent,
-                        indented(&scalar_text(f, value)?, &found.label_indent)
+                    (None, false) => new_labels.push_str(&label_line(
+                        &label,
+                        &scalar_text(f, value)?,
+                        &found.label_indent,
                     )),
                     (None, true) => {}
                 }
@@ -1954,8 +1977,7 @@ fn render_new(schema: &Schema, fields: &BTreeMap<String, Value>) -> Result<Strin
     {
         if let Some(v) = fields.get(name).filter(|v| !v.is_null()) {
             let label = f.label.as_deref().unwrap_or("");
-            let value = indented(&scalar_text(f, v)?, "    ");
-            first.push_str(&format!("\n    **{label}**: {value}"));
+            first.push_str(&label_line(label, &scalar_text(f, v)?, "    "));
         }
     }
     Ok(first.trim_end().to_string())

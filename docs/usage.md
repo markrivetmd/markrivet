@@ -3753,8 +3753,11 @@ the head when the head has text and otherwise in the first run, and removes
 every other run, so the item re-reads as exactly what was written. A multiline
 label writes its value's later lines at the indentation its continuation lines
 already had, or its own line's; a one-line label refuses a value that spans
-lines. Several missing labels can be added in the same `update-item` request;
-they share one insertion at the paragraph's end, ordered by field name.
+lines. A value written where nothing follows the colon brings a separating
+space, so a label set to `""` and then to `g` reads `**Gate**: g`; an authored
+`**Gate**:x` keeps its spelling when the value changes. Several missing labels
+can be added in the same `update-item` request; they share one insertion at the
+paragraph's end, ordered by field name.
 
 A text write immediately after a title adds a separating space when the
 source has no gap, so replacing the text after `**Title**:` keeps the title
