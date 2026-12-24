@@ -40,9 +40,13 @@ jobs:
         run: RIVET=target/debug/markrivet python3 benchmark/pilot/test_pilot.py
 
   # The only job here that compiles the macOS code. On the newer of the two macOS
-  # releases GitHub offers; release.yml builds and tests on the older one.
+  # releases GitHub offers; release.yml builds and tests on the older one. The
+  # runner is billed by the minute, on a public repository too, so this job runs
+  # only when a maintainer starts the workflow by hand, and is cut off if it hangs.
   macos:
-    runs-on: macos-26
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26-xlarge
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master

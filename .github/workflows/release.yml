@@ -22,6 +22,10 @@ name: release
 # silicon, outside a container, as a non-root user in the debug profile the
 # concurrency tests need.
 #
+# The macOS jobs of a tag or a dispatched run use a larger runner, which is
+# billed by the minute. A push or a pull request asks for the free one, which
+# may find no machine and be cancelled.
+#
 # `build-macos` builds on the older macOS runner GitHub offers. The binary
 # declares macOS 11.0, Rust's default, but is run on nothing older than that
 # runner. It carries the linker's ad-hoc signature only: it is not signed with a
@@ -128,8 +132,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        os:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'macos-15-xlarge' || 'macos-15' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -259,7 +267,8 @@ jobs:
 
   build-macos:
     needs: verify
-    runs-on: macos-15
+    runs-on: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'macos-15-xlarge' || 'macos-15' }}
+    timeout-minutes: 20
     permissions:
       contents: read
     env:

@@ -17,10 +17,11 @@ which the test suite executes. Anything not implemented is listed under
 
 ## Install
 
-Linux and macOS on Apple silicon are supported. CI builds and tests on Linux
-x86_64 and macOS 26, and release builds are also tested on Linux aarch64 and
-macOS 15. The Linux release binaries need glibc 2.34 or later; musl-based distributions such
-as Alpine can build from source. CI also builds and tests
+Linux and macOS on Apple silicon are supported. CI builds and tests every push
+on Linux x86_64, and on macOS 26 when a maintainer starts it. Release builds are
+also tested on Linux aarch64 and macOS 15. The Linux release binaries need glibc
+2.34 or later; musl-based distributions such as Alpine can build from source. CI
+also builds and tests
 `x86_64-unknown-linux-musl`. What differs on a Mac is in [§ macOS](#macos).
 Windows is not supported (the code imports `std::os::unix` unconditionally).
 The crates declare Rust 1.89 as their minimum; per-write commits and history
