@@ -71,7 +71,7 @@ CARGO_TARGET_DIR=target/mac \
 cargo test --workspace
 # the library's public surface: lists only the names lib.rs re-exports for a host
 rm -rf target/doc && cargo doc --no-deps -p markrivet-core &&
-  grep -oE '<li><a href="[^"]+"' target/doc/markrivet_core/all.html
+  grep -oE '<li><a href="[^"#]+"' target/doc/markrivet_core/all.html
 # benchmark generator tests, in the venv from benchmark/README.md
 .venv/bin/python benchmark/harness/test_generator.py
 # pilot harness: budget arithmetic and graders, offline and free
