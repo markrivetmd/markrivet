@@ -1336,7 +1336,7 @@ fn reads_back(rendered: &str, content: &str, newline: &str) -> bool {
 }
 
 /// `(1-based line number, line, byte offset)`, splitting on CRLF, bare CR and
-/// LF. `markstay::code_lines` normalises all three, so a scan that split on LF
+/// LF. `markstay::fence_state` normalises all three, so a scan that split on LF
 /// alone would number its lines differently: a fence that function sees would
 /// be invisible here, and the backticks either side of it would pair across it.
 fn lines_with_offsets(text: &str) -> Vec<(usize, &str, usize)> {
@@ -1385,7 +1385,7 @@ fn lines_with_offsets(text: &str) -> Vec<(usize, &str, usize)> {
 /// do not pair evenly therefore ends the scan; spans already found on earlier
 /// lines stand, because while nothing was left over the two scans agree.
 fn code_spans(text: &str) -> Vec<Span> {
-    let code = markstay::code_lines(text);
+    let code = markstay::fence_state(text).inside;
     let mut spans = Vec::new();
     for (number, line, offset) in lines_with_offsets(text) {
         if code.contains(&number) {
