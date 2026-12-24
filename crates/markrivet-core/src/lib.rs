@@ -1,7 +1,7 @@
 //! Source-preserving structural engine over Markdown files.
 //!
 //! This is the library behind the `markrivet` command. A program that links it
-//! sends the same requests and gets the same answers without starting a process:
+//! sends the same requests and gets the same answers without starting `markrivet`:
 //! open a [`Project`], read a [`Request`] from JSON, and pass both to [`execute`].
 //!
 //! ```no_run
@@ -35,7 +35,8 @@
 //! lands, but it is not committed: the response is `applied` with a `failed`
 //! commit, and a pending record stays behind. The same happens where the running
 //! executable is not the host's own, such as a unit test or a plugin loaded by
-//! another program. Projects without per-write commits never start the copy.
+//! another program. With per-write commits off, the copy starts only to finish a
+//! commit left pending from when they were on.
 //!
 //! # Requests and responses
 //!
