@@ -1131,10 +1131,12 @@ exercised by `crates/markrivet-cli/tests/bound_body.rs`.
 ```
 
 Targeting a list's stay inserts one item (editable item text) at the start or
-end, copying the neighbouring item's marker, numbering and blank-line
-spacing. Targeting a section inserts one child section: `content` must start
-with a heading one level deeper. `start` puts it before the first existing
-subsection, which is how a newest-first log grows; `end` puts it last.
+end, copying the neighbouring item's marker and blank-line spacing. In a
+numbered list `start` repeats the first number and `end` takes the one after
+the last, and no other item is renumbered: 9, 10 becomes 9, 9, 10 or 9, 10, 11.
+Targeting a section inserts one child section: `content` must start with a
+heading one level deeper. `start` puts it before the first existing subsection,
+which is how a newest-first log grows; `end` puts it last.
 `stamp: true` mints a stay for the new unit and returns it under `minted`.
 The guard is the list's or section's revision, so two agents appending to one
 collection conflict rather than interleave.

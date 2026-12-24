@@ -445,6 +445,80 @@ fn heading_attribute_fragments_parse_without_panicking() {
     assert_eq!(out.candidate, "# {#\n");
 }
 
+/// `list` with one item inserted at `position`, stays taken back out.
+fn numbered_after_insert(list: &str, position: Position) -> Result<String, Diagnostic> {
+    let stamped = stamp(&format!("# Steps\n\n{list}\n\nAfter.\n"));
+    let doc = Document::parse(&stamped).unwrap();
+    let select = Selector::Id {
+        id: doc.stay_ids(&doc.blocks[doc.lists[0].block].markers)[0].clone(),
+    };
+    let out = run(
+        &stamped,
+        &[Op::Insert {
+            guard: guard(&stamped, &select),
+            select,
+            position,
+            content: "new".into(),
+            stamp: true,
+        }],
+    )?;
+    let after = Document::parse(&out.candidate).unwrap();
+    assert_eq!(after.lists.len(), 1, "{}", out.candidate);
+    assert_eq!(after.lists[0].items.len(), doc.lists[0].items.len() + 1);
+    // Every item the list had keeps its bytes and its stay, number included.
+    let added = usize::from(matches!(position, Position::Start));
+    for (i, item) in doc.lists[0].items.iter().enumerate() {
+        let kept = &after.lists[0].items[i + added];
+        assert_eq!(
+            &stamped[item.span.start..item.span.end],
+            &out.candidate[kept.span.start..kept.span.end]
+        );
+        assert_eq!(doc.stay_ids(&item.markers), after.stay_ids(&kept.markers));
+    }
+    assert_evidence_current(&out.candidate);
+    let text = out
+        .candidate
+        .lines()
+        .filter(|l| !l.starts_with("<!-- stay:"))
+        .map(|l| l.split(" <!-- stay:").next().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = text.strip_prefix("# Steps\n\n").unwrap();
+    Ok(body.strip_suffix("\n\nAfter.").unwrap().to_string())
+}
+
+/// An item put first repeats the first number; no number after it moves.
+#[test]
+fn an_item_inserted_at_the_start_of_a_numbered_list_repeats_its_first_number() {
+    for (list, expected) in [
+        ("1. a\n2. b", "1. new\n1. a\n2. b"),
+        ("9. a\n10. b", "9. new\n9. a\n10. b"),
+    ] {
+        assert_eq!(
+            numbered_after_insert(list, Position::Start).unwrap(),
+            expected
+        );
+    }
+}
+
+/// An item put last takes the number after the last one, however wide.
+#[test]
+fn an_item_inserted_at_the_end_of_a_numbered_list_takes_the_next_number() {
+    for (list, expected) in [
+        ("1. a\n2. b", "1. a\n2. b\n3. new"),
+        ("9. a\n10. b", "9. a\n10. b\n11. new"),
+        ("8. a\n9. b\n   more", "8. a\n9. b\n   more\n10. new"),
+    ] {
+        assert_eq!(
+            numbered_after_insert(list, Position::End).unwrap(),
+            expected
+        );
+    }
+    // CommonMark reads at most nine digits as a list number.
+    let refused = numbered_after_insert("999999999. a", Position::End).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::UnsupportedSyntax);
+}
+
 #[test]
 fn insert_item_and_log_entry_in_one_batch() {
     let stamped = stamp(TRACKER);
