@@ -993,7 +993,7 @@ fn append_key_item_commits_in_per_write_mode_like_other_key_writes() {
     };
     std::fs::write(
         root.join(".rivet/.gitignore"),
-        "/lock\n/seq\n/pending/\n/commits.jsonl\n/push.jsonl\n",
+        "/lock\n/seq\n/pending/\n/commits.jsonl\n",
     )
     .unwrap();
     let config_path = root.join(".rivet/project.json");

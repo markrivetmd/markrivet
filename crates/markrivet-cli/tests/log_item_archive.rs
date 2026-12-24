@@ -38,7 +38,7 @@ impl Fx {
         std::fs::create_dir_all(root.join(".rivet")).unwrap();
         std::fs::write(
             root.join(".rivet/.gitignore"),
-            "/lock\n/seq\n/pending/\n/commits.jsonl\n/push.jsonl\n",
+            "/lock\n/seq\n/pending/\n/commits.jsonl\n",
         )
         .unwrap();
         let fx = Fx { root, home };

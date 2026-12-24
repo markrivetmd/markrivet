@@ -74,14 +74,9 @@ fn store_shown(sub: Option<&str>, name: &str) -> String {
 }
 
 /// Lines `.rivet/.gitignore` carries: the lock and commit-mode bookkeeping
-/// that must never be committed.
-pub const RIVET_IGNORES: [&str; 5] = [
-    "/lock",
-    "/seq",
-    "/pending/",
-    "/commits.jsonl",
-    "/push.jsonl",
-];
+/// that must never be committed. Only the engine's own files: a tool that keeps
+/// others in `.rivet/` adds its own lines, which `init` leaves alone.
+pub const RIVET_IGNORES: [&str; 4] = ["/lock", "/seq", "/pending/", "/commits.jsonl"];
 
 /// The one spelling of a request path: `/`-separated components with empty
 /// and `.` components dropped. `..` and absolute paths are refused. Bindings,

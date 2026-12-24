@@ -29,7 +29,7 @@ fn a_held_root_survives_its_path_being_replaced() {
     assert!(project.read("docs/decoy.md").is_err());
     assert_eq!(
         project.read_config(&[".gitignore"]).unwrap().unwrap(),
-        b"/lock\n/seq\n/pending/\n/commits.jsonl\n/push.jsonl\n"
+        b"/lock\n/seq\n/pending/\n/commits.jsonl\n"
     );
 }
 

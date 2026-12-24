@@ -161,7 +161,7 @@ fn init_creates_configuration_directory() {
     assert!(dir.join(".rivet/schemas").is_dir());
     assert_eq!(
         read(&dir, ".rivet/.gitignore"),
-        "/lock\n/seq\n/pending/\n/commits.jsonl\n/push.jsonl\n"
+        "/lock\n/seq\n/pending/\n/commits.jsonl\n"
     );
     // Re-run on a project, init appends only the lines that are missing.
     std::fs::write(dir.join(".rivet/.gitignore"), "/lock\n# kept\n/pending/").unwrap();
@@ -169,8 +169,30 @@ fn init_creates_configuration_directory() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         read(&dir, ".rivet/.gitignore"),
-        "/lock\n# kept\n/pending/\n/seq\n/commits.jsonl\n/push.jsonl\n"
+        "/lock\n# kept\n/pending/\n/seq\n/commits.jsonl\n"
     );
+    // Lines other tools added are kept, and init adds none of its own twice.
+    let extra = "/push.jsonl\n/lock\n/seq\n# mine\n/pending/\n/commits.jsonl\n/other.jsonl\n";
+    std::fs::write(dir.join(".rivet/.gitignore"), extra).unwrap();
+    for _ in 0..2 {
+        let out = raw(&["--root", dir.to_str().unwrap(), "init"], b"");
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(read(&dir, ".rivet/.gitignore"), extra);
+    }
+    // With an engine line missing, only that line is appended, after them.
+    std::fs::write(
+        dir.join(".rivet/.gitignore"),
+        "/lock\n/seq\n/pending/\n/push.jsonl\n",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let out = raw(&["--root", dir.to_str().unwrap(), "init"], b"");
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(
+            read(&dir, ".rivet/.gitignore"),
+            "/lock\n/seq\n/pending/\n/push.jsonl\n/commits.jsonl\n"
+        );
+    }
     // Git keeps a leading space in a pattern, so ` /seq` is not `/seq`.
     std::fs::write(dir.join(".rivet/.gitignore"), " /seq\n").unwrap();
     raw(&["--root", dir.to_str().unwrap(), "init"], b"");
@@ -240,7 +262,7 @@ fn init_creates_configuration_directory() {
     }
     assert_eq!(
         read(&dir, ".rivet/.gitignore"),
-        "# mine\n/lock\n/seq\n/pending/\n/commits.jsonl\n/push.jsonl\n"
+        "# mine\n/lock\n/seq\n/pending/\n/commits.jsonl\n"
     );
     let leftovers: Vec<_> = std::fs::read_dir(dir.join(".rivet"))
         .unwrap()

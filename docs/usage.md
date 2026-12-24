@@ -140,17 +140,17 @@ markrivet --root . init   # creates .rivet/, .rivet/schemas/, .rivet/.gitignore
 | `.rivet/lock` | no (`.rivet/.gitignore`) | the writer lock; never delete it while writers run |
 | `.rivet/seq`, `.rivet/pending/`, `.rivet/commits.jsonl` | no | per-write commit bookkeeping (see [§ Git](#git)) |
 
-`.rivet/.gitignore` lists those, and `/push.jsonl` for the push log
-`save.sh` will keep. Run on an existing project, `init` appends any of the
-five lines that is missing and leaves the rest of the file alone; `doctor`
+`.rivet/.gitignore` lists the untracked ones in four lines: `/lock`, `/seq`,
+`/pending/` and `/commits.jsonl`. Run on an existing project, `init` appends
+any of the four that is missing and leaves the rest of the file alone; `doctor`
 reports a missing line as `rivet_gitignore`: informational while commits
 are off, a warning under `per-write`, where the line keeps bookkeeping out
 of git.
 
-`init` writes only the engine's own ignore lines. Files under `.rivet/` written
-by adopter tooling, such as `journal.jsonl` and `nudge.jsonl`, are the adopter's
-responsibility to ignore. Add `/journal.jsonl` and `/nudge.jsonl` to
-`.rivet/.gitignore` when your tooling writes them; `init` preserves those additions.
+`init` writes only the engine's own ignore lines. A tool built around the engine
+that keeps files of its own in `.rivet/` adds its own lines: one that logs to
+`.rivet/journal.jsonl`, for example, adds `/journal.jsonl`. `init` keeps such
+lines, and `doctor` does not check for them.
 
 `examples/tracker/` is a complete project with two synthetic trackers.
 
@@ -2229,16 +2229,16 @@ changed since then refuses with `guard_conflict` even under a current guard.
   otherwise). It takes the lock, guard, journal and commit path of any other
   write, and writes no delete receipt: no stay leaves the file.
 - **Policy.** The engine checks structure, not whether the edit behind the
-  drift was reviewed. Agents refresh through the store's wrapper, which
-  applies the store owner's approval rule: drift an agent inherited goes to
-  the owner as a preview to approve, and an agent applies a refresh of its
-  own edit only when that commit accounts for all of the drift (the stay's
-  evidence was current before the commit, and the file is byte-identical to
-  that commit's version of it). A direct engine call is a path the owner has
-  approved, for a reviewed preview. A preview does not take the lock; an
-  apply that sends the preview's preimage guard re-checks it under the lock,
-  so any change since the preview refuses with `guard_conflict`. Send the
-  preimage revision, not the candidate `revision` a preview returns.
+  drift was reviewed. A tool built around the engine can add an approval
+  rule. For example, drift an agent inherited goes to the project's owner as a
+  preview to approve, and an agent applies a refresh of its own edit only when
+  that commit accounts for all of the drift (the stay's evidence was current
+  before the commit, and the file is byte-identical to that commit's version
+  of it). Without such a tool, review the preview before applying it. A
+  preview does not take the lock; an apply that sends the preview's preimage
+  guard re-checks it under the lock, so any change since the preview refuses
+  with `guard_conflict`. Send the preimage revision, not the candidate
+  `revision` a preview returns.
 
 ### `create`
 
