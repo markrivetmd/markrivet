@@ -2431,9 +2431,10 @@ section's own body and `end` last in the last member section;
 only member, so `under` can name only it. A target section with no list yet gets
 one at the end of its own body. Both re-read the written item and refuse the
 write if any field reads back differently from what was asked, naming each field
-that moved and what it re-read as. A title ending in `(YYYY-MM-DD)` is refused
-before that, when the schema has a `title_date` field: the date would read back
-as that field, so pass it there.
+that moved and what it re-read as. A new title ending in `(YYYY-MM-DD)` is
+refused before that, when the schema has a `title_date` field: the date would
+read back as that field, so pass it there. The title the item already reads as
+is not a new one.
 
 #### Record writes
 
@@ -3729,7 +3730,7 @@ read from in a checkbox item:
 | --- | --- | --- |
 | `checkbox` | the task checkbox | `- [x]` is `true` |
 | `tag` | a leading code span matching one of `tags` (`prefix:*` or exact) | `` `agent` `` |
-| `title` | the leading `**strong**` text, unless it is a declared label followed by `:` | `**Ship the widget.**` |
+| `title` | the leading `**strong**` text, unless it is a declared label followed by `:`; a title wrapped across lines reads as one, each line break and the spaces around it as one space | `**Ship the widget.**` |
 | `title_date` | a trailing `(YYYY-MM-DD)` inside the title | `**Ship. (2026-09-01)**` |
 | `label` | a line `**Label**: value` in the item's first paragraph; with `"multiline": true`, its continuation lines too, up to the next declared label line or the end of the paragraph | `**Gate**: it passes.` |
 | `text` | every line of the first paragraph outside the title and the declared labels: the lines before the first label line, and those after a one-line label up to the next; a `**Progress**: ...` line naming no declared label is text | the context sentence |
@@ -3777,10 +3778,11 @@ stays `__T__`, a tag keeps whichever backticks spelled it, and the whitespace
 between the last of them and the text is kept byte for byte, so two trailing
 spaces still end the line and text on a continuation line stays on it. Setting
 a field to the value it already holds writes nothing at all, including a title
-wrapped across lines. New title values must fit on one line. The one thing that
-is tidied is a wide gap between `]` and the first part, which becomes a single
-space; a gap holding a line break is kept. A request setting only a checkbox or
-a label to its current value writes nothing.
+wrapped across lines, which keeps its line breaks when only its date changes.
+New title values must fit on one line. The one thing that is tidied is a wide
+gap between `]` and the first part, which becomes a single space; a gap holding
+a line break is kept. A request setting only a checkbox or a label to its
+current value writes nothing.
 
 The one thing an untitled action cannot hold is a `title_date`, because the
 date lives inside the title envelope; setting one alone is refused with *a date

@@ -2256,6 +2256,138 @@ fn wrapped_titles_round_trip_and_survive_neighboring_edits() {
     }
 }
 
+/// A title wrapped in the source reads as one line, so a query names it the way
+/// a reader would, and the value read back is the value already there. A date on
+/// the title is written without touching the title's own line breaks.
+#[test]
+fn a_wrapped_title_reads_as_one_line() {
+    let path = "tracking/TRACKING_WRAPPED.md";
+    let cases = [
+        // (item, title, date, the item with its date set to 2026-10-02)
+        (
+            "- [ ] **Long wrapped\n      title here** C",
+            "Long wrapped title here",
+            None,
+            "- [ ] **Long wrapped\n      title here (2026-10-02)** C",
+        ),
+        (
+            "- [ ] **Long  \n\t wrapped\n      title here (2026-09-01)**\n      C",
+            "Long wrapped title here",
+            Some("2026-09-01"),
+            "- [ ] **Long  \n\t wrapped\n      title here (2026-10-02)**\n      C",
+        ),
+        (
+            "- [ ] `agent` __Long wrapped title here\n      (2026-09-01)__ C",
+            "Long wrapped title here",
+            Some("2026-09-01"),
+            "- [ ] `agent` __Long wrapped title here\n      (2026-10-02)__ C",
+        ),
+        (
+            "- [ ] **Closed (2026-08-01)\n      (2026-09-01)** C",
+            "Closed (2026-08-01)",
+            Some("2026-09-01"),
+            "- [ ] **Closed (2026-08-01)\n      (2026-10-02)** C",
+        ),
+        (
+            "- [ ] **Closed (2026-08-01) (2026-09-01)** C",
+            "Closed (2026-08-01)",
+            Some("2026-09-01"),
+            "- [ ] **Closed (2026-08-01) (2026-10-02)** C",
+        ),
+        (
+            "- [ ] **Two  spaces (2026-09-01)** C",
+            "Two  spaces",
+            Some("2026-09-01"),
+            "- [ ] **Two  spaces (2026-10-02)** C",
+        ),
+    ];
+    for (n, (item, title, date, dated)) in cases.into_iter().enumerate() {
+        for newline in ["\n", "\r\n"] {
+            let root = project(&format!("wrapped-one-line-{n}"));
+            std::fs::write(
+                root.join(path),
+                format!("# Wrapped\n\n## Action\n\n{item}\n\n## Other\n\nUntouched.\n")
+                    .replace('\n', newline),
+            )
+            .unwrap();
+            stamp(&root, path);
+            let found = || {
+                let (code, q) = rivet(
+                    &root,
+                    "query",
+                    json!({"collection": "actions", "paths": [path],
+                           "where": [{"field": "title", "op": "eq", "value": title}]}),
+                );
+                assert_eq!(code, 0, "{q}");
+                assert_eq!(q["items"].as_array().map(Vec::len), Some(1), "{item}: {q}");
+                q["items"][0].clone()
+            };
+            let set = |fields: serde_json::Value| {
+                let item = found();
+                rivet(
+                    &root,
+                    "update-item",
+                    json!({"path": path, "collection": "actions", "id": item["id"],
+                           "guard": item["revision"], "set": fields}),
+                )
+            };
+            let original = found();
+            assert_eq!(original["fields"]["title"], title);
+            assert_eq!(
+                original["fields"].get("date"),
+                date.map(|d| json!(d)).as_ref()
+            );
+
+            let before = read(&root, path);
+            for fields in [json!({"title": title}), original["fields"].clone()] {
+                let (code, out) = set(fields);
+                assert_eq!(code, 0, "{item}: {out}");
+                assert_eq!(out["status"], "unchanged", "{item}: {out}");
+                assert_eq!(read(&root, path), before, "{item}");
+            }
+
+            let (code, out) = set(json!({"title": title, "date": "2026-10-02"}));
+            assert_eq!(code, 0, "{item}: {out}");
+            let expected = before.replacen(
+                &item.replace('\n', newline),
+                &dated.replace('\n', newline),
+                1,
+            );
+            assert_ne!(expected, before, "{item}");
+            assert_eq!(undigest(&read(&root, path)), undigest(&expected), "{item}");
+            assert_eq!(found()["fields"]["date"], "2026-10-02");
+        }
+    }
+}
+
+/// Removing the date from under a wrapped title takes the line break in front
+/// of it too, and a new title replaces every line of the old one.
+#[test]
+fn a_wrapped_title_can_lose_its_date_or_be_replaced() {
+    let wrapped = "- [ ] **Long\n      title\n      (2026-09-01)** C";
+    for (set, expected) in [
+        (json!({"date": null}), "- [ ] **Long\n      title** C"),
+        (json!({"title": "New"}), "- [ ] **New (2026-09-01)** C"),
+    ] {
+        let root = labelled_project("wrapped-title-date", false, wrapped);
+        let (code, out) = labelled_set(&root, set);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(labelled_body(&root).trim(), expected);
+    }
+
+    // A tab in front of the date separates it as a space does.
+    let root = labelled_project(
+        "wrapped-title-tab",
+        false,
+        "- [ ] **Long title\n\t(2026-09-01)** C",
+    );
+    let (code, out) = labelled_set(&root, json!({"date": "2026-10-02"}));
+    assert_eq!(code, 0, "{out}");
+    let fields = labelled_item(&root)["fields"].clone();
+    assert_eq!(fields["title"], "Long title");
+    assert_eq!(fields["date"], "2026-10-02");
+}
+
 /// Text carrying its own indentation keeps it across writes. Extraction strips
 /// the continuation lines' common indent, so rendering must add back that
 /// common indent and no more. Taking the first continuation line's full

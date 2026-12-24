@@ -801,6 +801,7 @@ struct Found {
     symbol: Option<Span>,
     paragraph: Option<Span>,
     tag: Option<(String, Span)>,
+    /// The title read as one line, and where its authored bytes are.
     title: Option<(String, Span)>,
     labels: BTreeMap<String, LabelAt>,
     /// The text before the first declared label line: the head's text.
@@ -1019,7 +1020,7 @@ fn find(text: &str, schema: &Schema) -> Found {
             start: outer.start + 2,
             end: outer.end - 2,
         };
-        found.title = Some((text[inner.start..inner.end].to_string(), inner));
+        found.title = Some((one_line(&text[inner.start..inner.end]), inner));
         cursor = outer.end;
     }
     // Only a label the schema declares is a label. Prose opens lines with a
@@ -1228,6 +1229,20 @@ fn field_changes(got: &Map<String, Value>, expect: &Map<String, Value>) -> Strin
         })
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// A title wrapped in the source, read as the line it renders as: each line
+/// break and the spaces and tabs around it are one space.
+fn one_line(title: &str) -> String {
+    let blank = [' ', '\t'];
+    let mut lines = title.split('\n');
+    let mut out = lines.next().unwrap_or("").to_string();
+    for line in lines {
+        out.truncate(out.trim_end_matches(blank).len());
+        out.push(' ');
+        out.push_str(line.trim_start_matches(blank));
+    }
+    out
 }
 
 fn title_split(title: &str) -> (String, Option<(String, usize)>) {
@@ -1521,8 +1536,8 @@ fn edit_fields(
     let resolve = |source: Source, current: Option<String>| -> Result<Option<String>, Diagnostic> {
         match (requested(source), field(source)) {
             (Some(Value::Null), _) => Ok(None),
-            // Extraction exposes the title's original Markdown, including wraps.
-            // Keeping that value is not a request to render new title syntax.
+            // Extraction exposes the title's original Markdown. Keeping that
+            // value is not a request to render new title syntax.
             (Some(Value::String(v)), _)
                 if source == Source::Title && current.as_ref() == Some(v) =>
             {
@@ -1535,6 +1550,7 @@ fn edit_fields(
     let title = resolve(Source::Title, was_title.clone())?;
     if let (Some(t), Some(v)) = (&title, requested(Source::Title))
         && !v.is_null()
+        && title != was_title
     {
         title_with_date(schema, t)?;
     }
@@ -1695,10 +1711,24 @@ fn edit_fields(
                             Some((_, s)) => (&text[s.start - 2..s.start], &text[s.end..s.end + 2]),
                             None => ("**", "**"),
                         };
-                        HeadBytes::Rendered(match &date {
-                            Some(d) => format!("{open}{t} ({d}){close}"),
-                            None => format!("{open}{t}{close}"),
-                        })
+                        // A title kept beside a changed date keeps its authored
+                        // bytes, the break in front of a kept date included.
+                        let kept = existing
+                            .as_ref()
+                            .filter(|_| title == was_title)
+                            .map(|(_, s)| &text[s.start..s.end]);
+                        let inner = match (kept, &was_date, &date) {
+                            (Some(raw), Some(old), new) => {
+                                let before = raw.strip_suffix(&format!("({old})")).unwrap_or(raw);
+                                match new {
+                                    Some(d) => format!("{before}({d})"),
+                                    None => before.trim_end().to_string(),
+                                }
+                            }
+                            (_, _, Some(d)) => format!("{} ({d})", kept.unwrap_or(t)),
+                            (_, _, None) => t.clone(),
+                        };
+                        HeadBytes::Rendered(format!("{open}{inner}{close}"))
                     }
                 },
             });
