@@ -72,6 +72,8 @@ pub enum GetRepresentation {
     Content,
     Typed,
 }
+/// One request, read from JSON: `op` names the variant in snake case, and a field
+/// the variant does not have is refused.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -280,6 +282,11 @@ pub(crate) fn ok(mut body: Value) -> Response {
     Response { body, exit: 0 }
 }
 
+/// Run one request and answer it. `inspect` and `verify_delete` read only what the
+/// request carries and take no project; every other request without one is refused
+/// or, for `doctor`, reported as incomplete.
+///
+/// A write that commits runs the current executable again: see [`crate::HELPER`].
 pub fn execute(project: Option<&Project>, request: Request) -> Response {
     let request = match canonical(request) {
         Ok(r) => r,

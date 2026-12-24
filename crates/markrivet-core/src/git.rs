@@ -27,7 +27,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
 /// `core.fsync`, set on every call, needs git 2.36.
 pub const MIN_VERSION: (u32, u32) = (2, 36);
-/// The argument that turns the `markrivet` binary into the launch helper.
+/// The first argument of the second copy of the running executable that starts git
+/// for a commit. A host whose `main` finds it passes the rest to [`exec_helper`].
 pub const HELPER: &str = "__git-exec";
 
 const CONFIG: [&str; 8] = [
@@ -1675,11 +1676,13 @@ impl ChildPause {
     }
 }
 
-/// The launch helper: `markrivet __git-exec <fd> <git> <args...>`. The process
+/// The launch helper: `<executable> __git-exec <fd> <git> <args...>`. The process
 /// group, parent-death signal and working directory were set up in the fork;
 /// the helper waits for Rivet's go byte on `fd`, then execs git, which keeps
 /// this PID and the parent-death setting. No go byte (Rivet died or refused)
 /// means git never runs.
+///
+/// A host passes the arguments that follow [`HELPER`] on its command line.
 pub fn exec_helper(args: &[OsString]) -> ! {
     // SAFETY: _exit ends the process without running destructors.
     let fail = |code| -> ! { unsafe { libc::_exit(code) } };

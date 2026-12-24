@@ -70,6 +70,7 @@ pub enum Selector {
     Collections,
 }
 
+#[doc(hidden)]
 impl Selector {
     /// A position is accepted only by `get`, `set` and `update-item`. Every
     /// other selector-typed field calls this first, before any other check.
@@ -267,6 +268,7 @@ pub struct CarrierBlocker {
     pub list_id: Option<String>,
 }
 
+#[doc(hidden)]
 impl CarrierBlocker {
     /// `offset` is a byte offset into `text`, at a character boundary.
     pub fn new(
@@ -448,6 +450,7 @@ pub struct Relocated {
     pub select: Selector,
 }
 
+#[doc(hidden)]
 impl Diagnostic {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Diagnostic {

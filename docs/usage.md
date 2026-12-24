@@ -2797,7 +2797,8 @@ Every git child Rivet starts:
   recovery reports `git_child_running` until it is gone.
 
 Calls that change refs or indexes start through a launch helper (the `markrivet`
-binary itself), so the pending record names the child before git runs; git
+binary itself, or the program that links the library,
+[§ Rust library](#rust-library)), so the pending record names the child before git runs; git
 keeps that PID. Immutable candidate blob storage precedes the pending record
 and uses the same process guard and deadline without publishing a ref.
 
@@ -4157,6 +4158,31 @@ echo '{"path": "bundle/metrics/shelf-turnover.md", "collection": "concepts",
 # 6. A bare verified mapping reads as one entry; append to it is refused
 #    unsupported_syntax and the file is left as it was.
 ```
+
+## Rust library
+
+A Rust program can link `markrivet-core` and make the same requests without
+starting `markrivet`. It opens a `Project`, reads a `Request` from JSON, passes
+both to `execute` and gets back the object the CLI would print and its exit status.
+The crate's own documentation lists what is supported and how a request differs
+from the CLI's:
+
+```sh
+cargo doc --no-deps -p markrivet-core --open
+```
+
+Other `pub` items are left out of that page. They serve the CLI and the tests, and
+can change or go in any release without notice.
+
+Commit mode needs one line at the start of the program's `main`, because the engine
+runs the current executable again to start git:
+
+```rust
+if args.get(1).is_some_and(|a| a == HELPER) { exec_helper(&args[2..]) }
+```
+
+Without it a write lands but is not committed. `examples/host` is a complete
+program that makes a committed write, and the test suite runs it.
 
 ## Not implemented
 

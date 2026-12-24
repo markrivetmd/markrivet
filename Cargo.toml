@@ -1,5 +1,7 @@
 [workspace]
-members = ["crates/markrivet-core", "crates/markrivet-cli"]
+members = ["crates/markrivet-core", "crates/markrivet-cli", "examples/host"]
+# A plain build makes what is released; `--workspace` adds the example host.
+default-members = ["crates/markrivet-core", "crates/markrivet-cli"]
 resolver = "3"
 
 [workspace.package]

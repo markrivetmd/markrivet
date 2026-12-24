@@ -245,6 +245,8 @@ can load the folder
   contract: source spans, markstay attachment profile, identity, guards.
 - [plugins/markrivet/skills/markrivet/SKILL.md](plugins/markrivet/skills/markrivet/SKILL.md):
   the agent skill.
+- The library: `cargo doc --no-deps -p markrivet-core --open`, and
+  [docs/usage.md § Rust library](docs/usage.md#rust-library).
 - [AGENTS.md](AGENTS.md): working on the code.
 
 ## Tests
@@ -274,6 +276,7 @@ over.
 - `crates/markrivet-cli`: the `markrivet` binary and its integration and
   multi-process concurrency tests.
 - `examples/tracker`: a synthetic project used by the walkthrough and tests.
+- `examples/host`: a small program that links `markrivet-core`, run by its own test.
 - `plugins/markrivet/`: the agent skill and its plugin manifests;
   `.claude-plugin/` and `.agents/plugins/` hold the marketplace files that
   point at it.

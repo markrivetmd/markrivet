@@ -180,6 +180,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "markrivet-example-host"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "markrivet-core",
+ "serde_json",
+]
+
+[[package]]
 name = "markstay"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

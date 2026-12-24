@@ -69,6 +69,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 CARGO_TARGET_DIR=target/mac \
   cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
 cargo test --workspace
+# the library's public surface: lists only the names lib.rs re-exports for a host
+rm -rf target/doc && cargo doc --no-deps -p markrivet-core &&
+  grep -oE '<li><a href="[^"]+"' target/doc/markrivet_core/all.html
 # benchmark generator tests, in the venv from benchmark/README.md
 .venv/bin/python benchmark/harness/test_generator.py
 # pilot harness: budget arithmetic and graders, offline and free
@@ -84,8 +87,11 @@ hooks, so run them in the default (debug) test profile.
 ## Layout
 
 `crates/markrivet-cli` is the binary and `crates/test-support` the fixture
-helpers both crates' tests include. `crates/markrivet-core/src` is the engine;
-`lib.rs` declares its modules and the crate's public names.
+helpers every crate's tests include. `crates/markrivet-core/src` is the engine;
+`lib.rs` declares its modules and the crate's public names. The names it re-exports
+without `#[doc(hidden)]` are the supported library surface; the modules are hidden,
+and `pub` items in them serve the CLI and the tests. `examples/host` is a program
+that uses only that surface, and its test runs it.
 
 Source text:
 

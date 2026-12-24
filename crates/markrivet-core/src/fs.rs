@@ -368,6 +368,7 @@ impl Project {
         ))
     }
 
+    /// The project at `root` itself, which must hold a `.rivet` directory.
     pub fn open(root: &Path) -> Result<Project, Diagnostic> {
         let root =
             fs::canonicalize(root).map_err(|e| io(ErrorCode::NotFound, "project root", e))?;
@@ -410,7 +411,12 @@ impl Project {
         drop(lock);
         Ok(project)
     }
+}
 
+/// Reads, locks and writes below the request contract: not part of the library's
+/// supported surface.
+#[doc(hidden)]
+impl Project {
     /// Append to `.rivet/<name>`, creating it if absent, relative to the held
     /// root without symlinks, then sync. A failure after the write is
     /// `commit_uncertain`: the bytes may be there.
@@ -1711,6 +1717,7 @@ impl Project {
     }
 }
 
+#[doc(hidden)]
 impl Project {
     /// Create `rel` holding `candidate` while holding the writer lock. The
     /// parent directory must exist. Publication is `renameat2` with

@@ -1,0 +1,15 @@
+# A program outside the engine that links it. It uses only what markrivet-core
+# documents, and its test runs it, so a change that breaks a host fails here.
+[package]
+name = "markrivet-example-host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+markrivet-core = { path = "../../crates/markrivet-core" }
+serde_json = "1"
+
+[dev-dependencies]
+# For the fixture helpers the test shares with the engine's own.
+libc = "0.2"
