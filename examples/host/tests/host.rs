@@ -107,3 +107,18 @@ fn a_refusal_reaches_the_host_as_a_response() {
     assert_eq!(f.notes(), BEFORE);
     assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
 }
+
+#[test]
+fn an_argument_that_is_not_utf8_is_refused_not_dropped() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new("host-arguments");
+    let out = Command::new(env!("CARGO_BIN_EXE_markrivet-example-host"))
+        .arg(&f.root)
+        .args(["notes.md", "Log"])
+        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
+        .arg("replacement")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(f.notes(), BEFORE);
+}

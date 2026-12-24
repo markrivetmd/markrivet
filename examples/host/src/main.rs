@@ -19,8 +19,8 @@ fn main() {
         exec_helper(&args[2..]);
     }
 
-    let args: Vec<&str> = args.iter().skip(1).filter_map(|a| a.to_str()).collect();
-    let [root, path, heading, markdown] = args[..] else {
+    let args: Option<Vec<&str>> = args.iter().skip(1).map(|a| a.to_str()).collect();
+    let Some(&[root, path, heading, markdown]) = args.as_deref() else {
         fail("usage: markrivet-example-host ROOT PATH HEADING MARKDOWN");
     };
     let project = Project::open(root.as_ref()).unwrap_or_else(|e| fail(&e.to_string()));

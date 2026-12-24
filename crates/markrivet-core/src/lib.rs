@@ -31,11 +31,12 @@
 //! in `main`, before anything reads the arguments, writes output or starts a
 //! thread.
 //!
-//! Without it the second copy runs the host's own `main` again. The write still
-//! lands, but it is not committed: the response is `applied` with a `failed`
-//! commit, and a pending record stays behind. The same happens where the running
-//! executable is not the host's own, such as a unit test or a plugin loaded by
-//! another program. With per-write commits off, the copy starts only to finish a
+//! Without it the second copy runs the host's own `main` again and nothing is
+//! committed. A `write` still lands, and answers `applied` with a `failed` commit.
+//! A `move` lands in both files, and answers `pending` with exit status 3. Each
+//! leaves a pending record that holds up later writes until it is settled. The
+//! same happens where the running executable is not the host's own, such as a unit
+//! test or a plugin loaded by another program. With per-write commits off, the copy starts only to finish a
 //! commit left pending from when they were on.
 //!
 //! # Requests and responses

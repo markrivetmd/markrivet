@@ -4181,8 +4181,10 @@ runs the current executable again to start git:
 if args.get(1).is_some_and(|a| a == HELPER) { exec_helper(&args[2..]) }
 ```
 
-Without it a write lands but is not committed. `examples/host` is a complete
-program that makes a committed write, and the test suite runs it.
+Without it an edit lands but is not committed, and a pending record holds up later
+writes ([§ Pending records and receipts](#pending-records-and-receipts)).
+`examples/host` is a complete program that makes a committed write, and the test
+suite runs it.
 
 ## Not implemented
 
