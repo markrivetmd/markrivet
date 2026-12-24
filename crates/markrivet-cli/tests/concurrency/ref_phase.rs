@@ -282,6 +282,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Fixture {
+        scan::shared();
         Fixture::on(Store::new(name, "skip"))
     }
 

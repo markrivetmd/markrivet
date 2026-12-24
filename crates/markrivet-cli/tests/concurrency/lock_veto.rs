@@ -10,6 +10,11 @@ const LOCK: &str = ".git/index.lock";
 /// A request answered from the index, not just the object store.
 const INDEXED: &str = ":tracking/TRACKING_WIDGETS.md";
 
+fn store(name: &str) -> Store {
+    scan::shared();
+    Store::new(name, "refuse")
+}
+
 /// A `git` in the store, without the `-c` and `GIT_CONFIG_NOSYSTEM` of the
 /// fixtures' own git calls, which both keep the veto.
 fn plain_git(s: &Store, args: &[&str]) -> Command {
@@ -221,7 +226,7 @@ fn fsmonitor(s: &Store, body: &str) {
 
 #[test]
 fn commit_clear_unowned_lock_passes_live_batch_readers() {
-    let s = Store::new("veto-readers", "refuse");
+    let s = store("veto-readers");
     let ids = s.items();
     let guards: Vec<_> = ids
         .iter()
@@ -251,6 +256,7 @@ fn commit_clear_unowned_lock_passes_live_batch_readers() {
 
 #[test]
 fn commit_clear_lock_with_op_passes_a_live_batch_reader() {
+    scan::shared();
     let (s, op, identity) = proc_lock_fixture("veto-reader-op");
     let ids = s.items();
     let widgets = read(&s.root, WIDGETS);
@@ -270,7 +276,7 @@ fn commit_clear_lock_with_op_passes_a_live_batch_reader() {
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_git_that_is_not_a_plain_reader() {
-    let s = Store::new("veto-lookalikes", "refuse");
+    let s = store("veto-lookalikes");
     s.git(&["config", "alias.reader", "cat-file --batch"]);
     let request = unowned_lock_request(&s, LOCK, 31);
     let configured = plain_git(&s, &["-c", "core.abbrev=12", "cat-file", "--batch"]);
@@ -295,7 +301,7 @@ fn commit_clear_unowned_lock_vetoes_git_that_is_not_a_plain_reader() {
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_reader_holding_the_lock_or_beside_a_writer() {
-    let s = Store::new("veto-reader-plus", "refuse");
+    let s = store("veto-reader-plus");
     let request = unowned_lock_request(&s, LOCK, 31);
     let mut holding = plain_git(&s, &["cat-file", "--batch"]);
     holding.stderr(std::fs::File::open(s.root.join(LOCK)).unwrap());
@@ -313,7 +319,7 @@ fn commit_clear_unowned_lock_vetoes_a_reader_holding_the_lock_or_beside_a_writer
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_reader_running_or_having_run_a_hook() {
-    let s = Store::new("veto-hook", "refuse");
+    let s = store("veto-hook");
     let request = unowned_lock_request(&s, LOCK, 31);
     let wait = until("hook.go");
     fsmonitor(&s, &format!("touch $HOME_DIR/hook.started\n{wait}"));
@@ -330,7 +336,7 @@ fn commit_clear_unowned_lock_vetoes_a_reader_running_or_having_run_a_hook() {
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_reader_whose_hook_left_a_worker() {
-    let s = Store::new("veto-hook-worker", "refuse");
+    let s = store("veto-hook-worker");
     let request = unowned_lock_request(&s, LOCK, 31);
     // The worker is reparented: the reader has no child, and it lives on.
     let wait = until("worker.go");
@@ -352,7 +358,7 @@ fn commit_clear_unowned_lock_vetoes_a_reader_whose_hook_left_a_worker() {
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_reader_that_ignores_sigchld() {
     use std::os::unix::process::CommandExt;
-    let s = Store::new("veto-sigchld", "refuse");
+    let s = store("veto-sigchld");
     let request = unowned_lock_request(&s, LOCK, 31);
     let mut command = plain_git(&s, &["cat-file", "--batch"]);
     // SAFETY: signal() is async-signal-safe. Ignored dispositions survive exec.
@@ -368,7 +374,7 @@ fn commit_clear_unowned_lock_vetoes_a_reader_that_ignores_sigchld() {
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_reader_it_cannot_read() {
-    let s = Store::new("veto-unreadable", "refuse");
+    let s = store("veto-unreadable");
     let request = unowned_lock_request(&s, LOCK, 31);
     let _reader = Reader::batch(&s);
     for fault in [
@@ -386,7 +392,7 @@ fn commit_clear_unowned_lock_vetoes_a_reader_it_cannot_read() {
 
 #[test]
 fn commit_clear_unowned_lock_reports_a_failed_inspection_as_process_unknown() {
-    let s = Store::new("veto-uninspectable", "refuse");
+    let s = store("veto-uninspectable");
     let request = unowned_lock_request(&s, LOCK, 31);
     for fault in [
         "lock_proc_self_fd",
@@ -442,7 +448,7 @@ fn take_away(binary: &Path, how: &str, pid: u32) {
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_writer_whose_binary_was_replaced() {
-    let s = Store::new("veto-replaced-writer", "refuse");
+    let s = store("veto-replaced-writer");
     let request = unowned_lock_request(&s, LOCK, 31);
     let head = s.head();
     for how in ["removed", "upgraded"] {
@@ -462,7 +468,7 @@ fn commit_clear_unowned_lock_vetoes_a_writer_whose_binary_was_replaced() {
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_reader_whose_binary_was_replaced() {
-    let s = Store::new("veto-replaced-reader", "refuse");
+    let s = store("veto-replaced-reader");
     for how in ["removed", "upgraded"] {
         let binary = copied_git(&s, how);
         let command = plain(&s, &binary, &["cat-file", "--batch"]);
@@ -567,7 +573,7 @@ fn until_true(what: &str, mut done: impl FnMut() -> bool) {
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_writer_renamed_aside() {
-    let s = Store::new("veto-renamed-writer", "refuse");
+    let s = store("veto-renamed-writer");
     let request = unowned_lock_request(&s, LOCK, 31);
     let binary = copied_git(&s, "renamed");
     let command = plain(&s, &binary, &["update-ref", "--stdin"]);
@@ -584,7 +590,7 @@ fn commit_clear_unowned_lock_vetoes_a_writer_renamed_aside() {
 
 #[test]
 fn commit_clear_unowned_lock_vetoes_a_reader_renamed_aside() {
-    let s = Store::new("veto-renamed-reader", "refuse");
+    let s = store("veto-renamed-reader");
     let binary = copied_git(&s, "renamed");
     let command = plain(&s, &binary, &["cat-file", "--batch"]);
     let mut reader = Reader::start(command, "--batch");
@@ -599,7 +605,7 @@ fn commit_clear_unowned_lock_vetoes_a_reader_renamed_aside() {
 
 #[test]
 fn commit_clear_unowned_lock_reports_each_unreadable_fact_as_process_unknown() {
-    let s = Store::new("veto-facts-unknown", "refuse");
+    let s = store("veto-facts-unknown");
     let request = unowned_lock_request(&s, LOCK, 31);
     let writer = outside(&s, Path::new("git"), "facts");
     let pid = writer.0.id();
@@ -639,7 +645,7 @@ fn commit_clear_unowned_lock_reports_each_unreadable_fact_as_process_unknown() {
 
 #[test]
 fn commit_clear_unowned_lock_passes_over_what_has_exited() {
-    let s = Store::new("veto-facts-departed", "refuse");
+    let s = store("veto-facts-departed");
     // The injected errnos stand for a process or descriptor gone meanwhile.
     let writer = outside(&s, Path::new("git"), "facts");
     let pid = writer.0.id();
@@ -681,7 +687,7 @@ fn commit_clear_unowned_lock_passes_over_what_has_exited() {
 
 #[test]
 fn commit_clear_unowned_lock_passes_a_git_that_exits_under_the_scan() {
-    let s = Store::new("veto-exits", "refuse");
+    let s = store("veto-exits");
     let request = unowned_lock_request(&s, LOCK, 31);
     let mut writer = outside(&s, Path::new("git"), "exits");
     let pid = writer.0.id();
@@ -698,7 +704,7 @@ fn commit_clear_unowned_lock_passes_a_git_that_exits_under_the_scan() {
 
 #[test]
 fn commit_clear_unowned_lock_names_a_git_by_argv0_when_exe_is_refused() {
-    let s = Store::new("veto-exe-refused", "refuse");
+    let s = store("veto-exe-refused");
     let request = unowned_lock_request(&s, LOCK, 31);
     let writer = outside(&s, Path::new("git"), "refused");
     let spec = format!("lock_proc_exe.{}=EACCES", writer.0.id());
@@ -720,7 +726,7 @@ fn commit_clear_unowned_lock_names_a_git_by_argv0_when_exe_is_refused() {
 
 #[test]
 fn commit_clear_unowned_lock_keeps_a_lock_over_an_unresolved_repository_name() {
-    let s = Store::new("veto-selectors", "refuse");
+    let s = store("veto-selectors");
     let request = unowned_lock_request(&s, LOCK, 31);
     let writer = outside(&s, Path::new("git"), "environment");
     let pid = writer.0.id();
@@ -767,7 +773,7 @@ fn named_git(s: &Store, args: &[&str], env: &[(&str, &Path)]) -> Running {
 
 #[test]
 fn commit_clear_unowned_lock_reads_every_way_a_git_names_the_repository() {
-    let s = Store::new("veto-selector-forms", "refuse");
+    let s = store("veto-selector-forms");
     let request = unowned_lock_request(&s, LOCK, 31);
     let root = s.root.display().to_string();
     let joined = |option: &str| format!("{option}={root}");
@@ -802,7 +808,7 @@ fn commit_clear_unowned_lock_reads_every_way_a_git_names_the_repository() {
 
 #[test]
 fn commit_clear_unowned_lock_reports_an_unreadable_final_stat() {
-    let s = Store::new("veto-final-stat", "refuse");
+    let s = store("veto-final-stat");
     let request = unowned_lock_request(&s, LOCK, 31);
     // Holds nothing: only the read that would let the look count fails.
     let idle = Running(Command::new("sleep").arg("60").spawn().unwrap());
@@ -875,7 +881,7 @@ fn python_named_git(s: &Store) -> Option<PathBuf> {
 
 #[test]
 fn commit_clear_unowned_lock_passes_over_a_batch_reader_of_one_thread_only() {
-    let s = Store::new("veto-reader-threads", "refuse");
+    let s = store("veto-reader-threads");
     let Some(program) = python_named_git(&s) else {
         eprintln!("skipping: needs a python3 that runs from a copy");
         return;

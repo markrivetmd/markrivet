@@ -560,6 +560,7 @@ fn locks_are_listed_by_kind() {
 
 #[test]
 fn only_next_index_is_removed_automatically() {
+    test_support::scan::shared();
     let f = Fixture::new("stale-auto");
     let project = f.project();
     let git = f.dir.join(".git");
@@ -615,6 +616,7 @@ fn only_next_index_is_removed_automatically() {
 
 #[test]
 fn requested_locks_from_a_dead_child_are_removed() {
+    test_support::scan::shared();
     let f = Fixture::new("stale");
     let project = f.project();
     let spawned = SystemTime::now() - Duration::from_secs(1);
@@ -655,6 +657,7 @@ fn requested_locks_from_a_dead_child_are_removed() {
 
 #[test]
 fn stale_lock_rule_refuses_what_it_cannot_attribute() {
+    test_support::scan::shared();
     let f = Fixture::new("stale-refuse");
     let project = f.project();
     let git = f.dir.join(".git");
@@ -909,6 +912,7 @@ fn a_descendant_that_escapes_the_group_cannot_hold_rivet_past_the_deadline() {
 
 #[test]
 fn stale_lock_rule_refuses_locks_it_does_not_own() {
+    test_support::scan::shared();
     let f = Fixture::new("stale-owners");
     let project = f.project();
     let git = f.dir.join(".git");
@@ -948,6 +952,7 @@ fn stale_lock_rule_refuses_locks_it_does_not_own() {
 
 #[test]
 fn stale_lock_rule_refuses_a_live_transaction_and_symlinked_refs() {
+    test_support::scan::shared();
     let f = Fixture::new("stale-live");
     let project = f.project();
     let git = f.dir.join(".git");
@@ -1026,6 +1031,7 @@ fn a_descendant_holding_only_stdin_cannot_hold_rivet() {
 
 #[test]
 fn stale_lock_rule_refuses_git_started_elsewhere_on_this_repository() {
+    test_support::scan::shared();
     // An `=` in the repository's own path must not cut the argument short.
     let f = Fixture::new("stale=git-dir");
     let project = f.project();

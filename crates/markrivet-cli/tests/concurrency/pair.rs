@@ -11,6 +11,7 @@ const READ_A: &str = "# Source\n\n- [ ] Payload <!-- stay:pairUnit -->\n";
 const READ_B: &str = "# Destination\n\n";
 
 pub(super) fn fixture(name: &str) -> Store {
+    scan::shared();
     let s = Store::new(name, "refuse");
     std::fs::write(s.root.join(A), READ_A).unwrap();
     std::fs::write(s.root.join(B), READ_B).unwrap();

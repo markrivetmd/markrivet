@@ -13,7 +13,7 @@ pub use test_support::git as git_command;
 pub use test_support::scratch;
 #[allow(unused_imports)]
 // Each binary uses its own share of the process and native-name helpers.
-pub use test_support::{NON_UTF8_NAMES, process, stage_native};
+pub use test_support::{NON_UTF8_NAMES, process, scan, stage_native};
 
 /// Fixture readiness includes multiple Git calls and durable bookkeeping.
 /// Keep it above the three production ref-phase budgets plus scheduling slack;
@@ -91,7 +91,8 @@ pub fn send_request(child: &mut Child, request: &[u8]) {
     }
 }
 
-/// Successful recovery fixtures can overlap another suite's exiting-leader probe.
+/// Successful recovery fixtures can overlap a process of the host's that is
+/// exiting with its main thread gone; the suite's own are kept apart by `scan`.
 /// Retry only that conservative /proc refusal, with the original lock identity.
 /// Every refused attempt must leave the complete fixture byte-identical.
 pub fn recover_when_quiescent(

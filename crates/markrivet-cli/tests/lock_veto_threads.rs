@@ -4,14 +4,17 @@
 //!
 //! These cases make such processes, so they are a test binary of their own,
 //! which `cargo test` runs apart from the others, and one test, so that one
-//! such process exists at a time.
+//! such process exists at a time. Another checkout's tests see them too, so the
+//! test runs alone against those that clear a lock (`scan::alone`).
 #![cfg(target_os = "linux")]
 mod common;
 use common::*;
 use serde_json::{Value, json};
+use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 const LOCK: &str = ".git/index.lock";
@@ -55,15 +58,20 @@ ctypes.CDLL(None).syscall(int(sys_exit), 0)
 struct Store {
     root: PathBuf,
     home: PathBuf,
+    alone: Rc<File>,
 }
 
 impl Store {
-    fn new(name: &str) -> Store {
+    fn new(name: &str, alone: &Rc<File>) -> Store {
         let root = project(name);
         let home = root.with_extension("home");
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        let s = Store { root, home };
+        let s = Store {
+            root,
+            home,
+            alone: alone.clone(),
+        };
         let path = s.root.join(".rivet/project.json");
         let mut config: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -151,6 +159,8 @@ impl Holder {
             .arg(mode)
             .arg(libc::SYS_exit.to_string())
             .arg(go)
+            // Never read: it keeps other tests off for as long as this runs.
+            .stdin(s.alone.try_clone().unwrap())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -211,7 +221,8 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
         eprintln!("skipping: the lock holders need python3");
         return;
     }
-    let s = Store::new("veto-threads");
+    let alone = Rc::new(scan::alone());
+    let s = Store::new("veto-threads", &alone);
 
     let case = "main thread exited";
     let request = s.locked();
@@ -274,18 +285,19 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
         s.kept(&request, &holder, case);
     }
     clears(&s, holder, &request, case);
-    recovery_fixture_waits_for_an_exited_leaders_worker();
+    recovery_fixture_waits_for_an_exited_leaders_worker(&alone);
 }
 
 /// Both detailed and opaque fence refusals retain the original identity and
 /// target bytes until the leader's remaining worker exits.
-fn recovery_fixture_waits_for_an_exited_leaders_worker() {
+fn recovery_fixture_waits_for_an_exited_leaders_worker(alone: &Rc<File>) {
     for paired in [false, true] {
-        let s = Store::new(if paired {
+        let name = if paired {
             "fixture-pair-quiescence"
         } else {
             "fixture-quiescence"
-        });
+        };
+        let s = Store::new(name, alone);
         std::fs::write(s.root.join(".rivet/lock"), "").unwrap();
         let pending;
         let request = if paired {

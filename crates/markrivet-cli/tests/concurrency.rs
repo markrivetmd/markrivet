@@ -2093,6 +2093,7 @@ fn commit_a_crash_after_committing_is_found_by_its_trailer() {
 
 #[test]
 fn commit_rivet_killed_while_git_holds_the_index_or_branch_lock() {
+    scan::shared();
     for (name, locks, file) in [
         ("commit-held-index", ".git/index.lock", ".git/index.lock"),
         (
@@ -2133,6 +2134,7 @@ fn commit_rivet_killed_while_git_holds_the_index_or_branch_lock() {
 
 #[test]
 fn commit_next_index_goes_without_a_request_and_index_lock_stays() {
+    scan::shared();
     let s = Store::new("commit-next-index", "skip");
     let ids = s.items();
     let request = s.set_request(&ids[0], "[x] **Ship.** Both locks.");
@@ -2183,6 +2185,7 @@ fn unowned_lock_request(s: &Store, file: &str, age: u64) -> Value {
 
 #[test]
 fn commit_clear_unowned_lock_then_next_write_commits_without_changing_other_bytes() {
+    scan::shared();
     for file in [
         ".git/index.lock",
         ".git/HEAD.lock",
@@ -2221,6 +2224,7 @@ fn commit_clear_unowned_lock_then_next_write_commits_without_changing_other_byte
 
 #[test]
 fn commit_clear_unowned_lock_refusals_preserve_bytes() {
+    scan::shared();
     let s = Store::new("unowned-refusals", "refuse");
     let file = ".git/index.lock";
     let path = s.root.join(file);
@@ -2278,6 +2282,7 @@ fn commit_clear_unowned_lock_refusals_preserve_bytes() {
 
 #[test]
 fn commit_clear_unowned_lock_rereads_identity_and_size_under_project_lock() {
+    scan::shared();
     for change in ["replace", "resize"] {
         let s = Store::new(&format!("unowned-race-{change}"), "refuse");
         let file = ".git/index.lock";
@@ -2315,6 +2320,7 @@ fn commit_clear_unowned_lock_rereads_identity_and_size_under_project_lock() {
 
 #[test]
 fn commit_clear_unowned_lock_refuses_a_live_git_with_closed_lock_fds() {
+    scan::shared();
     let s = Store::new("unowned-live-git", "refuse");
     let request = unowned_lock_request(&s, ".git/index.lock", 31);
     let head = s.head();
@@ -2421,6 +2427,7 @@ fn commit_clear_unowned_lock_rejects_unreadable_pending_entries_and_unsupported_
 
 #[test]
 fn commit_clear_unowned_lock_leaves_an_unrelated_pending_record_recoverable() {
+    scan::shared();
     let s = Store::new("unowned-unrelated-pending", "refuse");
     let ids = s.items();
     let request = s.set_request(&ids[0], "[x] **Ship.** Pending without a git child.");
@@ -2470,6 +2477,7 @@ fn commit_clear_unowned_lock_cannot_bypass_pending_record_ownership() {
 
 #[test]
 fn commit_clear_lock_is_refused_for_a_replaced_lock() {
+    scan::shared();
     let s = Store::new("commit-replaced-lock", "skip");
     let ids = s.items();
     let request = s.set_request(&ids[0], "[x] **Ship.** Replaced.");
@@ -2494,6 +2502,7 @@ fn commit_clear_lock_is_refused_for_a_replaced_lock() {
 
 #[test]
 fn commit_clear_lock_refusals_leave_every_lock() {
+    scan::shared();
     // An `=` in the repository's own path must not hide a git working on it.
     let s = Store::new("commit-refusals=git-dir", "skip");
     let ids = s.items();
@@ -2659,6 +2668,7 @@ fn pause_diagnostic_reads_the_effective_git_deadline() {
 #[cfg(target_os = "linux")]
 #[test]
 fn commit_clear_lock_vetoes_proc_enumeration_errors_without_changing_bytes() {
+    scan::shared();
     let (s, op, identity) = proc_lock_fixture("commit-proc-enumeration");
     let document = read(&s.root, WIDGETS);
     let lock = s.root.join(".git/index.lock");
@@ -2736,6 +2746,7 @@ fn commit_clear_lock_vetoes_proc_enumeration_errors_without_changing_bytes() {
 #[cfg(target_os = "linux")]
 #[test]
 fn commit_clear_lock_skips_unreadable_or_departed_processes() {
+    scan::shared();
     for (point, errno, hidden) in [
         ("lock_proc_fds", "EACCES", ""),
         ("lock_proc_fds", "ENOENT", ""),
@@ -2893,6 +2904,7 @@ fn commit_lingering_lock_dirty_policies_and_explicit_adopt_recovery() {
 
 #[test]
 fn commit_a_vetoed_next_index_is_reported_and_recovery_still_commits() {
+    scan::shared();
     let s = Store::new("commit-veto-next", "skip");
     let ids = s.items();
     let request = s.set_request(&ids[0], "[x] **Ship.** Vetoed.");
@@ -2909,6 +2921,7 @@ fn commit_a_vetoed_next_index_is_reported_and_recovery_still_commits() {
 
 #[test]
 fn commit_a_record_with_no_pid_meets_outside_locks() {
+    scan::shared();
     let s = Store::new("commit-no-pid", "skip");
     let ids = s.items();
     let request = s.set_request(&ids[0], "[x] **Ship.** Before the helper.");
@@ -3040,6 +3053,7 @@ fn commit_an_unreadable_child_identity_never_releases_git() {
 /// all consumers of that evidence through separate CLI processes.
 #[test]
 fn commit_recovery_survives_reused_pids_and_reboots() {
+    scan::shared();
     for mismatch in ["start_time", "boot_id"] {
         for action in ["recover", "settle", "abandon", "clear_lock", "next_index"] {
             let s = Store::new(&format!("commit-reuse-{mismatch}-{action}"), "skip");
@@ -3126,6 +3140,7 @@ fn commit_recovery_survives_reused_pids_and_reboots() {
 
 #[test]
 fn commit_a_slashed_branch_lock_is_found_and_cleared() {
+    scan::shared();
     let s = Store::new("commit-slashed", "skip");
     s.git(&["checkout", "-q", "-b", "feat/x"]);
     let ids = s.items();
@@ -3341,6 +3356,7 @@ fn commit_skip_and_ineligible_writes_never_hold_applied() {
 
 #[test]
 fn commit_a_path_with_an_unresolved_record_refuses_every_write() {
+    scan::shared();
     let s = Store::new("commit-unresolved", "skip");
     let ids = s.items();
     let request = s.set_request(&ids[0], "[x] **Ship.** Stuck.");
@@ -4280,6 +4296,7 @@ fn commit_ref_preparation_blocks_checkout_and_index_installation_blocks_commit()
 
 #[test]
 fn commit_killed_with_a_spanning_index_lock_recovers_with_stable_evidence() {
+    scan::shared();
     for point in ["index_prepared", "ref_updated"] {
         let s = Store::new(&format!("commit-index-lease-{point}"), "skip");
         let ids = s.items();
@@ -5573,6 +5590,7 @@ fn commit_adopt_refuses_a_stamped_result_too_large_to_read() {
 
 #[test]
 fn commit_an_unpublished_creation_survives_a_failed_first_recovery() {
+    scan::shared();
     let s = Store::new("create-strand", "skip");
     s.kill_at(
         "pending_written",
@@ -5806,6 +5824,7 @@ fn archive_provenance_accepts_git_commits_with_non_utf8_metadata() {
 
 #[test]
 fn recovery_rebind_keeps_delete_and_archive_trailers_in_the_same_record() {
+    scan::shared();
     use base64::Engine;
     let s = archive_store("combined-trailers");
     // Construct a synthetic composite record. Current commands issue these

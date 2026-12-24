@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod cleanup;
 pub mod process;
+pub mod scan;
 
 /// Whether the fixture filesystem stores a file name that is not UTF-8.
 /// APFS, the macOS default, refuses one (`EILSEQ`), so a fixture that needs
