@@ -193,77 +193,126 @@ fn identity_content_and_attachments_match_the_native_delete() {
     assert_eq!(code, 0, "{verified}");
 }
 
-#[test]
-fn separators_reference_definitions_and_recovery_keep_original_provenance() {
-    for nl in ["\n", "\r\n"] {
-        for blanks in [0, 1, 3] {
-            for sibling in [false, true] {
-                for ending in [
-                    "Body.\n",
-                    "[reference]: /synthetic\n",
-                    "[reference]: /synthetic\n  \"multiline title\"\n",
-                    "```\ncode\n```\n",
-                    "Body.\n\u{a0}\n",
-                ] {
-                    let s = matrix_store("section-separators", true);
-                    let text = format!(
-                        "# Synthetic\n\n## Log\n\n### A\n\n{ending}{}### B\n\nSecond.\n",
-                        " \n\t\n".repeat(blanks)
-                    );
-                    source(&s, &text.replace('\n', nl));
-                    // Exercise EOF and an existing following equal-level destination.
-                    s.configure(json!({"commit":"off"}));
-                    std::fs::write(
-                        s.root.join(ARCHIVE),
-                        format!(
-                            "# Archive\n\n## Closed\n{}",
-                            if sibling {
-                                "\n## Following\n\nKeep.\n"
-                            } else {
-                                ""
-                            }
-                        )
-                        .replace('\n', nl),
-                    )
-                    .unwrap();
-                    stamp(&s.root, ARCHIVE);
-                    s.configure(json!({"commit":"per-write","on_dirty":"refuse"}));
-                    commit_fixture(&s);
-                    let a = section_id(&s, "A");
-                    let b = section_id(&s, "B");
-                    let request = archive_request(&s, &a);
-                    let original = read(&s.root, WIDGETS);
-                    let (code, copy) = s.run("archive-copy", request.clone(), &[]);
-                    assert_eq!(code, 0, "{nl:?} {blanks} {sibling} {ending:?}: {copy}");
-                    let (code, appended) = s.run("archive-copy", archive_request(&s, &b), &[]);
-                    assert_eq!(code, 0, "{appended}");
-                    let (code, retry) = s.run("archive-copy", request, &[]);
-                    assert_eq!(code, 0, "{retry}");
-                    assert_eq!(retry["status"], "unchanged");
-                    assert_eq!(retry["commit"]["sha"], copy["commit"]["sha"]);
-                    let archive = read(&s.root, ARCHIVE);
-                    assert!(archive.contains(&ending.replace('\n', nl)));
-                    let delete = deletion(&s, &a, &copy);
-                    s.kill_at("after_rename", "delete", &delete, &[]);
-                    let candidate = read(&s.root, WIDGETS);
-                    let op = s.record()["op"].as_str().unwrap().to_string();
-                    let recovered = s.recover(json!({}), &[]);
-                    assert_eq!(one_result(&recovered)["result"], "committed", "{recovered}");
-                    assert_eq!(read(&s.root, ARCHIVE), archive);
-                    assert_eq!(read(&s.root, WIDGETS), candidate);
-                    assert!(s.records().is_empty());
-                    let events = s.events(&op);
-                    let receipt = &events[0]["delete_receipt"];
-                    let (code, verified) = s.run(
-                        "verify-delete",
-                        json!({"parent":original,"candidate":candidate,"receipt":receipt}),
-                        &[],
-                    );
-                    assert_eq!(code, 0, "{recovered}: {verified}");
-                }
-            }
+const BODY_TEXT: &str = "Body.\n";
+const REFERENCE_DEFINITION: &str = "[reference]: /synthetic\n";
+const REFERENCE_WITH_MULTILINE_TITLE: &str = "[reference]: /synthetic\n  \"multiline title\"\n";
+const FENCED_CODE: &str = "```\ncode\n```\n";
+const NO_BREAK_SPACE_LINE: &str = "Body.\n\u{a0}\n";
+
+/// Archive, retry and delete one section with this ending, recovering the delete
+/// from a crash: three blank counts, with and without a section after the
+/// destination, each in its own store. One test per ending and line ending lets
+/// the cases run in parallel.
+fn separators_and_recovery_keep_provenance(ending: &str, nl: &str) {
+    for blanks in [0, 1, 3] {
+        for sibling in [false, true] {
+            let s = matrix_store("section-separators", true);
+            let text = format!(
+                "# Synthetic\n\n## Log\n\n### A\n\n{ending}{}### B\n\nSecond.\n",
+                " \n\t\n".repeat(blanks)
+            );
+            source(&s, &text.replace('\n', nl));
+            // Exercise EOF and an existing following equal-level destination.
+            s.configure(json!({"commit":"off"}));
+            std::fs::write(
+                s.root.join(ARCHIVE),
+                format!(
+                    "# Archive\n\n## Closed\n{}",
+                    if sibling {
+                        "\n## Following\n\nKeep.\n"
+                    } else {
+                        ""
+                    }
+                )
+                .replace('\n', nl),
+            )
+            .unwrap();
+            stamp(&s.root, ARCHIVE);
+            s.configure(json!({"commit":"per-write","on_dirty":"refuse"}));
+            commit_fixture(&s);
+            let a = section_id(&s, "A");
+            let b = section_id(&s, "B");
+            let request = archive_request(&s, &a);
+            let original = read(&s.root, WIDGETS);
+            let (code, copy) = s.run("archive-copy", request.clone(), &[]);
+            assert_eq!(code, 0, "{nl:?} {blanks} {sibling} {ending:?}: {copy}");
+            let (code, appended) = s.run("archive-copy", archive_request(&s, &b), &[]);
+            assert_eq!(code, 0, "{appended}");
+            let (code, retry) = s.run("archive-copy", request, &[]);
+            assert_eq!(code, 0, "{retry}");
+            assert_eq!(retry["status"], "unchanged");
+            assert_eq!(retry["commit"]["sha"], copy["commit"]["sha"]);
+            let archive = read(&s.root, ARCHIVE);
+            assert!(archive.contains(&ending.replace('\n', nl)));
+            let delete = deletion(&s, &a, &copy);
+            s.kill_at("after_rename", "delete", &delete, &[]);
+            let candidate = read(&s.root, WIDGETS);
+            let op = s.record()["op"].as_str().unwrap().to_string();
+            let recovered = s.recover(json!({}), &[]);
+            assert_eq!(one_result(&recovered)["result"], "committed", "{recovered}");
+            assert_eq!(read(&s.root, ARCHIVE), archive);
+            assert_eq!(read(&s.root, WIDGETS), candidate);
+            assert!(s.records().is_empty());
+            let events = s.events(&op);
+            let receipt = &events[0]["delete_receipt"];
+            let (code, verified) = s.run(
+                "verify-delete",
+                json!({"parent":original,"candidate":candidate,"receipt":receipt}),
+                &[],
+            );
+            assert_eq!(code, 0, "{recovered}: {verified}");
         }
     }
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_body_text_lf() {
+    separators_and_recovery_keep_provenance(BODY_TEXT, "\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_body_text_crlf() {
+    separators_and_recovery_keep_provenance(BODY_TEXT, "\r\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_reference_definition_lf() {
+    separators_and_recovery_keep_provenance(REFERENCE_DEFINITION, "\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_reference_definition_crlf() {
+    separators_and_recovery_keep_provenance(REFERENCE_DEFINITION, "\r\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_reference_with_multiline_title_lf() {
+    separators_and_recovery_keep_provenance(REFERENCE_WITH_MULTILINE_TITLE, "\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_reference_with_multiline_title_crlf() {
+    separators_and_recovery_keep_provenance(REFERENCE_WITH_MULTILINE_TITLE, "\r\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_fenced_code_lf() {
+    separators_and_recovery_keep_provenance(FENCED_CODE, "\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_fenced_code_crlf() {
+    separators_and_recovery_keep_provenance(FENCED_CODE, "\r\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_no_break_space_line_lf() {
+    separators_and_recovery_keep_provenance(NO_BREAK_SPACE_LINE, "\n");
+}
+
+#[test]
+fn separators_and_recovery_keep_provenance_after_no_break_space_line_crlf() {
+    separators_and_recovery_keep_provenance(NO_BREAK_SPACE_LINE, "\r\n");
 }
 
 /// A copy that lands at end of file ends with the source unit's own trailing
