@@ -3576,8 +3576,8 @@ its working directory, a path argument, `GIT_DIR`, `GIT_WORK_TREE` or
 `GIT_COMMON_DIR` is the repository's root or `.git`, or lies below one of them.
 Directories are compared by device and inode, not by path, so a git that reaches
 the repository through a bind mount counts, in a container or another mount
-namespace too. Each path is looked up as that git sees it: a git in another
-repository mounted at this one's path does not count.
+namespace too. Each path is looked up in that git's mount namespace and from its
+root: a git in another repository mounted at this one's path does not count.
 
 One git is passed over because it only serves objects: `git cat-file` with
 `--batch`, `--batch-check` or `--batch-command` that runs one thread and has
@@ -3656,8 +3656,9 @@ The process veto is best effort: processes it cannot see into, closed lock
 descriptors, repository targeting through worktrees, and a process that execs or
 hands its descriptor to another while it is being scanned can escape it. So can a
 git in another mount namespace, or under another root directory, that works
-outside the repository and names it by a path through an absolute symlink: the scan
-follows that link from Rivet's own root.
+outside the repository and names it by a path the scan follows differently: through
+an absolute symlink, which it follows from Rivet's own root, or with a `..` at that
+git's root, which stops there for the git.
 The assertion supplies the quiescence that an unprivileged scan cannot
 prove. Age alone does not establish ownership.
 

@@ -3609,10 +3609,28 @@ fn seen_from(view: &std::path::Path, path: &std::path::Path) -> std::path::PathB
     view.join(path.strip_prefix("/").unwrap_or(path))
 }
 
+/// The directory that holds `place`, by the path the kernel shows for it, which
+/// starts at Rivet's root, or at the top of another mount namespace, and not at
+/// the process's own root. An error unless the path leads back to `place`, which
+/// takes every directory above it being searchable.
+#[cfg(target_os = "linux")]
+fn above(place: &File, view: &std::path::Path) -> std::io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+    let shown = platform::dir_path(place.as_raw_fd())?;
+    let root = platform::dir_path(hold(view)?.as_raw_fd())?;
+    let within = shown.strip_prefix(root).map_err(std::io::Error::other)?;
+    let key = |m: std::fs::Metadata| (m.dev(), m.ino());
+    let again = key(std::fs::metadata(view.join(within))?);
+    match within.parent() {
+        Some(parent) if again == key(place.metadata()?) => hold(&view.join(parent)),
+        _ => Err(std::io::Error::other("its path leads elsewhere")),
+    }
+}
+
 /// Whether a held place is in the repository, by the ancestors it has in the
-/// mount namespace it was opened in. The walk ends at the directory the kernel
-/// shows as `/`, not at one that is its own parent: a directory mounted on its
-/// own child is that too.
+/// mount namespace it was opened in. The walk ends where the kernel shows `/`,
+/// or where `..` shows no other path, as at the deleted root of a detached mount.
+/// The same directory twice is no end: one mounted on its own child is that too.
 #[cfg(target_os = "linux")]
 fn stands_in(
     place: File,
@@ -3621,60 +3639,37 @@ fn stands_in(
 ) -> std::io::Result<bool> {
     let mut at = place;
     if !at.metadata()?.is_dir() {
-        let path = platform::dir_path(at.as_raw_fd())?;
-        at = hold(&seen_from(view, path.parent().unwrap_or(&path)))?;
+        at = above(&at, view)?;
     }
     loop {
-        let here = at.metadata()?;
-        if repository.is(&here) {
+        if repository.is(&at.metadata()?) {
             return Ok(true);
         }
         let path = platform::dir_path(at.as_raw_fd())?;
         if path == std::path::Path::new("/") {
             return Ok(false);
         }
-        at = match hold(&through(&at, "..".as_ref())) {
-            Ok(up) => up,
+        let up = match hold(&through(&at, "..".as_ref())) {
+            // `at` may not be searched, so `..` does not lead out of it.
             Err(error) if error.raw_os_error() == Some(libc::EACCES) => {
-                return below(&path, &here, view, repository).unwrap_or(Err(error));
+                above(&at, view).map_err(|_| error)?
             }
-            Err(error) => return Err(error),
+            up => up?,
         };
-    }
-}
-
-/// [`stands_in`] from a directory that may not be searched, so that `..` does
-/// not lead out of it: by the path the kernel shows for it. `None` unless that
-/// path leads back to the same directory, which takes every ancestor being
-/// searchable; otherwise what lies in between is unknown.
-#[cfg(target_os = "linux")]
-fn below(
-    path: &std::path::Path,
-    here: &std::fs::Metadata,
-    view: &std::path::Path,
-    repository: &Repository,
-) -> Option<std::io::Result<bool>> {
-    use std::os::unix::fs::MetadataExt;
-    let again = std::fs::metadata(seen_from(view, path)).ok()?;
-    if (again.dev(), again.ino()) != (here.dev(), here.ino()) {
-        return None;
-    }
-    for dir in path.ancestors().skip(1) {
-        match std::fs::metadata(seen_from(view, dir)) {
-            Ok(dir) if repository.is(&dir) => return Some(Ok(true)),
-            Ok(_) => {}
-            Err(error) => return Some(Err(error)),
+        if platform::dir_path(up.as_raw_fd())? == path {
+            return Ok(false);
         }
+        at = up;
     }
-    Some(Ok(false))
 }
 
 /// Whether the git at `/proc/<pid>` works in the repository: its working
 /// directory is in it, or its arguments or environment [name](names) a place
-/// that is. Each is looked up as the process would, in its own mount namespace
-/// and from its working directory, except that an absolute symlink on the way
-/// is followed in this one. A fact that cannot be read is an error unless the
-/// process has exited.
+/// that is. Each is looked up in the process's mount namespace, from its root or
+/// its working directory. Two things on the way are not followed as the process
+/// would: an absolute symlink starts at Rivet's root, and `..` leads out of a
+/// root that is not the top of its namespace. A fact that cannot be read is an
+/// error unless the process has exited.
 #[cfg(target_os = "linux")]
 fn targets(dir: &std::path::Path, pid: u32, repository: &Repository) -> std::io::Result<bool> {
     let view = dir.join("root");

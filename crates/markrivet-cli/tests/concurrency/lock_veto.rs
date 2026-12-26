@@ -1113,6 +1113,71 @@ fn commit_clear_unowned_lock_vetoes_a_git_naming_a_bind_mount() {
     cleared(&s, &request, "all gone");
 }
 
+/// An [`idle`] git in `cwd` below a root directory of its own, where every path is
+/// what it is outside. To the kernel each lies below [`alias`].
+fn chrooted(s: &Store, cwd: &Path, args: &[&str]) -> Running {
+    let (alias, cwd, idle) = (alias(s), cwd.display().to_string(), idle(s));
+    let root = alias.display().to_string();
+    let enter = r#"cd "$1" && shift && exec "$@""#;
+    let words = [&root, "sh", "-c", enter, "sh", &cwd, idle.to_str().unwrap()];
+    let words = [&words[..], &IDLE, args].concat();
+    let all = r#"mount --rbind / "$2""#;
+    let git = ready(mounted(s, all, Path::new("/"), Path::new("chroot"), &words));
+    let seen = std::fs::read_link(format!("/proc/{}/root", git.0.id())).unwrap();
+    assert_eq!(seen, alias);
+    git
+}
+
+#[test]
+fn commit_clear_unowned_lock_places_a_git_with_a_root_of_its_own() {
+    let s = store("veto-chroot");
+    if !namespace::binds(&s.root) {
+        return;
+    }
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let page = s.root.join(WIDGETS).display().to_string();
+    let git_dir = format!("--git-dir={}", s.root.join(".git").display());
+    for (case, cwd, args) in [
+        ("working there", s.root.join("tracking"), &[][..]),
+        ("naming it", s.home.clone(), &[git_dir.as_str()]),
+        ("naming a page", s.home.clone(), &["log", "--", &page]),
+    ] {
+        let git = chrooted(&s, &cwd, args);
+        refused(&s, &request, &[], "live_git_process", case);
+        refused_within(&s, &request, git.0.id(), case);
+    }
+
+    // Below a directory it may not search, which its root can still place.
+    for (dir, inside) in [(s.root.join("shut"), true), (s.home.join("shut"), false)] {
+        std::fs::create_dir_all(dir.join("deep")).unwrap();
+        let _git = chrooted(&s, &dir.join("deep"), &[]);
+        let _shut = Shut::new(dir);
+        if inside {
+            refused(&s, &request, &[], "live_git_process", "shut, there");
+        } else {
+            cleared(&s, &request, "shut, elsewhere");
+        }
+    }
+}
+
+#[test]
+fn commit_clear_unowned_lock_passes_a_git_in_a_deleted_directory_no_longer_mounted() {
+    let s = store("veto-detached");
+    if !namespace::binds(&s.root) {
+        return;
+    }
+    let detach = r#"mkdir "$1.gone" && mount --bind "$1.gone" "$1" && cd "$1" &&
+        rmdir "$1.gone" && umount -l "$1" && shift && exec "$@""#;
+    let (alias, idle) = (alias(&s).display().to_string(), idle(&s));
+    let words = ["-c", detach, "sh", &alias, idle.to_str().unwrap()];
+    let words = [&words[..], &IDLE].concat();
+    let git = ready(mounted(&s, "true", Path::new("/"), Path::new("sh"), &words));
+    // Its own parent, and not shown as the top.
+    let cwd = std::fs::read_link(format!("/proc/{}/cwd", git.0.id())).unwrap();
+    assert_eq!(cwd, Path::new("/ (deleted)"));
+    cleared(&s, &unowned_lock_request(&s, LOCK, 31), "detached");
+}
+
 /// A repository in `<home>/<name>` that is not the store's.
 fn unrelated(s: &Store, name: &str) -> PathBuf {
     let other = s.home.join(name);
