@@ -15,7 +15,7 @@ mod pair;
 mod position;
 use common::*;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[path = "concurrency/list_delete.rs"]
 mod list_delete;
@@ -836,6 +836,208 @@ fn a_swapped_project_root_cannot_redirect_the_write() {
     );
 }
 
+/// Every name under `.rivet/exports/`, staging directories included.
+fn exports(root: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(root.join(".rivet/exports"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn export_request() -> Value {
+    json!({"bundle":"shared","query":{"collection":"actions"}})
+}
+
+/// An exporter paused with its bundle staged, after another one published.
+fn outrun_export(name: &str, fault: &str) -> (PathBuf, Pause, std::process::Child, PathBuf) {
+    let root = project(name);
+    let pause = Pause::new(&root, "bundle_staged");
+    let env = [pause.env(), ("RIVET_TEST_FAULT", fault.into())];
+    let first = spawn(&root, "export", &export_request(), &env);
+    pause.wait();
+    let staged = exports(&root);
+    assert_eq!(staged.len(), 1, "{staged:?}");
+    let staged = root.join(".rivet/exports").join(&staged[0]);
+    assert!(staged.join("manifest.json").exists());
+    let (code, published) = rivet(&root, "export", export_request());
+    assert_eq!(code, 0, "{published}");
+    (root, pause, first, staged)
+}
+
+fn replays(root: &Path) {
+    let (code, replay) = rivet(root, "replay", json!({"bundle":"shared"}));
+    assert_eq!(code, 0, "{replay}");
+}
+
+#[test]
+fn an_export_refused_for_its_name_stages_nothing() {
+    let root = project("export-name-taken");
+    assert_eq!(rivet(&root, "export", export_request()).0, 0);
+    // A fault in the first staged file would answer first if one were written.
+    let env = [("RIVET_TEST_FAULT", "bundle_member".into())];
+    let (code, out) = finish(spawn(&root, "export", &export_request(), &env));
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["status"], "refused");
+    assert_eq!(out["error"]["code"], "already_exists", "{out}");
+    assert_eq!(exports(&root), ["shared"]);
+    replays(&root);
+}
+
+#[test]
+fn an_export_that_loses_the_name_after_staging_removes_its_copy() {
+    let (root, pause, first, _) = outrun_export("export-race", "");
+    let manifest = read(&root, ".rivet/exports/shared/manifest.json");
+    pause.release();
+    let (code, out) = finish(first);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "already_exists", "{out}");
+    assert_eq!(exports(&root), ["shared"]);
+    assert_eq!(read(&root, ".rivet/exports/shared/manifest.json"), manifest);
+    replays(&root);
+}
+
+#[test]
+fn a_failed_export_removes_what_it_staged() {
+    let root = project("export-fault");
+    for fault in [
+        "bundle_open",
+        "bundle_open@2", // The directory inside the staging directory.
+        "bundle_member",
+        "bundle_member@2",
+        "bundle_rename",
+    ] {
+        let env = [("RIVET_TEST_FAULT", fault.into())];
+        let (code, out) = finish(spawn(&root, "export", &export_request(), &env));
+        assert_eq!(code, 2, "{fault}: {out}");
+        assert_eq!(out["error"]["code"], "io", "{fault}: {out}");
+        assert!(exports(&root).is_empty(), "{fault}: {:?}", exports(&root));
+    }
+    assert_eq!(rivet(&root, "export", export_request()).0, 0);
+}
+
+#[test]
+fn a_failed_export_cleanup_keeps_the_refusal_and_names_the_directory() {
+    let (root, pause, first, staged) = outrun_export("export-cleanup-fault", "bundle_cleanup");
+    pause.release();
+    let (code, out) = finish(first);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "already_exists", "{out}");
+    let name = staged.file_name().unwrap().to_str().unwrap();
+    let message = out["error"]["message"].as_str().unwrap();
+    assert!(message.contains(name), "{message}");
+    assert_eq!(exports(&root), [name, "shared"]);
+    replays(&root);
+
+    // The same before the directory could be opened.
+    let root = project("export-open-cleanup-fault");
+    let env = [("RIVET_TEST_FAULT", "bundle_open,bundle_cleanup".into())];
+    let (code, out) = finish(spawn(&root, "export", &export_request(), &env));
+    assert_eq!(code, 2, "{out}");
+    let message = out["error"]["message"].as_str().unwrap();
+    assert!(message.contains("injected bundle_open fault"), "{message}");
+    assert!(message.contains(&exports(&root)[0]), "{message}");
+}
+
+#[test]
+fn an_exported_bundle_survives_a_rename_that_reports_failure() {
+    // Also when nothing can say whether the staging name still holds it.
+    for (name, fault) in [
+        ("export-renamed", "bundle_renamed"),
+        ("export-renamed-unknown", "bundle_renamed,bundle_identity"),
+    ] {
+        let root = project(name);
+        let env = [("RIVET_TEST_FAULT", fault.into())];
+        let (code, out) = finish(spawn(&root, "export", &export_request(), &env));
+        assert_eq!(code, 3, "{out}");
+        assert_eq!(out["error"]["code"], "commit_uncertain", "{out}");
+        assert_eq!(exports(&root), ["shared"]);
+        replays(&root);
+    }
+}
+
+#[test]
+fn an_export_killed_while_staging_leaves_a_directory_no_later_export_needs() {
+    let (root, _pause, mut first, staged) = outrun_export("export-killed", "");
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let name = staged.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with(".shared.rivet-") && name.ends_with(".tmp"));
+    assert_eq!(exports(&root), [name, "shared"]);
+    replays(&root);
+}
+
+/// Let an outrun exporter fail, and check that it names what it left.
+fn leaves_staging(root: &Path, pause: &Pause, first: std::process::Child, staged: &Path) {
+    pause.release();
+    let (code, out) = finish(first);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "already_exists", "{out}");
+    let name = staged.file_name().unwrap().to_str().unwrap();
+    let message = out["error"]["message"].as_str().unwrap();
+    assert!(message.contains(name), "{message}");
+    assert_eq!(exports(root), [name, "shared"]);
+    replays(root);
+}
+
+#[test]
+fn export_cleanup_removes_only_what_the_export_made() {
+    // Another directory in the place of one it made, with the same file name.
+    let (root, pause, first, staged) = outrun_export("export-swapped-directory", "");
+    let sources = staged.join("sources");
+    std::fs::remove_dir_all(&sources).unwrap();
+    std::fs::create_dir(&sources).unwrap();
+    std::fs::write(sources.join("0.bin"), "theirs").unwrap();
+    leaves_staging(&root, &pause, first, &staged);
+    assert_eq!(
+        std::fs::read_to_string(sources.join("0.bin")).unwrap(),
+        "theirs"
+    );
+    assert!(!staged.join("manifest.json").exists());
+
+    // Two files replaced and a file added. The second replacement can be given
+    // the inode number its original had.
+    let (root, pause, first, staged) = outrun_export("export-swapped-file", "");
+    let replaced = staged.join("replacement");
+    std::fs::write(&replaced, "theirs").unwrap();
+    std::fs::rename(&replaced, staged.join("manifest.json")).unwrap();
+    std::fs::remove_file(staged.join("records.json")).unwrap();
+    std::fs::write(staged.join("records.json"), "theirs").unwrap();
+    std::fs::write(staged.join("sources/added"), "theirs").unwrap();
+    leaves_staging(&root, &pause, first, &staged);
+    for kept in ["manifest.json", "records.json", "sources/added"] {
+        assert_eq!(
+            std::fs::read_to_string(staged.join(kept)).unwrap(),
+            "theirs"
+        );
+    }
+}
+
+#[test]
+fn export_cleanup_follows_no_symlink() {
+    let (root, pause, first, staged) = outrun_export("export-link-inside", "");
+    let outside = root.with_extension("outside");
+    std::fs::rename(staged.join("sources"), &outside).unwrap();
+    std::fs::write(outside.join("kept"), "kept").unwrap();
+    std::os::unix::fs::symlink(&outside, staged.join("sources")).unwrap();
+    leaves_staging(&root, &pause, first, &staged);
+    assert!(staged.join("sources").is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("kept")).unwrap(),
+        "kept"
+    );
+
+    // A link that took the staging directory's own name.
+    let (root, pause, first, staged) = outrun_export("export-link-name", "");
+    let moved = root.with_extension("moved");
+    std::fs::rename(&staged, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &staged).unwrap();
+    leaves_staging(&root, &pause, first, &staged);
+    assert!(moved.join("manifest.json").exists());
+    assert!(staged.is_symlink());
+}
+
 #[test]
 fn analytics_competing_exports_preserve_published_capture() {
     let root = project("analytics-competing-exports");
@@ -859,6 +1061,8 @@ fn analytics_competing_exports_preserve_published_capture() {
     pause.release();
     let (code, refused) = finish(first);
     assert_eq!(code, 2, "{refused}");
+    assert_eq!(refused["error"]["code"], "already_exists", "{refused}");
+    assert_eq!(exports(&root), ["shared"]);
     assert_eq!(read(&root, ".rivet/exports/shared/manifest.json"), manifest);
     assert_eq!(read(&root, ".rivet/exports/shared/records.json"), records);
     let (code, replay) = rivet(&root, "replay", json!({"bundle":"shared"}));

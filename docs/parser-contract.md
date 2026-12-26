@@ -1128,16 +1128,25 @@ base group. Distinct metrics exclude missing, null, invalid and unsupported keys
 Drilldown binds the group and measure to the report fingerprint and exposes the
 same partitions and contributing source rows.
 
-Export bundles atomically publish under a no-follow `.rivet/exports/` descriptor,
-without replacing existing captures. Every source member is separately hashed;
-the manifest contains exact definitions, source outcomes, traversal events,
-coverage and bounded typed records. A digest binds all members. Replay confines
-member paths, enforces bounds and exact engine/source-build, parser and analytics
-version matches, reparses complete captures, then compares derived outcomes and
-records. Recorded failures lacking complete bytes and traversal observations are
-authoritative only for their observed outcomes. Replay opens bundle artifacts
-only, never live documents or live definitions. The consistency claim remains
-`per_file`, not an atomic cross-file snapshot.
+Export bundles atomically publish under a no-follow `.rivet/exports/`
+descriptor, without replacing existing captures: a name that is taken refuses
+with `already_exists`, before staging when it is there already and at the rename
+when another exporter publishes it meanwhile. Every failure before the rename
+removes the staging directory: through held descriptors, following no symlink,
+and only the entries this process made, each checked by device and inode, and a
+file by its change time too, just before it goes. Anything else found there
+stays and the error names the directory. A process that moves an entry between
+that check and its removal is not detected; no Rivet process does. A rename that
+reports failure is `io` only while the staging name still holds the directory,
+and `commit_uncertain` (exit 3) otherwise. Every source member is separately
+hashed; the manifest contains exact definitions, source outcomes, traversal
+events, coverage and bounded typed records. A digest binds all members. Replay
+confines member paths, enforces bounds and exact engine/source-build, parser and
+analytics version matches, reparses complete captures, then compares derived
+outcomes and records. Recorded failures lacking complete bytes and traversal
+observations are authoritative only for their observed outcomes. Replay opens
+bundle artifacts only, never live documents or live definitions. The consistency
+claim remains `per_file`, not an atomic cross-file snapshot.
 
 ## Collection diagnosis
 

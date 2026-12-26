@@ -4383,7 +4383,8 @@ JSON
 
 `export` accepts exactly one direct `query` or saved `view` and a plain bundle
 name. It creates `.rivet/exports/<bundle>/` atomically and refuses an existing
-name. It writes bundle artifacts; source Markdown stays unchanged.
+name with `already_exists`, leaving the published bundle as it is. It writes
+bundle artifacts; source Markdown stays unchanged.
 
 ```sh
 markrivet --root examples/analytics/project export <<'JSON'
@@ -4419,8 +4420,10 @@ typed state, eight group dimensions, 32 measures/facets, and 64 clauses per
 filter. Scan diagnostics are capped at 100,000 entries and 8 MiB total, with a
 64 KiB limit per diagnostic, including errors on nonmatching rows. Duplicate
 facet fields are refused. Exceeding a bound refuses the operation; no completed
-partial bundle is published. A failed artifact publication may leave an
-incomplete hidden staging directory under `.rivet/exports/`.
+partial bundle is published. A refused or failed export removes its hidden
+staging directory under `.rivet/exports/`; when that fails, the error message
+names the directory. A process killed while it exports can leave one, named
+`.<bundle>.rivet-*.tmp`, which is safe to delete once no export is running.
 
 The CLI analytics tests exercise these example files and requests. Run the named
 acceptance gates with `python3 examples/analytics/check-tests.py --phase all`;

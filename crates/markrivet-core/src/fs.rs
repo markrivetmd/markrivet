@@ -307,6 +307,68 @@ fn stat_at(dir: RawFd, name: &CStr) -> std::io::Result<libc::stat> {
     Ok(st)
 }
 
+/// Open one directory component without following a symlink.
+fn open_dir_at(dir: RawFd, name: &CStr) -> std::io::Result<File> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    open_at(dir, name, flags, 0).map(File::from)
+}
+
+/// Make one private directory; an existing name is an error.
+fn make_dir_at(dir: RawFd, name: &CStr) -> std::io::Result<()> {
+    // SAFETY: held directory descriptor and a NUL-terminated component.
+    check(unsafe { libc::mkdirat(dir, name.as_ptr(), 0o700) }).map(drop)
+}
+
+/// [`make_dir_at`], accepting a name that is already there.
+fn ensure_dir_at(dir: RawFd, name: &CStr) -> std::io::Result<()> {
+    match make_dir_at(dir, name) {
+        Err(e) if e.raw_os_error() != Some(libc::EEXIST) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn stat_held(file: &File) -> std::io::Result<libc::stat> {
+    // SAFETY: a zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a held descriptor and an owned out-parameter.
+    check(unsafe { libc::fstat(file.as_raw_fd(), &mut st) })?;
+    Ok(st)
+}
+
+/// Whether two results name one file. Enough while either is held open: a
+/// closed file's inode number can be given to a new one.
+fn same_inode(a: &libc::stat, b: &libc::stat) -> bool {
+    (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+}
+
+/// [`same_inode`] for a file no longer held: one that took over its inode
+/// number changed later.
+fn same_closed_file(a: &libc::stat, b: &libc::stat) -> bool {
+    same_inode(a, b) && (a.st_ctime, a.st_ctime_nsec) == (b.st_ctime, b.st_ctime_nsec)
+}
+
+/// Remove `name` if `own` accepts what it holds; a missing name is fine.
+/// `flags` is 0, or `AT_REMOVEDIR` for a directory, which must be empty.
+fn remove_own(
+    dir: RawFd,
+    name: &CStr,
+    own: impl FnOnce(&libc::stat) -> bool,
+    flags: libc::c_int,
+) -> std::io::Result<()> {
+    let st = match stat_at(dir, name) {
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(()),
+        found => found?,
+    };
+    if !own(&st) {
+        return Err(std::io::Error::other(format!(
+            "{} was replaced",
+            name.to_string_lossy()
+        )));
+    }
+    // SAFETY: held directory descriptor and a NUL-terminated name.
+    check(unsafe { libc::unlinkat(dir, name.as_ptr(), flags) }).map(drop)
+}
+
 fn is_kind(st: &libc::stat, kind: libc::mode_t) -> bool {
     st.st_mode & libc::S_IFMT == kind
 }
@@ -1463,6 +1525,7 @@ impl Project {
 
     /// Atomically publish an immutable, bounded bundle under .rivet/exports.
     /// Every component is opened relative to held descriptors, without symlinks.
+    /// The staging directory is removed on every failure before the rename.
     pub fn publish_bundle(
         &self,
         name: &str,
@@ -1474,83 +1537,51 @@ impl Project {
                 "bundle name must be plain",
             ));
         }
-        let err = |e| io(ErrorCode::Io, "bundle", e);
-        let rivet = open_at(
-            self.fd.as_raw_fd(),
-            &CString::new(".rivet").unwrap(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
-            0,
-        )
-        .map_err(err)?;
-        let mkdir = |fd: RawFd, name: &CStr| -> Result<(), Diagnostic> {
-            // SAFETY: held directory descriptor and a terminated component.
-            let ret = unsafe { libc::mkdirat(fd, name.as_ptr(), 0o700) };
-            if ret != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
-                return Err(err(std::io::Error::last_os_error()));
-            }
-            Ok(())
-        };
-        let exports = CString::new("exports").unwrap();
-        mkdir(rivet.as_raw_fd(), &exports)?;
-        let exports = open_at(
-            rivet.as_raw_fd(),
-            &exports,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
-            0,
-        )
-        .map_err(err)?;
+        let rivet = open_dir_at(self.fd.as_raw_fd(), c".rivet").map_err(bundle_failed)?;
+        ensure_dir_at(rivet.as_raw_fd(), c"exports").map_err(bundle_failed)?;
+        let exports = open_dir_at(rivet.as_raw_fd(), c"exports").map_err(bundle_failed)?;
         let target = CString::new(name).unwrap();
-        let temp = temp_name(&target);
-        mkdir(exports.as_raw_fd(), &temp)?;
-        let dir = open_at(
-            exports.as_raw_fd(),
-            &temp,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
-            0,
-        )
-        .map_err(err)?;
-        for (path, bytes) in members {
-            let parts: Vec<_> = path.split('/').collect();
-            if parts
-                .iter()
-                .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains('\0'))
-            {
-                return Err(Diagnostic::new(
-                    ErrorCode::PathRejected,
-                    "invalid bundle member",
-                ));
-            }
-            let mut parent = dir.try_clone().map_err(err)?;
-            for part in &parts[..parts.len() - 1] {
-                let part = CString::new(*part).unwrap();
-                mkdir(parent.as_raw_fd(), &part)?;
-                parent = open_at(
-                    parent.as_raw_fd(),
-                    &part,
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
-                    0,
-                )
-                .map_err(err)?;
-            }
-            let part = CString::new(*parts.last().unwrap()).unwrap();
-            let mut file = File::from(
-                open_at(
-                    parent.as_raw_fd(),
-                    &part,
-                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-                    0o600,
-                )
-                .map_err(err)?,
-            );
-            file.write_all(bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(err)?;
-            File::from(parent).sync_all().map_err(err)?;
+        let taken = || {
+            Diagnostic::new(
+                ErrorCode::AlreadyExists,
+                format!("export bundle {name:?} already exists; nothing written"),
+            )
+        };
+        match stat_at(exports.as_raw_fd(), &target) {
+            Ok(_) => return Err(taken()),
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+            Err(e) => return Err(bundle_failed(e)),
         }
-        File::from(dir).sync_all().map_err(err)?;
-        // NOREPLACE prevents overwriting a previous immutable capture.
-        rename_noreplace(exports.as_raw_fd(), &temp, exports.as_raw_fd(), &target).map_err(err)?;
-        File::from(exports).sync_all().map_err(|e| {
+        let mut stage = BundleStage::new(&exports, temp_name(&target))?;
+        let published = stage
+            .write(members)
+            .and_then(|()| hook("bundle_staged"))
+            .and_then(|()| {
+                // NOREPLACE prevents overwriting a previous immutable capture.
+                fault("bundle_rename")
+                    .and_then(|()| {
+                        let dir = exports.as_raw_fd();
+                        rename_noreplace(dir, &stage.name, dir, &target)
+                    })
+                    .and_then(|()| fault("bundle_renamed"))
+                    .map_err(|e| {
+                        if e.raw_os_error() == Some(libc::EEXIST) {
+                            taken()
+                        } else if stage.is_staged().unwrap_or(false) {
+                            bundle_failed(e)
+                        } else {
+                            io(
+                                ErrorCode::CommitUncertain,
+                                "bundle rename reported failure; check for the bundle before retrying",
+                                e,
+                            )
+                        }
+                    })
+            });
+        if let Err(e) = published {
+            return Err(staging_left(e, &stage.name, stage.remove()));
+        }
+        exports.sync_all().map_err(|e| {
             io(
                 ErrorCode::CommitUncertain,
                 "bundle published but directory sync failed",
@@ -1842,6 +1873,165 @@ fn remove_temp(dir: RawFd, staged: &Staged) {
         }
     }
     let _ = removed;
+}
+
+fn bundle_failed(e: std::io::Error) -> Diagnostic {
+    io(ErrorCode::Io, "bundle", e)
+}
+
+/// An export bundle being written under a hidden name beside its final one,
+/// with a record of every entry made, so that removing it touches no other.
+struct BundleStage<'a> {
+    exports: &'a File,
+    name: CString,
+    root: File,
+    /// Directories made below the root, each after its parent.
+    dirs: Vec<StagedDir>,
+    /// Files made: the directory holding it, its name, and its state once
+    /// written.
+    files: Vec<(Option<usize>, CString, libc::stat)>,
+}
+
+/// `parent` indexes [`BundleStage::dirs`]; `None` is the staging root.
+struct StagedDir {
+    parent: Option<usize>,
+    name: CString,
+    dir: File,
+}
+
+impl<'a> BundleStage<'a> {
+    fn new(exports: &'a File, name: CString) -> Result<Self, Diagnostic> {
+        match hold_new_dir(exports.as_raw_fd(), &name) {
+            Ok(root) => Ok(BundleStage {
+                exports,
+                name,
+                root,
+                dirs: vec![],
+                files: vec![],
+            }),
+            Err((e, removed)) => Err(staging_left(bundle_failed(e), &name, removed)),
+        }
+    }
+
+    fn dir(&self, at: Option<usize>) -> &File {
+        at.map_or(&self.root, |i| &self.dirs[i].dir)
+    }
+
+    /// Write and sync every member.
+    fn write(&mut self, members: &[(String, Vec<u8>)]) -> Result<(), Diagnostic> {
+        for (path, bytes) in members {
+            let parts: Vec<_> = path.split('/').collect();
+            if parts
+                .iter()
+                .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains('\0'))
+            {
+                return Err(Diagnostic::new(
+                    ErrorCode::PathRejected,
+                    "invalid bundle member",
+                ));
+            }
+            self.write_member(&parts, bytes).map_err(bundle_failed)?;
+        }
+        self.root.sync_all().map_err(bundle_failed)
+    }
+
+    fn write_member(&mut self, parts: &[&str], bytes: &[u8]) -> std::io::Result<()> {
+        let (name, dirs) = parts.split_last().expect("split yields one part");
+        let mut parent = None;
+        for name in dirs {
+            parent = Some(self.subdirectory(parent, CString::new(*name)?)?);
+        }
+        let name = CString::new(*name)?;
+        let mut file = File::from(open_at(
+            self.dir(parent).as_raw_fd(),
+            &name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+            0o600,
+        )?);
+        let written = fault("bundle_member")
+            .and_then(|()| file.write_all(bytes))
+            .and_then(|()| file.sync_all());
+        self.files.push((parent, name, stat_held(&file)?));
+        written?;
+        self.dir(parent).sync_all()
+    }
+
+    fn subdirectory(&mut self, parent: Option<usize>, name: CString) -> std::io::Result<usize> {
+        let made = |d: &StagedDir| d.parent == parent && d.name == name;
+        if let Some(found) = self.dirs.iter().position(made) {
+            return Ok(found);
+        }
+        // One that could not be removed keeps the staging directory, whose
+        // own removal then reports it.
+        let dir = hold_new_dir(self.dir(parent).as_raw_fd(), &name).map_err(|(e, _)| e)?;
+        self.dirs.push(StagedDir { parent, name, dir });
+        Ok(self.dirs.len() - 1)
+    }
+
+    /// Whether the staging name still holds the staging directory, which
+    /// proves that it was not published.
+    fn is_staged(&self) -> std::io::Result<bool> {
+        fault("bundle_identity")?;
+        let named = stat_at(self.exports.as_raw_fd(), &self.name)?;
+        Ok(same_inode(&named, &stat_held(&self.root)?))
+    }
+
+    /// Remove the staging directory and the entries made in it. Anything else
+    /// found there stays, and so does the directory then. A bundle that was
+    /// published no longer has the staging name and is left whole.
+    fn remove(&self) -> std::io::Result<()> {
+        match self.is_staged() {
+            Ok(true) => {}
+            Ok(false) => return Err(std::io::Error::other("something else has its name")),
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        fault("bundle_cleanup")?;
+        // Each entry is tried; the first failure explains a directory left.
+        let mut left = Ok(());
+        for (parent, name, made) in &self.files {
+            let own = |st: &libc::stat| same_closed_file(st, made);
+            left = left.and(remove_own(self.dir(*parent).as_raw_fd(), name, own, 0));
+        }
+        for made in self.dirs.iter().rev() {
+            let holder = self.dir(made.parent).as_raw_fd();
+            left = left.and(remove_held_dir(holder, &made.name, &made.dir));
+        }
+        remove_held_dir(self.exports.as_raw_fd(), &self.name, &self.root)
+            .or_else(|e| left.and(Err(e)))
+    }
+}
+
+/// Make a directory and hold it open. One that cannot be opened is removed
+/// again, and the error comes with how that went.
+fn hold_new_dir(dir: RawFd, name: &CStr) -> Result<File, (std::io::Error, std::io::Result<()>)> {
+    make_dir_at(dir, name).map_err(|e| (e, Ok(())))?;
+    let made = stat_at(dir, name);
+    fault("bundle_open")
+        .and_then(|()| open_dir_at(dir, name))
+        .map_err(|e| {
+            let removed = fault("bundle_cleanup").and(made).and_then(|made| {
+                remove_own(dir, name, |st| same_inode(st, &made), libc::AT_REMOVEDIR)
+            });
+            (e, removed)
+        })
+}
+
+/// Remove an empty directory while its name still holds the one held open.
+fn remove_held_dir(parent: RawFd, name: &CStr, dir: &File) -> std::io::Result<()> {
+    let held = stat_held(dir)?;
+    remove_own(parent, name, |st| same_inode(st, &held), libc::AT_REMOVEDIR)
+}
+
+/// `error`, naming the staging directory when it could not be removed.
+fn staging_left(mut error: Diagnostic, name: &CStr, removed: std::io::Result<()>) -> Diagnostic {
+    if let Err(e) = removed {
+        error.message += &format!(
+            "; its staging directory .rivet/exports/{} was not removed: {e}",
+            name.to_string_lossy()
+        );
+    }
+    error
 }
 
 fn staging_failed(e: std::io::Error) -> Diagnostic {
