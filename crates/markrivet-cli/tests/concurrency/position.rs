@@ -26,7 +26,6 @@ fn a_waiting_positional_update_refuses_after_an_insert_above_its_target() {
     let waiting_request = json!({
         "path": WIDGETS, "collection": "actions", "select": place,
         "guard": got["typed"]["actions"]["revision"], "set": {"done": true},
-        "lock_timeout_ms": 60000,
     });
     // The holder rewrites the section body with a new item above Bravo.
     let section = json!({"kind": "heading_path", "path": ["Action"]});

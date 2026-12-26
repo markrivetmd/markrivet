@@ -10,17 +10,6 @@ pub const B: &str = "tracking/B.md";
 pub const ID: &str = "unit0001";
 pub const IDS: [&str; 3] = [ID, "child001", "child002"];
 
-/// Allow queued relocation fixtures to wait through a loaded commit.
-/// An explicit request budget keeps precedence.
-fn fixture_move_request(mut request: Value) -> Value {
-    request
-        .as_object_mut()
-        .unwrap()
-        .entry("lock_timeout_ms")
-        .or_insert_with(|| json!(FIXTURE_TIMEOUT.as_millis()));
-    request
-}
-
 pub struct MoveStore {
     pub root: PathBuf,
     pub home: PathBuf,
@@ -128,9 +117,7 @@ impl MoveStore {
             .iter()
             .find(|i| i["id"] == ID)
             .unwrap();
-        fixture_move_request(
-            json!({"source":A,"destination":B,"id":ID,"guard":item_guard(&self.root,A,ID),"typed_guard":item["revision"],"collection":"actions"}),
-        )
+        json!({"source":A,"destination":B,"id":ID,"guard":item_guard(&self.root,A,ID),"typed_guard":item["revision"],"collection":"actions"})
     }
     pub fn records(&self) -> Vec<Value> {
         let Ok(dir) = std::fs::read_dir(self.root.join(".rivet/pending")) else {
@@ -223,9 +210,7 @@ impl MoveStore {
                 id: "section1".into(),
             })
             .unwrap();
-        fixture_move_request(
-            json!({"source":A,"destination":B,"id":"section1","guard":doc.target_revision(target),
-            "source_parent":"sparent1","destination_parent":"dparent1"}),
-        )
+        json!({"source":A,"destination":B,"id":"section1","guard":doc.target_revision(target),
+            "source_parent":"sparent1","destination_parent":"dparent1"})
     }
 }

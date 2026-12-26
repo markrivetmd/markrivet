@@ -55,8 +55,7 @@ fn paired_writers_recheck_binding_and_schema_after_waiting_for_the_lock() {
             "membership",
         ] {
             let root = setup();
-            let mut original = request(&root, command);
-            original["lock_timeout_ms"] = json!(60000);
+            let original = request(&root, command);
             let pause = Pause::new(&root, "planned");
             let writer = holder(&root, &pause);
             pause.wait();

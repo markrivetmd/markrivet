@@ -936,11 +936,10 @@ fn stale_writer(child: std::process::Child) -> Value {
     let (code, out) = finish(child);
     assert_eq!(code, 2, "{out}");
     assert_eq!(
-        out["error"]["code"],
-        "guard_conflict",
+        out["error"]["code"], "guard_conflict",
         "the stale writer must acquire the lock within {:?} to check its guard; \
          lock_timeout is the engine's bounded refusal while the first writer still holds it: {out}",
-        markrivet_core::fs::DEFAULT_LOCK_TIMEOUT
+        FIXTURE_TIMEOUT
     );
     out
 }
@@ -1913,9 +1912,17 @@ exec git "$@""#
     let mut child = s.spawn("create", &request, &[slow, pause.env()]);
     if phase == "queued-writer" {
         wait_text(&s.home.join("slow.pid"));
-        let (code, refused) = s.set(&ids[0], "[x] A queued edit.", &[]);
+        // An explicit null asks for the production default, which the usage
+        // guide gives as 10 seconds, and not the longer fixture wait.
+        let mut queued = s.set_request(&ids[0], "[x] A queued edit.");
+        queued["lock_timeout_ms"] = Value::Null;
+        let started = std::time::Instant::now();
+        let (code, refused) = s.run("set", queued, &[]);
         assert_eq!(code, 2, "{refused}");
         assert_eq!(refused["error"]["code"], "lock_timeout", "{refused}");
+        let default = markrivet_core::fs::DEFAULT_LOCK_TIMEOUT;
+        assert_eq!(default, std::time::Duration::from_secs(10));
+        assert!(started.elapsed() >= default, "{:?}", started.elapsed());
         assert!(
             child.try_wait().unwrap().is_none(),
             "hashing must still be stalled"
@@ -9144,10 +9151,9 @@ fn yaml_refused(child: std::process::Child, error: &str) -> Value {
     let (code, out) = finish(child);
     assert_eq!(code, 2, "{out}");
     assert_eq!(
-        out["error"]["code"],
-        error,
+        out["error"]["code"], error,
         "the queued writer must take the lock within {:?} to re-read: {out}",
-        markrivet_core::fs::DEFAULT_LOCK_TIMEOUT
+        FIXTURE_TIMEOUT
     );
     out
 }

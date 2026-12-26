@@ -76,7 +76,59 @@ pub fn command(root: &Path, cmd: &str, env: &[(&str, String)]) -> Command {
     c
 }
 
+/// Commands whose request takes `lock_timeout_ms`. A test in `request_input.rs`
+/// checks this list against the binary.
+pub const LOCKING_COMMANDS: [&str; 28] = [
+    "adopt",
+    "adopt-stay",
+    "add-key",
+    "append",
+    "append-key-item",
+    "archive-copy",
+    "archive-mkdir",
+    "commit-pending",
+    "create",
+    "delete",
+    "delete-key",
+    "drop-stay",
+    "insert",
+    "insert-item",
+    "move",
+    "prune-snapshot",
+    "refresh",
+    "rejoin",
+    "remove-paragraph-in-section",
+    "replace-in-section",
+    "revert-item",
+    "set",
+    "set-key-field",
+    "set-key-fields",
+    "stamp",
+    "stamp-list",
+    "update-item",
+    "write",
+];
+
+/// Let a writer queued behind another wait through a loaded commit: the
+/// production default can run out on a busy host and read as an engine refusal.
+/// A request that names its own wait keeps it, and an explicit null keeps the
+/// production default.
+pub fn with_fixture_lock_wait(cmd: &str, request: &Value) -> Value {
+    let mut request = request.clone();
+    if LOCKING_COMMANDS.contains(&cmd)
+        && let Some(fields) = request.as_object_mut()
+    {
+        fields
+            .entry("lock_timeout_ms")
+            .or_insert_with(|| json!(FIXTURE_TIMEOUT.as_millis()));
+    }
+    request
+}
+
+/// Start a command on `request`, with the fixture lock wait where it takes one.
+/// A test that needs its request sent verbatim uses `command` and `send_request`.
 pub fn spawn(root: &Path, cmd: &str, request: &Value, env: &[(&str, String)]) -> Child {
+    let request = with_fixture_lock_wait(cmd, request);
     let mut child = command(root, cmd, env).spawn().unwrap();
     send_request(&mut child, request.to_string().as_bytes());
     child
@@ -353,7 +405,7 @@ impl Pause {
     }
 
     /// Keep a known writer paused beyond the production default lock wait.
-    /// Queued-writer fixtures choose their own longer request budget.
+    /// `spawn` gives a queued writer a wait longer than this.
     pub fn outlast_lock_timeout(&self) {
         assert!(self.dir.join(format!("{}.reached", self.point)).exists());
         std::thread::sleep(markrivet_core::fs::DEFAULT_LOCK_TIMEOUT + Duration::from_secs(1));

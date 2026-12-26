@@ -231,3 +231,43 @@ fn a_file_and_inline_write_preserve_surrounding_bytes_and_stay_attachment() {
         assert_eq!(std::fs::read(root.join(path)).unwrap(), after.as_bytes());
     }
 }
+
+#[test]
+fn the_fixture_lock_wait_goes_to_every_command_that_takes_one() {
+    let nowhere = scratch("request-input-lock-wait");
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../markrivet-core/tests/fixtures/request-contract.json"
+    ))
+    .unwrap();
+    let mut takes = std::collections::BTreeSet::new();
+    for case in &cases {
+        let command = case["command"].as_str().unwrap();
+        let mut input = case["input"].clone();
+        input["lock_timeout_ms"] = json!("not a number");
+        // With no project to open, only the request itself can be refused as
+        // invalid, and the reason tells an unknown field from a bad value.
+        let out = run(&nowhere, &[command], input.to_string().as_bytes());
+        let out: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out["status"], "invalid", "{command}: {out}");
+        let message = out["error"]["message"].as_str().unwrap();
+        if message.contains("unknown field `lock_timeout_ms`") {
+            assert_eq!(with_fixture_lock_wait(command, &json!({})), json!({}));
+        } else {
+            assert!(message.contains("expected u64"), "{command}: {message}");
+            takes.insert(command);
+        }
+    }
+    assert_eq!(takes, LOCKING_COMMANDS.into_iter().collect());
+
+    for command in LOCKING_COMMANDS {
+        let waits = |request: Value| with_fixture_lock_wait(command, &request);
+        assert_eq!(
+            waits(json!({"path": WIDGETS})),
+            json!({"path": WIDGETS, "lock_timeout_ms": FIXTURE_TIMEOUT.as_millis()})
+        );
+        for named in [json!(1), json!(500), Value::Null] {
+            let request = json!({"lock_timeout_ms": named});
+            assert_eq!(waits(request.clone()), request);
+        }
+    }
+}

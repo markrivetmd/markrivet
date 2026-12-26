@@ -41,10 +41,7 @@ fn stale_writer_sees_the_locked_winners_attribution_only_in_commit_mode() {
             }
             let ids = s.items();
             let (command, mut winner) = request(&s, &ids[0], typed);
-            let mut loser = winner.clone();
-            // Exercise the stale guard after the winner finishes, allowing
-            // for a loaded host while its bounded Git children complete.
-            loser["lock_timeout_ms"] = json!(60_000);
+            let loser = winner.clone();
             winner["session"] = json!("winning-session");
             let before = read(&s.root, WIDGETS);
             let sibling = item_guard(&s.root, WIDGETS, &ids[1]);
