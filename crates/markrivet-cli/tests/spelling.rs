@@ -9,7 +9,7 @@ use common::*;
 use fixture::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 fn empty_dir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -19,12 +19,9 @@ fn empty_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// `sh -c script sh args...` as root of a private user and mount namespace.
+/// The output of a script in a namespace, with `$MR` the binary under test.
 fn in_namespace(script: &str, args: &[&Path]) -> Output {
-    let mut command = Command::new("unshare");
-    without_debug_hooks(&mut command)
-        .args(["-rm", "sh", "-c", script, "sh"])
-        .args(args)
+    without_debug_hooks(&mut namespace::command(script, args))
         .env("MR", env!("CARGO_BIN_EXE_markrivet"))
         .stdin(Stdio::null())
         .output()
@@ -119,9 +116,7 @@ fn a_move_between_two_names_of_one_file_is_refused() {
     let before_status = s.git(&["status", "--porcelain"]);
     let script = r#"mount --bind "$1/tracking/A.md" "$1/tracking/B.md" && cd "$1" &&
         HOME="$2" XDG_CONFIG_HOME="$2" "$MR" --root "$1" move --request-json "$3"; echo "exit=$?""#;
-    let probe = in_namespace(r#"mount --bind "$1" "$1" && echo ok"#, &[&s.root]);
-    if !probe.status.success() {
-        eprintln!("skipped: no bind mount in a user namespace here");
+    if !namespace::binds(&s.root) {
         return;
     }
     let request = Path::new(&request.to_string()).to_path_buf();

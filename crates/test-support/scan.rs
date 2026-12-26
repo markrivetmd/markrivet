@@ -1,8 +1,8 @@
 //! Keeps one checkout's tests from failing another's on the same machine.
 //!
-//! The engine's lock scan inspects every process there is, and one whose main
-//! thread has exited while other threads run keeps every git lock. The test
-//! that makes such processes, `lock_veto_threads.rs`, therefore runs alone
+//! The engine's lock scan inspects every process there is, and one it cannot
+//! judge keeps every git lock: one whose main thread has exited while other
+//! threads run, or a git it cannot place. The test that makes such processes, `lock_veto_threads.rs`, therefore runs alone
 //! machine-wide ([`alone`]), and a test whose engine scans while it clears a
 //! lock says so first ([`shared`]). Tests that share run side by side.
 //!

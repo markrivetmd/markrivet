@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod cleanup;
+#[cfg(target_os = "linux")]
+pub mod namespace;
 pub mod process;
 pub mod scan;
 
@@ -139,6 +141,30 @@ pub fn scratch_in(parent: &Path, name: &str) -> PathBuf {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => panic!("cannot allocate synthetic fixture: {e}"),
         }
+    }
+}
+
+/// A directory nobody but root may search until this is dropped.
+#[allow(dead_code)] // This module is compiled separately into each test binary.
+pub struct Shut(PathBuf);
+
+#[allow(dead_code)]
+impl Shut {
+    pub fn new(dir: PathBuf) -> Shut {
+        let shut = Shut(dir);
+        shut.mode(0);
+        shut
+    }
+
+    fn mode(&self, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+impl Drop for Shut {
+    fn drop(&mut self) {
+        self.mode(0o755);
     }
 }
 

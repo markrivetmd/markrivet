@@ -1,6 +1,7 @@
 //! A process whose main thread has exited while other threads run keeps every
 //! git lock on the machine, whatever it holds: `/proc/<pid>` no longer shows
-//! what those threads have open, and no other thread is inspected.
+//! what those threads have open, and no other thread is inspected. So does a git
+//! below two directories that may not be searched, which cannot be placed.
 //!
 //! These cases make such processes, so they are a test binary of their own,
 //! which `cargo test` runs apart from the others, and one test, so that one
@@ -216,13 +217,58 @@ fn clears(s: &Store, holder: Holder, request: &Value, case: &str) {
 }
 
 #[test]
-fn a_process_without_its_main_thread_keeps_the_lock() {
+fn a_process_that_cannot_be_judged_keeps_the_lock() {
+    let alone = Rc::new(scan::alone());
+    a_git_below_two_unsearchable_directories_keeps_the_lock(&alone);
+    a_process_without_its_main_thread_keeps_the_lock(&alone);
+}
+
+/// What lies between the two is seen neither from the git's side nor from the
+/// top, and the repository could be there.
+fn a_git_below_two_unsearchable_directories_keeps_the_lock(alone: &Rc<File>) {
+    let s = Store::new("veto-unsearchable-twice", alone);
+    let request = s.locked();
+    let cwd = s.home.join("outer/inner/cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    // A git by its `argv[0]`: a shell waiting on its stdin.
+    let program = s.home.join("git");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let git = Holder(
+        Command::new(&program)
+            .args(["-c", "read line"])
+            .current_dir(&cwd)
+            .stdin(Stdio::piped())
+            // Never written: it keeps other tests off for as long as this runs.
+            .stderr(s.alone.try_clone().unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    // Opened again from the outside in: locals are dropped last first.
+    let inner = Shut::new(s.home.join("outer/inner"));
+    let outer = Shut::new(s.home.join("outer"));
+    if std::fs::metadata(&cwd).is_ok() {
+        eprintln!("skipped: this user may search any directory");
+        return;
+    }
+    let before = s.bytes();
+    let (code, out) = finish(s.spawn("commit-pending", &request, &[]));
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["reason"], "process_unknown", "{out}");
+    let message = out["error"]["message"].as_str().unwrap();
+    let named = format!("process {} cwd: ", git.0.id());
+    assert!(message.contains(&named), "{out}");
+    assert_eq!(s.bytes(), before);
+    drop(outer);
+    drop(inner);
+    clears(&s, git, &request, "two directories");
+}
+
+fn a_process_without_its_main_thread_keeps_the_lock(alone: &Rc<File>) {
     if Command::new("python3").arg("--version").output().is_err() {
         eprintln!("skipping: the lock holders need python3");
         return;
     }
-    let alone = Rc::new(scan::alone());
-    let s = Store::new("veto-threads", &alone);
+    let s = Store::new("veto-threads", alone);
 
     let case = "main thread exited";
     let request = s.locked();
@@ -285,7 +331,7 @@ fn a_process_without_its_main_thread_keeps_the_lock() {
         s.kept(&request, &holder, case);
     }
     clears(&s, holder, &request, case);
-    recovery_fixture_waits_for_an_exited_leaders_worker(&alone);
+    recovery_fixture_waits_for_an_exited_leaders_worker(alone);
 }
 
 /// Both detailed and opaque fence refusals retain the original identity and

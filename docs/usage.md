@@ -3573,7 +3573,11 @@ below. A process is a git when `/proc/<pid>/exe` or its
 or renamed while it runs, as by an upgrade, still counts, although `exe` then
 ends in ` (deleted)` or carries the new name. It works in the repository when
 its working directory, a path argument, `GIT_DIR`, `GIT_WORK_TREE` or
-`GIT_COMMON_DIR` resolves inside it.
+`GIT_COMMON_DIR` is the repository's root or `.git`, or lies below one of them.
+Directories are compared by device and inode, not by path, so a git that reaches
+the repository through a bind mount counts, in a container or another mount
+namespace too. Each path is looked up as that git sees it: a git in another
+repository mounted at this one's path does not count.
 
 One git is passed over because it only serves objects: `git cat-file` with
 `--batch`, `--batch-check` or `--batch-command` that runs one thread and has
@@ -3604,7 +3608,11 @@ Any other inspection error keeps the lock, as `process_unknown`; when the
 failed read is of one process, the message names the process and what could
 not be read. That includes a
 repository named by `-C`, `--git-dir`, `--work-tree` or one of the three
-variables above that cannot be resolved, unless it names nothing. One error
+variables above that cannot be resolved, unless it names nothing. It also
+includes a git that cannot be placed because two of the directories on the path of
+its working directory may not be searched: it keeps the locks of every repository
+until it ends. With one such directory a git is still placed, and one outside the
+repository keeps nothing. One error
 reads differently: when a fact needed to pass over an object reader cannot be
 read, the git counts as any other and the lock is kept as `live_git_process`.
 
@@ -3646,7 +3654,10 @@ worktrees. Stop editors' Git integrations and other Git writers before
 making that assertion, and keep them stopped until the command returns.
 The process veto is best effort: processes it cannot see into, closed lock
 descriptors, repository targeting through worktrees, and a process that execs or
-hands its descriptor to another while it is being scanned can escape it.
+hands its descriptor to another while it is being scanned can escape it. So can a
+git in another mount namespace, or under another root directory, that works
+outside the repository and names it by a path through an absolute symlink: the scan
+follows that link from Rivet's own root.
 The assertion supplies the quiescence that an unprivileged scan cannot
 prove. Age alone does not establish ownership.
 

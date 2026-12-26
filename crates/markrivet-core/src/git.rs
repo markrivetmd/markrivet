@@ -2843,8 +2843,8 @@ const LOOK_GAP_MAX: Duration = Duration::from_millis(50);
 const PF_EXITING: u64 = 0x4;
 
 /// Why a lock might still belong to a live process, with the reason a refusal
-/// reports: some process holds it open, or a git process runs with its working
-/// directory in the repository. A lock git prepared and closed (`update-ref
+/// reports: some process holds it open, or a git process works in the
+/// repository. A lock git prepared and closed (`update-ref
 /// --stdin` before `commit`) is caught by the second rule, which passes over a
 /// [`batch_reader`].
 ///
@@ -2857,6 +2857,9 @@ const PF_EXITING: u64 = 0x4;
 /// say whether the process is a git. Every other inspection error vetoes
 /// removal, and so does a process still [exiting](After::Again)
 /// [`EXIT_LIMIT`] after it was first seen exiting.
+///
+/// Where a git works is asked by directory identity, never by path
+/// ([`Repository`]).
 ///
 /// Only `/proc/<pid>` is inspected, never another thread's directory.
 fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
@@ -2872,11 +2875,32 @@ fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String
     linux_in_use(project, key)
 }
 
+/// The device and inode of a repository's root and of its `.git`. A git works in
+/// the repository when a place it names has one of the two among its ancestors.
+/// Paths cannot say so: one directory has several, through a bind mount, a macOS
+/// firmlink or another case, and one path is another directory in another mount
+/// namespace. `.git` counts by itself because it can be mounted by itself.
+struct Repository([(u64, u64); 2]);
+
+impl Repository {
+    fn of(project: &Project) -> std::io::Result<Self> {
+        let key = |name: &CStr| {
+            stat_at(project.root_fd(), name).map(|st| (platform::device(&st), st.st_ino))
+        };
+        Ok(Self([key(c".")?, key(c".git")?]))
+    }
+
+    fn is(&self, dir: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.0.contains(&(dir.dev(), dir.ino()))
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn linux_in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
     let inspect = || -> std::io::Result<Option<(LockClearReason, String)>> {
         crate::fs::fault("lock_proc_self_fd")?;
-        let root = platform::dir_path(project.root_fd())?;
+        let repository = Repository::of(project)?;
         crate::fs::fault("lock_proc_list")?;
         let procs = std::fs::read_dir("/proc")?;
         for proc_entry in procs {
@@ -2889,7 +2913,7 @@ fn linux_in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, 
             else {
                 continue;
             };
-            if let Some(found) = inspect_process(&proc_entry.path(), pid, &root, key)? {
+            if let Some(found) = inspect_process(&proc_entry.path(), pid, &repository, key)? {
                 return Ok(Some(found));
             }
         }
@@ -2904,7 +2928,7 @@ fn linux_in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, 
 }
 
 /// What one look at a process saw.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
+#[cfg(target_os = "linux")]
 enum Look {
     /// A reason to keep the lock.
     Found(LockClearReason, String),
@@ -2919,18 +2943,18 @@ enum Look {
 /// afterwards, shows it is not exiting: an exiting process answers some reads
 /// with `EACCES`, and its threads can still hold what the leader no longer
 /// shows.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
+#[cfg(target_os = "linux")]
 fn inspect_process(
     dir: &std::path::Path,
     pid: u32,
-    root: &std::path::Path,
+    repository: &Repository,
     key: (u64, u64),
 ) -> std::io::Result<Option<(LockClearReason, String)>> {
     let mut exiting: Option<Instant> = None;
     let mut gap = LOOK_GAP;
     loop {
         scan_pause("lock_proc_look", pid)?;
-        let looked = match look(dir, pid, root, key) {
+        let looked = match look(dir, pid, repository, key) {
             Ok(Look::Found(reason, why)) => return Ok(Some((reason, why))),
             Ok(Look::Closed) => return Ok(None),
             Ok(Look::Nothing) => Ok(None),
@@ -2958,12 +2982,12 @@ fn inspect_process(
 }
 
 /// One look at `/proc/<pid>`: its descriptors, then whether it is a git
-/// working in `root`.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
+/// working in the repository.
+#[cfg(target_os = "linux")]
 fn look(
     dir: &std::path::Path,
     pid: u32,
-    root: &std::path::Path,
+    repository: &Repository,
     key: (u64, u64),
 ) -> std::io::Result<Look> {
     use std::os::unix::fs::MetadataExt;
@@ -3015,7 +3039,7 @@ fn look(
     if !exe.as_deref().is_some_and(runs_git) && !argv0_is_git(dir, pid)? {
         return Ok(Look::Nothing);
     }
-    if targets(dir, pid, root)? && !batch_reader(dir, pid, exe.as_deref()) {
+    if targets(dir, pid, repository)? && !batch_reader(dir, pid, exe.as_deref()) {
         return Ok(Look::Found(
             LockClearReason::LiveGitProcess,
             format!("git process {pid} is running in this repository"),
@@ -3373,6 +3397,42 @@ fn selectors<'a>(args: &[&'a [u8]], env: &[&'a [u8]]) -> Vec<&'a [u8]> {
     found
 }
 
+/// Whether a command line and an environment name a place that `inside` finds in
+/// the repository: an argument whole, an option's value after its first `=` (so
+/// a path that itself contains `=` is still read in full), or one of the
+/// [`selectors`]. An argument that does not resolve is not a path. A selector
+/// that does not resolve is an error when nothing else is inside, unless it
+/// names nothing.
+fn names(
+    args: &[&[u8]],
+    env: &[&[u8]],
+    inside: impl Fn(&[u8]) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    let probe = |value: &[u8]| inside(value).unwrap_or(false);
+    let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
+        probe(a)
+            || (a.starts_with(b"--")
+                && a.iter()
+                    .position(|b| *b == b'=')
+                    .is_some_and(|i| probe(&a[i + 1..])))
+    });
+    if probed {
+        return Ok(true);
+    }
+    let mut unresolved = None;
+    for value in selectors(args, env) {
+        match inside(value) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
+            Err(e) => {
+                unresolved.get_or_insert(e);
+            }
+        }
+    }
+    unresolved.map_or(Ok(false), Err)
+}
+
 /// The macOS form of [`in_use`], through libproc and `KERN_PROCARGS2`. It
 /// applies the Linux rule: a process holding the lock open, or a git working
 /// in the repository, keeps it, and so does a fact about a process that cannot
@@ -3386,9 +3446,9 @@ mod mac_scan {
     pub(super) fn in_use(project: &Project, key: (u64, u64)) -> Option<(LockClearReason, String)> {
         let scan = || -> std::io::Result<Option<(LockClearReason, String)>> {
             crate::fs::fault("lock_proc_self_fd")?;
-            let root = platform::dir_path(project.root_fd())?;
+            let repository = Repository::of(project)?;
             for pid in platform::all_pids()? {
-                if let Some(found) = patiently(pid, &root, key)? {
+                if let Some(found) = patiently(pid, &repository, key)? {
                     return Ok(Some(found));
                 }
             }
@@ -3411,12 +3471,12 @@ mod mac_scan {
     /// after [`PATIENCE`] is an unknown that keeps the lock.
     fn patiently(
         pid: libc::pid_t,
-        root: &std::path::Path,
+        repository: &Repository,
         key: (u64, u64),
     ) -> std::io::Result<Option<(LockClearReason, String)>> {
         let started = Instant::now();
         loop {
-            match look(pid, root, key) {
+            match look(pid, repository, key) {
                 Err(_) if started.elapsed() < PATIENCE => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -3427,7 +3487,7 @@ mod mac_scan {
 
     fn look(
         pid: libc::pid_t,
-        root: &std::path::Path,
+        repository: &Repository,
         key: (u64, u64),
     ) -> std::io::Result<Option<(LockClearReason, String)>> {
         let unread = |e: std::io::Error, what: &str| {
@@ -3486,7 +3546,7 @@ mod mac_scan {
         }
         let args: Vec<&[u8]> = args.iter().map(Vec::as_slice).collect();
         let env: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();
-        if works_in(&cwd, &args, &env, root).map_err(|e| unread(e, "path"))? {
+        if works_in(&cwd, &args, &env, repository).map_err(|e| unread(e, "path"))? {
             return Ok(Some((
                 LockClearReason::LiveGitProcess,
                 format!("git process {pid} is running in this repository"),
@@ -3495,95 +3555,150 @@ mod mac_scan {
         Ok(None)
     }
 
-    /// Whether `path` is `root` or below it, by the device and inode of each
-    /// ancestor: one directory has several spellings on macOS (a firmlink under
-    /// `/System/Volumes/Data`, a symlinked `/tmp`, another case).
-    fn under(path: &std::path::Path, root: (u64, u64)) -> std::io::Result<bool> {
-        use std::os::unix::fs::MetadataExt;
+    /// Whether `path` is in the repository, by each of its ancestors.
+    fn under(path: &std::path::Path, repository: &Repository) -> std::io::Result<bool> {
         let path = std::fs::canonicalize(path)?;
         for dir in path.ancestors() {
-            let m = std::fs::metadata(dir)?;
-            if (m.dev(), m.ino()) == root {
+            if repository.is(&std::fs::metadata(dir)?) {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// [`targets`] on values already read.
+    /// Whether a git with these facts works in the repository.
     fn works_in(
         cwd: &std::path::Path,
         args: &[&[u8]],
         env: &[&[u8]],
-        root: &std::path::Path,
+        repository: &Repository,
     ) -> std::io::Result<bool> {
-        use std::os::unix::fs::MetadataExt;
-        let root = std::fs::metadata(root).map(|m| (m.dev(), m.ino()))?;
         // A live process is somewhere. A working directory that no longer
         // resolves, as one removed under it, cannot be placed: the path the
         // kernel gives can be stale after a rename, or cut short. So it keeps
         // the lock, whatever repository it was in, until that git ends.
-        if under(cwd, root)? {
+        if under(cwd, repository)? {
             return Ok(true);
         }
-        let inside = |value: &[u8]| under(&cwd.join(OsStr::from_bytes(value)), root);
-        let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
-            inside(a).unwrap_or(false)
-                || (a.starts_with(b"--")
-                    && a.iter()
-                        .position(|b| *b == b'=')
-                        .is_some_and(|i| inside(&a[i + 1..]).unwrap_or(false)))
-        });
-        if probed {
-            return Ok(true);
-        }
-        for value in selectors(args, env) {
-            match inside(value) {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(false)
+        names(args, env, |value| {
+            under(&cwd.join(OsStr::from_bytes(value)), repository)
+        })
     }
 }
 
-/// Whether the git at `/proc/<pid>` works in `root`: its working directory, a
-/// path argument (`--git-dir=`, `-C`, ...), or `GIT_DIR`, `GIT_WORK_TREE` or
-/// `GIT_COMMON_DIR` resolves inside it. A fact that cannot be read is an
-/// error unless the process has exited, and so is a repository it names
-/// ([`selectors`]) that cannot be resolved for a reason other than naming
-/// nothing. Any other argument that does not resolve is not a path.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // The Linux /proc scan.
-fn targets(dir: &std::path::Path, pid: u32, root: &std::path::Path) -> std::io::Result<bool> {
-    let cwd = scan_fault("lock_proc_cwd", pid).and_then(|()| std::fs::read_link(dir.join("cwd")));
-    let cwd = match cwd {
+/// Hold the place `path` leads to, which needs no permission on the place itself.
+#[cfg(target_os = "linux")]
+fn hold(path: &std::path::Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(path)
+}
+
+/// A path that leads through a held directory, whatever its name is now.
+#[cfg(target_os = "linux")]
+fn through(held: &File, name: &std::path::Path) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd())).join(name)
+}
+
+/// An absolute path as seen from `view`, the `/proc/<pid>/root` of a process: in
+/// its mount namespace and below its root.
+#[cfg(target_os = "linux")]
+fn seen_from(view: &std::path::Path, path: &std::path::Path) -> std::path::PathBuf {
+    view.join(path.strip_prefix("/").unwrap_or(path))
+}
+
+/// Whether a held place is in the repository, by the ancestors it has in the
+/// mount namespace it was opened in. The walk ends at the directory the kernel
+/// shows as `/`, not at one that is its own parent: a directory mounted on its
+/// own child is that too.
+#[cfg(target_os = "linux")]
+fn stands_in(
+    place: File,
+    view: &std::path::Path,
+    repository: &Repository,
+) -> std::io::Result<bool> {
+    let mut at = place;
+    if !at.metadata()?.is_dir() {
+        let path = platform::dir_path(at.as_raw_fd())?;
+        at = hold(&seen_from(view, path.parent().unwrap_or(&path)))?;
+    }
+    loop {
+        let here = at.metadata()?;
+        if repository.is(&here) {
+            return Ok(true);
+        }
+        let path = platform::dir_path(at.as_raw_fd())?;
+        if path == std::path::Path::new("/") {
+            return Ok(false);
+        }
+        at = match hold(&through(&at, "..".as_ref())) {
+            Ok(up) => up,
+            Err(error) if error.raw_os_error() == Some(libc::EACCES) => {
+                return below(&path, &here, view, repository).unwrap_or(Err(error));
+            }
+            Err(error) => return Err(error),
+        };
+    }
+}
+
+/// [`stands_in`] from a directory that may not be searched, so that `..` does
+/// not lead out of it: by the path the kernel shows for it. `None` unless that
+/// path leads back to the same directory, which takes every ancestor being
+/// searchable; otherwise what lies in between is unknown.
+#[cfg(target_os = "linux")]
+fn below(
+    path: &std::path::Path,
+    here: &std::fs::Metadata,
+    view: &std::path::Path,
+    repository: &Repository,
+) -> Option<std::io::Result<bool>> {
+    use std::os::unix::fs::MetadataExt;
+    let again = std::fs::metadata(seen_from(view, path)).ok()?;
+    if (again.dev(), again.ino()) != (here.dev(), here.ino()) {
+        return None;
+    }
+    for dir in path.ancestors().skip(1) {
+        match std::fs::metadata(seen_from(view, dir)) {
+            Ok(dir) if repository.is(&dir) => return Some(Ok(true)),
+            Ok(_) => {}
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    Some(Ok(false))
+}
+
+/// Whether the git at `/proc/<pid>` works in the repository: its working
+/// directory is in it, or its arguments or environment [name](names) a place
+/// that is. Each is looked up as the process would, in its own mount namespace
+/// and from its working directory, except that an absolute symlink on the way
+/// is followed in this one. A fact that cannot be read is an error unless the
+/// process has exited.
+#[cfg(target_os = "linux")]
+fn targets(dir: &std::path::Path, pid: u32, repository: &Repository) -> std::io::Result<bool> {
+    let view = dir.join("root");
+    let cwd = match scan_fault("lock_proc_cwd", pid).and_then(|()| hold(&dir.join("cwd"))) {
         Ok(cwd) => cwd,
         Err(error) if departed(&error) => return Ok(false),
         Err(error) => return Err(unread(error, pid, "cwd")),
     };
-    if cwd.starts_with(root) {
+    if cwd
+        .try_clone()
+        .and_then(|cwd| stands_in(cwd, &view, repository))
+        .map_err(|error| unread(error, pid, "cwd"))?
+    {
         return Ok(true);
     }
     let inside = |value: &[u8]| -> std::io::Result<bool> {
-        let path = cwd.join(OsStr::from_bytes(value));
-        scan_fault("lock_proc_resolve", pid)
-            .and_then(|()| std::fs::canonicalize(path))
-            .map(|p| p.starts_with(root))
-    };
-    // The first named repository that could not be resolved, reported only
-    // when nothing else shows the process inside.
-    let mut unresolved = None;
-    let mut named = |values: Vec<&[u8]>| {
-        values.into_iter().any(|value| {
-            inside(value).unwrap_or_else(|error| {
-                if !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
-                    unresolved.get_or_insert(error);
-                }
-                false
-            })
-        })
+        scan_fault("lock_proc_resolve", pid)?;
+        let value = std::path::Path::new(OsStr::from_bytes(value));
+        let place = if value.is_absolute() {
+            hold(&seen_from(&view, value))
+        } else {
+            hold(&through(&cwd, value))
+        };
+        stands_in(place?, &view, repository)
     };
     // `None` once the process has exited.
     let read = |file: &str, point: &str| match scan_fault(point, pid)
@@ -3597,31 +3712,21 @@ fn targets(dir: &std::path::Path, pid: u32, root: &std::path::Path) -> std::io::
         return Ok(false);
     };
     let args: Vec<&[u8]> = args.split(|b| *b == 0).collect();
-    // Each argument whole, and an option's value after its first `=`, so a
-    // path that itself contains `=` is still read in full.
-    let probe = |value: &[u8]| inside(value).unwrap_or(false);
-    let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
-        probe(a)
-            || (a.starts_with(b"--")
-                && a.iter()
-                    .position(|b| *b == b'=')
-                    .is_some_and(|i| probe(&a[i + 1..])))
-    });
-    if probed || named(selectors(&args, &[])) {
-        return Ok(true);
+    // An unresolved name here is reported only if the environment shows nothing.
+    let by_args = names(&args, &[], inside);
+    if matches!(by_args, Ok(true)) {
+        return by_args;
     }
     scan_pause("lock_proc_environ_read", pid)?;
     let Some(env) = read("environ", "lock_proc_environ")? else {
         return Ok(false);
     };
     let env: Vec<&[u8]> = env.split(|b| *b == 0).collect();
-    if named(selectors(&[], &env)) {
-        return Ok(true);
+    match names(&[], &env, inside) {
+        Ok(false) => by_args,
+        by_env => by_env,
     }
-    match unresolved {
-        Some(error) => Err(unread(error, pid, "path")),
-        None => Ok(false),
-    }
+    .map_err(|error| unread(error, pid, "path"))
 }
 
 /// The shown path of the recorded branch's lock, when the branch name is a

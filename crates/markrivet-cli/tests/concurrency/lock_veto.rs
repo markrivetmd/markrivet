@@ -936,3 +936,255 @@ fn commit_clear_unowned_lock_passes_over_a_batch_reader_of_one_thread_only() {
         kept.check(&s, change);
     }
 }
+
+/// `program` in a mount namespace of its own, in `cwd`, after `mount` has run
+/// there with the store as `$1` and [`alias`] as `$2`.
+fn mounted(s: &Store, mount: &str, cwd: &Path, program: &Path, args: &[&str]) -> Command {
+    let script = format!(r#"{mount} && cd "$3" && shift 3 && exec "$@""#);
+    let alias = alias(s);
+    std::fs::create_dir_all(&alias).unwrap();
+    let mut words: Vec<&Path> = vec![&s.root, &alias, cwd, program];
+    words.extend(args.iter().map(Path::new));
+    let mut command = namespace::command(&script, &words);
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", &s.home)
+        .env("XDG_CONFIG_HOME", &s.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    command
+}
+
+/// Where [`mounted`] puts the repository's other path.
+fn alias(s: &Store) -> PathBuf {
+    s.home.join("alias")
+}
+
+/// A git by its `argv[0]` that does nothing, so unlike a real one it stays in
+/// the directory it is started in: a shell, waiting on its stdin.
+fn idle(s: &Store) -> PathBuf {
+    let program = s.home.join("idle/git");
+    if !program.exists() {
+        std::fs::create_dir(program.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    }
+    program
+}
+
+const IDLE: [&str; 3] = ["-c", "echo ready; read line", "sh"];
+
+/// `command`, an [`idle`] git, once it is running.
+fn ready(mut command: Command) -> Running {
+    let mut running = Running(command.spawn().unwrap());
+    let mut line = String::new();
+    BufReader::new(running.0.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "ready\n");
+    running
+}
+
+/// An [`idle`] git in `cwd`, with no mount.
+fn standing(s: &Store, cwd: &Path) -> Running {
+    let mut command = plain(s, &idle(s), &IDLE);
+    command.current_dir(cwd);
+    ready(command)
+}
+
+/// The same clear as [`refused`], by a Rivet that shares the mounts of `pid`.
+/// From in there the gits outside, such as another test's, cannot be read, so
+/// each one the scan names is passed over as if it had exited.
+fn refused_within(s: &Store, request: &Value, pid: u32, case: &str) {
+    let kept = Kept::of(s);
+    let mut passed: Vec<String> = vec![];
+    let out = loop {
+        let (code, out) = clear_within(s, request, pid, &passed.join(","));
+        assert_eq!(code, 2, "{case}, same mounts: {out}");
+        kept.check(s, case);
+        let message = out["error"]["message"].as_str().unwrap();
+        let unread = message
+            .strip_prefix("cannot inspect /proc for lock use: process ")
+            .and_then(|rest| rest.strip_suffix(" cwd: Permission denied (os error 13)"))
+            .filter(|other| *other != pid.to_string());
+        let Some(other) = unread else { break out };
+        passed.push(format!("lock_proc_cwd.{other}=ESRCH"));
+        assert!(passed.len() < 200, "{case}, same mounts: {out}");
+    };
+    let message = out["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("git process {pid} ")),
+        "{case}, same mounts: {out}"
+    );
+}
+
+fn clear_within(s: &Store, request: &Value, pid: u32, faults: &str) -> (i32, Value) {
+    let mut command = Command::new("nsenter");
+    without_debug_hooks(&mut command)
+        .args(["-t", &pid.to_string(), "-U", "-m", "--preserve-credentials"])
+        .args([env!("CARGO_BIN_EXE_markrivet"), "commit-pending", "--root"])
+        .arg(&s.root)
+        .envs(s.vars(&[]))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !faults.is_empty() {
+        command.env("RIVET_TEST_FAULT", faults);
+    }
+    let mut child = command.spawn().unwrap();
+    send_request(&mut child, request.to_string().as_bytes());
+    finish(child)
+}
+
+const WHOLE: &str = r#"mount --bind "$1" "$2""#;
+const GIT_DIR_ONLY: &str = r#"mount --bind "$1/.git" "$2""#;
+
+#[test]
+fn commit_clear_unowned_lock_vetoes_a_git_working_through_a_bind_mount() {
+    let s = store("veto-mount");
+    if !namespace::binds(&s.root) {
+        return;
+    }
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let alias = alias(&s);
+    let writer = Writer::prepare(
+        mounted(
+            &s,
+            WHOLE,
+            &alias,
+            Path::new("git"),
+            &["update-ref", "--stdin"],
+        ),
+        "mounted",
+        &s.head(),
+    );
+    let pid = writer.0.id();
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap();
+    assert_eq!(cwd, alias);
+    let out = refused(&s, &request, &[], "live_git_process", "writer");
+    let message = out["error"]["message"].as_str().unwrap();
+    assert!(message.contains(&format!("git process {pid} ")), "{out}");
+    refused_within(&s, &request, pid, "writer");
+    writer.finish();
+
+    // A directory mounted on its own child is its own parent by inode.
+    std::fs::create_dir(s.root.join("tracking/again")).unwrap();
+    let onto_child = r#"mount --bind "$1/tracking" "$1/tracking/again""#;
+    for (case, mount, cwd) in [
+        ("below the root", WHOLE, alias.join("tracking")),
+        ("its .git alone", GIT_DIR_ONLY, alias.clone()),
+        ("below its .git", GIT_DIR_ONLY, alias.join("refs/heads")),
+        ("onto a child", onto_child, s.root.join("tracking/again")),
+    ] {
+        let git = ready(mounted(&s, mount, &cwd, &idle(&s), &IDLE));
+        refused(&s, &request, &[], "live_git_process", case);
+        refused_within(&s, &request, git.0.id(), case);
+    }
+    cleared(&s, &request, "all gone");
+}
+
+#[test]
+fn commit_clear_unowned_lock_vetoes_a_git_naming_a_bind_mount() {
+    let s = store("veto-mount-named");
+    if !namespace::binds(&s.root) {
+        return;
+    }
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let alias = alias(&s);
+    let shown = alias.display().to_string();
+    let page = alias.join(WIDGETS).display().to_string();
+    let git_dir = format!("--git-dir={shown}/.git");
+    let named: [(&str, &str, &[&str], Option<&Path>); 6] = [
+        ("-C", WHOLE, &["-C", &shown], None),
+        ("--git-dir=", WHOLE, &[&git_dir], None),
+        ("relative", WHOLE, &["--work-tree", "alias"], None),
+        ("a page", WHOLE, &["log", "--", &page], None),
+        ("GIT_DIR", WHOLE, &[], Some(&alias)),
+        (".git alone", GIT_DIR_ONLY, &["--git-dir", &shown], None),
+    ];
+    for (case, mount, args, variable) in named {
+        let args = [&IDLE[..], args].concat();
+        let mut command = mounted(&s, mount, &s.home, &idle(&s), &args);
+        command.envs(variable.map(|value| ("GIT_DIR", value)));
+        let git = ready(command);
+        refused(&s, &request, &[], "live_git_process", case);
+        refused_within(&s, &request, git.0.id(), case);
+    }
+    cleared(&s, &request, "all gone");
+}
+
+/// A repository in `<home>/<name>` that is not the store's.
+fn unrelated(s: &Store, name: &str) -> PathBuf {
+    let other = s.home.join(name);
+    std::fs::create_dir_all(&other).unwrap();
+    let out = git_command(&other, &s.home, &["init", "-q"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    other
+}
+
+#[test]
+fn commit_clear_unowned_lock_passes_a_git_in_another_mounted_repository() {
+    let s = store("veto-mount-other");
+    if !namespace::binds(&s.root) {
+        return;
+    }
+    let other = unrelated(&s, "other").display().to_string();
+    let beside = format!(r#"mount --bind "{other}" "$2""#);
+    // Its path there is this repository's path here.
+    let over = format!(r#"mount --bind "{other}" "$1""#);
+    let git_dir = s.root.join(".git").display().to_string();
+    for (case, mount, cwd, args) in [
+        ("beside", &beside, alias(&s), &[][..]),
+        ("over", &over, s.root.clone(), &[]),
+        ("named", &over, s.home.clone(), &["--git-dir", &git_dir]),
+    ] {
+        let args = [&IDLE[..], args].concat();
+        let _git = ready(mounted(&s, mount, &cwd, &idle(&s), &args));
+        cleared(&s, &unowned_lock_request(&s, LOCK, 31), case);
+    }
+}
+
+#[test]
+fn commit_clear_unowned_lock_places_a_git_below_a_directory_it_may_not_search() {
+    let s = store("veto-unsearchable");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    let inner = s.root.join("outer/inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    let git = standing(&s, &inner);
+    let shut = Shut::new(s.root.join("outer"));
+    if std::fs::metadata(&inner).is_ok() {
+        eprintln!("skipped: this user may search any directory");
+        return;
+    }
+    refused(&s, &request, &[], "live_git_process", "in the repository");
+    drop((git, shut));
+
+    // Everything above the one directory in the way is seen by its path. With
+    // two, no git lock can be cleared: `lock_veto_threads` has that case.
+    let other = unrelated(&s, "outer/inner/other");
+    let git = standing(&s, &other);
+    let outer = Shut::new(s.home.join("outer"));
+    cleared(&s, &request, "elsewhere");
+    drop((outer, git));
+}
+
+#[test]
+fn commit_clear_unowned_lock_places_a_git_whose_directory_was_deleted() {
+    let s = store("veto-deleted-cwd");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    for (dir, inside) in [
+        (s.root.join("gone/deep"), true),
+        (s.home.join("gone"), false),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        let _git = standing(&s, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        if inside {
+            refused(&s, &request, &[], "live_git_process", "in the repository");
+        } else {
+            cleared(&s, &request, "elsewhere");
+        }
+    }
+}

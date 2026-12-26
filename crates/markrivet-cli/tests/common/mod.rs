@@ -10,10 +10,13 @@ use std::time::{Duration, Instant};
 pub use test_support::birth_time_ns;
 #[allow(unused_imports)] // Only the Git fixture binaries use this shared helper.
 pub use test_support::git as git_command;
+#[cfg(target_os = "linux")]
+#[allow(unused_imports)] // Only the binaries that mount something use it.
+pub use test_support::namespace;
 pub use test_support::scratch;
 #[allow(unused_imports)]
 // Each binary uses its own share of the process and native-name helpers.
-pub use test_support::{NON_UTF8_NAMES, process, scan, stage_native};
+pub use test_support::{NON_UTF8_NAMES, Shut, process, scan, stage_native};
 
 /// Fixture readiness includes multiple Git calls and durable bookkeeping.
 /// Keep it above the three production ref-phase budgets plus scheduling slack;
