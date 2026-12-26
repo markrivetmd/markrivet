@@ -341,9 +341,9 @@ fn same_inode(a: &libc::stat, b: &libc::stat) -> bool {
     (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 }
 
-/// [`same_inode`] for a file no longer held: one that took over its inode
-/// number changed later.
-fn same_closed_file(a: &libc::stat, b: &libc::stat) -> bool {
+/// [`same_inode`] for a file that was not held open in between: one that took
+/// over its inode number changed later.
+fn same_unheld_file(a: &libc::stat, b: &libc::stat) -> bool {
     same_inode(a, b) && (a.st_ctime, a.st_ctime_nsec) == (b.st_ctime, b.st_ctime_nsec)
 }
 
@@ -1990,7 +1990,7 @@ impl<'a> BundleStage<'a> {
         // Each entry is tried; the first failure explains a directory left.
         let mut left = Ok(());
         for (parent, name, made) in &self.files {
-            let own = |st: &libc::stat| same_closed_file(st, made);
+            let own = |st: &libc::stat| same_unheld_file(st, made);
             left = left.and(remove_own(self.dir(*parent).as_raw_fd(), name, own, 0));
         }
         for made in self.dirs.iter().rev() {
@@ -2007,14 +2007,23 @@ impl<'a> BundleStage<'a> {
 fn hold_new_dir(dir: RawFd, name: &CStr) -> Result<File, (std::io::Error, std::io::Result<()>)> {
     make_dir_at(dir, name).map_err(|e| (e, Ok(())))?;
     let made = stat_at(dir, name);
-    fault("bundle_open")
-        .and_then(|()| open_dir_at(dir, name))
-        .map_err(|e| {
-            let removed = fault("bundle_cleanup").and(made).and_then(|made| {
-                remove_own(dir, name, |st| same_inode(st, &made), libc::AT_REMOVEDIR)
-            });
-            (e, removed)
-        })
+    let opened = hook("bundle_made")
+        .map_err(|e| std::io::Error::other(e.message))
+        .and_then(|()| fault("bundle_open"))
+        .and_then(|()| open_dir_at(dir, name));
+    let held = opened.and_then(|held| match &made {
+        Ok(made) if same_unheld_file(&stat_held(&held)?, made) => Ok(held),
+        _ => Err(std::io::Error::other(
+            "the new directory was replaced before it was opened",
+        )),
+    });
+    held.map_err(|e| {
+        let removed = fault("bundle_cleanup").and(made).and_then(|made| {
+            let own = |st: &libc::stat| same_unheld_file(st, &made);
+            remove_own(dir, name, own, libc::AT_REMOVEDIR)
+        });
+        (e, removed)
+    })
 }
 
 /// Remove an empty directory while its name still holds the one held open.
@@ -2936,6 +2945,39 @@ pub fn glob_reachable(pattern: &str, dir: &str) -> bool {
     let p: Vec<_> = pattern.split('/').collect();
     let s: Vec<_> = dir.split('/').filter(|s| !s.is_empty()).collect();
     walk(&p, &s)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn a_reused_inode_number_is_another_file_once_nothing_held_the_first() {
+        let root = crate::test_support::scratch("reused-inode");
+        let file = File::create(root.join("made")).unwrap();
+        let made = stat_held(&file).unwrap();
+        let dir = File::open(&root).unwrap();
+        let reused = |change: fn(&mut libc::stat)| {
+            let mut st = made;
+            change(&mut st);
+            st
+        };
+        for other in [
+            reused(|st| st.st_ctime -= 1),
+            reused(|st| st.st_ctime_nsec ^= 1),
+        ] {
+            assert!(same_inode(&made, &other));
+            assert!(!same_unheld_file(&made, &other));
+            let own = |st: &libc::stat| same_unheld_file(st, &other);
+            let refused = remove_own(dir.as_raw_fd(), c"made", own, 0).unwrap_err();
+            assert_eq!(refused.to_string(), "made was replaced");
+            assert!(root.join("made").exists());
+        }
+        let own = |st: &libc::stat| same_unheld_file(st, &made);
+        remove_own(dir.as_raw_fd(), c"made", own, 0).unwrap();
+        assert!(!root.join("made").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(test)]

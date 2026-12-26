@@ -1015,6 +1015,26 @@ fn export_cleanup_removes_only_what_the_export_made() {
 }
 
 #[test]
+fn an_export_does_not_adopt_a_directory_that_took_its_staging_name() {
+    let root = project("export-swapped-staging");
+    let pause = Pause::new(&root, "bundle_made");
+    let child = spawn(&root, "export", &export_request(), &[pause.env()]);
+    pause.wait();
+    let name = exports(&root).remove(0);
+    let staged = root.join(".rivet/exports").join(&name);
+    std::fs::rename(&staged, root.with_extension("moved")).unwrap();
+    std::fs::create_dir(&staged).unwrap();
+    pause.release();
+    let (code, out) = finish(child);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "io", "{out}");
+    let message = out["error"]["message"].as_str().unwrap();
+    assert!(message.contains(&name), "{message}");
+    assert_eq!(exports(&root), [name]);
+    assert_eq!(std::fs::read_dir(&staged).unwrap().count(), 0);
+}
+
+#[test]
 fn export_cleanup_follows_no_symlink() {
     let (root, pause, first, staged) = outrun_export("export-link-inside", "");
     let outside = root.with_extension("outside");
