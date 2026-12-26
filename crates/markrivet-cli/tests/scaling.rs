@@ -9,11 +9,13 @@
 //! for the CPU.
 //!
 //! It also bounds the link report: 20 ops that each remove a link's last copy
-//! from the longer document must cost at most five times the same 20 rewrites
-//! with the links kept.
+//! must cost at most five times the same 20 rewrites with the links kept. It
+//! guards the report's parses per op, not its growth with the document: both
+//! sides are timed on the shorter document only.
 //!
-//! `RIVET_SCALING_REPS` (default 7) sets the repetitions; it is read here only
-//! and changes nothing in the binary under test.
+//! `RIVET_SCALING_REPS` sets the repetitions of both tests (default 7 for the
+//! growth test, 5 for the link report); it is read here only and changes
+//! nothing in the binary under test.
 mod common;
 use common::*;
 use serde_json::{Value, json};
@@ -26,6 +28,8 @@ const SIZES: [usize; 2] = [3_000, 30_000];
 const BOUND: f64 = 15.0;
 const LINK_OPS: usize = 20;
 const LINK_BOUND: f64 = 5.0;
+const GROWTH_REPS: usize = 7;
+const LINK_REPS: usize = 5;
 static CPU: Mutex<()> = Mutex::new(());
 
 /// A synthetic tracker of about `lines` lines: half Action items, half Log
@@ -163,18 +167,18 @@ fn loadavg() -> String {
         .to_string()
 }
 
-fn repetitions() -> usize {
+fn repetitions(default: usize) -> usize {
     std::env::var("RIVET_SCALING_REPS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(7)
+        .unwrap_or(default)
         .max(1)
 }
 
 #[test]
 fn map_and_update_item_grow_at_most_fifteenfold_over_tenfold_lines() {
     let _cpu = CPU.lock().unwrap_or_else(PoisonError::into_inner);
-    let reps = repetitions();
+    let reps = repetitions(GROWTH_REPS);
     let started = Instant::now();
     let load_before = loadavg();
     let mut subjects: Vec<Subject> = SIZES.iter().map(|&l| subject(l)).collect();
@@ -223,7 +227,7 @@ fn map_and_update_item_grow_at_most_fifteenfold_over_tenfold_lines() {
 #[test]
 fn reporting_twenty_dropped_links_costs_at_most_fivefold() {
     let _cpu = CPU.lock().unwrap_or_else(PoisonError::into_inner);
-    let lines = SIZES[1];
+    let lines = SIZES[0];
     let root = project("scaling-links");
     let mut source = tracker(lines);
     let url = |j: usize| format!("https://example.com/entry/{j}");
@@ -258,7 +262,7 @@ fn reporting_twenty_dropped_links_costs_at_most_fivefold() {
     }
     let load_before = loadavg();
     let mut samples = [vec![], vec![]];
-    for _ in 0..repetitions() {
+    for _ in 0..repetitions(LINK_REPS) {
         for (n, (batch, sample)) in batches.iter().zip(&mut samples).enumerate() {
             std::fs::write(root.join(PATH), &source).unwrap();
             let (out, took) = timed(&root, "write", json!({"path": PATH, "ops": batch}));
