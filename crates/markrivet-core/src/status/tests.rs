@@ -172,3 +172,41 @@ fn explicit_paths_define_a_complete_set_without_traversal() {
     assert_eq!(out["paths"].as_array().unwrap().len(), 2);
     std::fs::remove_dir_all(&p.root).unwrap();
 }
+
+#[test]
+fn one_report_reads_the_receipt_log_into_one_index() {
+    let p = project();
+    for i in 0..20 {
+        std::fs::write(p.root.join(format!("records/{i:02}.md")), "## Tasks\n").unwrap();
+    }
+    let event = |op: &str, seq: u64, path: &str, applied: Value| {
+        json!({"op": op, "seq": seq, "session": op, "path": path, "outcome": "committed",
+            "applied": applied, "at": seq})
+        .to_string()
+            + "\n"
+    };
+    std::fs::write(
+        p.root.join(".rivet/commits.jsonl"),
+        event("late", 9, "records/00.md", json!(true))
+            + &event("early", 3, "records/00.md", json!(true))
+            + &event("unsettled", 12, "records/00.md", json!("unknown"))
+            + &event("other", 4, "records/01.md", json!(true)),
+    )
+    .unwrap();
+    let built = || crate::commit::LAST_WRITES_BUILT.with(std::cell::Cell::get);
+    let before = built();
+    let out = report(&p, &WalkFaults::default());
+    assert_eq!(built() - before, 1, "one index however many paths");
+    let paths = out["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 22);
+    for entry in paths {
+        let (op, owner) = match entry["path"].as_str().unwrap() {
+            "records/00.md" => (json!("late"), "receipt:late"),
+            "records/01.md" => (json!("other"), "receipt:other"),
+            _ => (Value::Null, "unknown"),
+        };
+        assert_eq!(entry["last_write"]["op"], op, "{entry}");
+        assert_eq!(entry["owner"], owner, "{entry}");
+    }
+    std::fs::remove_dir_all(&p.root).unwrap();
+}

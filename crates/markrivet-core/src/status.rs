@@ -103,6 +103,7 @@ fn run_with(
             candidates.extend(pending_paths.iter().cloned());
         }
     }
+    let last_writes = books.receipts.last_writes();
     let mut reports = vec![];
     for path in candidates {
         let mut entry = listing.get(&path).cloned().unwrap_or_default();
@@ -137,7 +138,11 @@ fn run_with(
             "tree": tree,
             "read_at": read_at,
         });
-        for (k, v) in books.for_path(&path).as_object().expect("object") {
+        for (k, v) in books
+            .for_path(&path, &last_writes)
+            .as_object()
+            .expect("object")
+        {
             report[k] = v.clone();
         }
         let bound: Vec<&Bound> = names.iter().filter_map(|n| bindings.get(n)).collect();

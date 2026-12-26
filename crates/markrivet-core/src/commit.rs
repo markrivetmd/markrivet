@@ -753,6 +753,13 @@ pub struct Event {
     pub at: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread built [`Receipts::last_writes`].
+    pub(crate) static LAST_WRITES_BUILT: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// The receipt log as readers see it: whole lines only, in file order.
 #[derive(Debug, Default)]
 pub struct Receipts {
@@ -821,7 +828,11 @@ impl Receipts {
         out
     }
 
+    /// Each path's last landed write. This walks the whole log, so a caller
+    /// reporting on several paths builds it once and looks each one up.
     pub fn last_writes(&self) -> BTreeMap<&str, &Event> {
+        #[cfg(test)]
+        LAST_WRITES_BUILT.with(|n| n.set(n.get() + 1));
         let mut out: BTreeMap<&str, &Event> = BTreeMap::new();
         for e in self.latest().into_values() {
             for path in std::iter::once((e.path.as_str(), e.applied))
@@ -3431,7 +3442,8 @@ impl Bookkeeping {
     }
 
     /// The `pending`, `last_write` and `owner` fields of one path's report.
-    pub fn for_path(&self, path: &str) -> Value {
+    /// `last_writes` is [`Receipts::last_writes`] of these receipts.
+    pub fn for_path(&self, path: &str, last_writes: &BTreeMap<&str, &Event>) -> Value {
         let pending: Vec<Value> = self
             .records
             .iter()
@@ -3453,7 +3465,7 @@ impl Bookkeeping {
                 v
             })
             .collect();
-        let last = self.receipts.last_writes().get(path).map(|e| (*e).clone());
+        let last = last_writes.get(path).copied();
         let owner = match (
             self.records.iter().find(|r| r.paths().any(|p| p == path)),
             &last,
