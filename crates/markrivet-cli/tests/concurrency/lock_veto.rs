@@ -1161,21 +1161,28 @@ fn commit_clear_unowned_lock_places_a_git_with_a_root_of_its_own() {
 }
 
 #[test]
-fn commit_clear_unowned_lock_passes_a_git_in_a_deleted_directory_no_longer_mounted() {
+fn commit_clear_unowned_lock_passes_a_git_in_a_deleted_mounted_directory() {
     let s = store("veto-detached");
     if !namespace::binds(&s.root) {
         return;
     }
-    let detach = r#"mkdir "$1.gone" && mount --bind "$1.gone" "$1" && cd "$1" &&
-        rmdir "$1.gone" && umount -l "$1" && shift && exec "$@""#;
     let (alias, idle) = (alias(&s).display().to_string(), idle(&s));
-    let words = ["-c", detach, "sh", &alias, idle.to_str().unwrap()];
-    let words = [&words[..], &IDLE].concat();
-    let git = ready(mounted(&s, "true", Path::new("/"), Path::new("sh"), &words));
-    // Its own parent, and not shown as the top.
-    let cwd = std::fs::read_link(format!("/proc/{}/cwd", git.0.id())).unwrap();
-    assert_eq!(cwd, Path::new("/ (deleted)"));
-    cleared(&s, &unowned_lock_request(&s, LOCK, 31), "detached");
+    // Once detached it is its own parent, and not shown as the top.
+    for (case, then, shown) in [
+        ("mounted", "true", format!("{alias} (deleted)")),
+        ("detached", r#"umount -l "$1""#, "/ (deleted)".to_string()),
+    ] {
+        let script = format!(
+            r#"mkdir "$1.gone" && mount --bind "$1.gone" "$1" && cd "$1" &&
+            rmdir "$1.gone" && {then} && shift && exec "$@""#
+        );
+        let words = ["-c", &script, "sh", &alias, idle.to_str().unwrap()];
+        let words = [&words[..], &IDLE].concat();
+        let git = ready(mounted(&s, "true", Path::new("/"), Path::new("sh"), &words));
+        let cwd = std::fs::read_link(format!("/proc/{}/cwd", git.0.id())).unwrap();
+        assert_eq!(cwd, Path::new(&shown), "{case}");
+        cleared(&s, &unowned_lock_request(&s, LOCK, 31), case);
+    }
 }
 
 /// A repository in `<home>/<name>` that is not the store's.

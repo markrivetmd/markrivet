@@ -1,7 +1,8 @@
 //! A process whose main thread has exited while other threads run keeps every
 //! git lock on the machine, whatever it holds: `/proc/<pid>` no longer shows
 //! what those threads have open, and no other thread is inspected. So does a git
-//! below two directories that may not be searched, which cannot be placed.
+//! that cannot be placed, below two directories that may not be searched or below
+//! one that a mount made since covers.
 //!
 //! These cases make such processes, so they are a test binary of their own,
 //! which `cargo test` runs apart from the others, and one test, so that one
@@ -220,6 +221,7 @@ fn clears(s: &Store, holder: Holder, request: &Value, case: &str) {
 fn a_process_that_cannot_be_judged_keeps_the_lock() {
     let alone = Rc::new(scan::alone());
     a_git_below_two_unsearchable_directories_keeps_the_lock(&alone);
+    a_git_below_a_directory_covered_since_keeps_the_lock(&alone);
     a_process_without_its_main_thread_keeps_the_lock(&alone);
 }
 
@@ -230,19 +232,9 @@ fn a_git_below_two_unsearchable_directories_keeps_the_lock(alone: &Rc<File>) {
     let request = s.locked();
     let cwd = s.home.join("outer/inner/cwd");
     std::fs::create_dir_all(&cwd).unwrap();
-    // A git by its `argv[0]`: a shell waiting on its stdin.
-    let program = s.home.join("git");
-    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
-    let git = Holder(
-        Command::new(&program)
-            .args(["-c", "read line"])
-            .current_dir(&cwd)
-            .stdin(Stdio::piped())
-            // Never written: it keeps other tests off for as long as this runs.
-            .stderr(s.alone.try_clone().unwrap())
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = Command::new(idle(&s));
+    command.args(IDLE).current_dir(&cwd);
+    let git = ready(&s, command);
     // Opened again from the outside in: locals are dropped last first.
     let inner = Shut::new(s.home.join("outer/inner"));
     let outer = Shut::new(s.home.join("outer"));
@@ -250,17 +242,65 @@ fn a_git_below_two_unsearchable_directories_keeps_the_lock(alone: &Rc<File>) {
         eprintln!("skipped: this user may search any directory");
         return;
     }
-    let before = s.bytes();
-    let (code, out) = finish(s.spawn("commit-pending", &request, &[]));
-    assert_eq!(code, 2, "{out}");
-    assert_eq!(out["error"]["reason"], "process_unknown", "{out}");
-    let message = out["error"]["message"].as_str().unwrap();
-    let named = format!("process {} cwd: ", git.0.id());
-    assert!(message.contains(&named), "{out}");
-    assert_eq!(s.bytes(), before);
+    unplaced(&s, &request, &git, "two directories");
     drop(outer);
     drop(inner);
     clears(&s, git, &request, "two directories");
+}
+
+/// From below the cover `..` leads into it, past the repository.
+fn a_git_below_a_directory_covered_since_keeps_the_lock(alone: &Rc<File>) {
+    let s = Store::new("veto-covered", alone);
+    if !namespace::binds(&s.root) {
+        return;
+    }
+    let request = s.locked();
+    let cover = r#"cd "$1/tracking" && mount --bind "$2" "$1" && shift 2 && exec "$@""#;
+    let mut command = namespace::command(cover, &[&s.root, &s.home, &idle(&s)]);
+    command.args(IDLE);
+    let git = ready(&s, command);
+    let cwd = std::fs::read_link(format!("/proc/{}/cwd", git.0.id())).unwrap();
+    assert_eq!(cwd, s.root.join("tracking"));
+    unplaced(&s, &request, &git, "covered");
+    clears(&s, git, &request, "covered");
+}
+
+/// A git by its `argv[0]`: a shell, which with [`IDLE`] waits on its stdin.
+fn idle(s: &Store) -> PathBuf {
+    let program = s.home.join("git");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    program
+}
+
+const IDLE: [&str; 2] = ["-c", "echo ready; read line"];
+
+fn ready(s: &Store, mut command: Command) -> Holder {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // Never written: it keeps other tests off for as long as this runs.
+        .stderr(s.alone.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "ready\n");
+    Holder(child)
+}
+
+/// The clear is refused, naming the git whose directory cannot be placed, and
+/// changes nothing.
+fn unplaced(s: &Store, request: &Value, git: &Holder, case: &str) {
+    let before = s.bytes();
+    let (code, out) = finish(s.spawn("commit-pending", request, &[]));
+    assert_eq!(code, 2, "{case}: {out}");
+    assert_eq!(out["error"]["reason"], "process_unknown", "{case}: {out}");
+    let message = out["error"]["message"].as_str().unwrap();
+    let named = format!("process {} cwd: ", git.0.id());
+    assert!(message.contains(&named), "{case}: {out}");
+    assert_eq!(s.bytes(), before, "{case}");
 }
 
 fn a_process_without_its_main_thread_keeps_the_lock(alone: &Rc<File>) {

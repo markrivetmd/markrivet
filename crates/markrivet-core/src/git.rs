@@ -3609,28 +3609,54 @@ fn seen_from(view: &std::path::Path, path: &std::path::Path) -> std::path::PathB
     view.join(path.strip_prefix("/").unwrap_or(path))
 }
 
+#[cfg(target_os = "linux")]
+fn same_dir(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+/// The mount a held place was reached through.
+#[cfg(target_os = "linux")]
+fn mount_id(held: &File) -> std::io::Result<String> {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd()))?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .map(|id| id.trim().to_string())
+        .ok_or_else(|| std::io::Error::other("no mount is shown for it"))
+}
+
 /// The directory that holds `place`, by the path the kernel shows for it, which
 /// starts at Rivet's root, or at the top of another mount namespace, and not at
 /// the process's own root. An error unless the path leads back to `place`, which
 /// takes every directory above it being searchable.
 #[cfg(target_os = "linux")]
 fn above(place: &File, view: &std::path::Path) -> std::io::Result<File> {
-    use std::os::unix::fs::MetadataExt;
     let shown = platform::dir_path(place.as_raw_fd())?;
     let root = platform::dir_path(hold(view)?.as_raw_fd())?;
     let within = shown.strip_prefix(root).map_err(std::io::Error::other)?;
-    let key = |m: std::fs::Metadata| (m.dev(), m.ino());
-    let again = key(std::fs::metadata(view.join(within))?);
+    let again = std::fs::metadata(view.join(within))?;
     match within.parent() {
-        Some(parent) if again == key(place.metadata()?) => hold(&view.join(parent)),
+        Some(parent) if same_dir(&again, &place.metadata()?) => hold(&view.join(parent)),
         _ => Err(std::io::Error::other("its path leads elsewhere")),
     }
 }
 
+/// Whether `up`, in another mount than `at`, shows `at` under the last name of
+/// its `path`. It does not when a mount made since covers what was above `at`:
+/// `..` leads into the covering mount.
+#[cfg(target_os = "linux")]
+fn leads_back(up: &File, at: &File, path: &std::path::Path) -> bool {
+    let name = path.file_name().unwrap_or_default().as_bytes();
+    let name = name.strip_suffix(b" (deleted)").unwrap_or(name);
+    let child = std::fs::metadata(through(up, OsStr::from_bytes(name).as_ref()));
+    matches!((child, at.metadata()), (Ok(child), Ok(at)) if same_dir(&child, &at))
+}
+
 /// Whether a held place is in the repository, by the ancestors it has in the
 /// mount namespace it was opened in. The walk ends where the kernel shows `/`,
-/// or where `..` shows no other path, as at the deleted root of a detached mount.
-/// The same directory twice is no end: one mounted on its own child is that too.
+/// or where `..` stays, as at the deleted root of a detached mount. The same
+/// directory in another mount is no end: one mounted on its own child is that.
+/// Ancestors that cannot be followed are an error.
 #[cfg(target_os = "linux")]
 fn stands_in(
     place: File,
@@ -3642,7 +3668,8 @@ fn stands_in(
         at = above(&at, view)?;
     }
     loop {
-        if repository.is(&at.metadata()?) {
+        let here = at.metadata()?;
+        if repository.is(&here) {
             return Ok(true);
         }
         let path = platform::dir_path(at.as_raw_fd())?;
@@ -3656,8 +3683,14 @@ fn stands_in(
             }
             up => up?,
         };
-        if platform::dir_path(up.as_raw_fd())? == path {
-            return Ok(false);
+        if mount_id(&up)? == mount_id(&at)? {
+            if same_dir(&up.metadata()?, &here) {
+                return Ok(false);
+            }
+        } else if !leads_back(&up, &at, &path) {
+            return Err(std::io::Error::other(
+                "a mount covers a directory above it, or one may not be searched",
+            ));
         }
         at = up;
     }
