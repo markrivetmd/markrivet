@@ -3589,10 +3589,15 @@ mod mac_scan {
 /// Hold the place `path` leads to, which needs no permission on the place itself.
 #[cfg(target_os = "linux")]
 fn hold(path: &std::path::Path) -> std::io::Result<File> {
+    hold_with(path, 0)
+}
+
+#[cfg(target_os = "linux")]
+fn hold_with(path: &std::path::Path, flags: i32) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_PATH)
+        .custom_flags(libc::O_PATH | flags)
         .open(path)
 }
 
@@ -3602,11 +3607,12 @@ fn through(held: &File, name: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd())).join(name)
 }
 
-/// An absolute path as seen from `view`, the `/proc/<pid>/root` of a process: in
-/// its mount namespace and below its root.
+/// An absolute path, or one below its root, as a process sees it: in its mount
+/// namespace and from its root.
 #[cfg(target_os = "linux")]
-fn seen_from(view: &std::path::Path, path: &std::path::Path) -> std::path::PathBuf {
-    view.join(path.strip_prefix("/").unwrap_or(path))
+fn seen_from(pid: u32, path: &std::path::Path) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("/proc/{pid}/root"))
+        .join(path.strip_prefix("/").unwrap_or(path))
 }
 
 #[cfg(target_os = "linux")]
@@ -3630,15 +3636,16 @@ fn mount_id(held: &File) -> std::io::Result<String> {
 /// the process's own root. An error unless `place` is found in the directory
 /// that path leads to, which takes every directory above it being searchable.
 #[cfg(target_os = "linux")]
-fn above(place: &File, view: &std::path::Path) -> std::io::Result<File> {
+fn above(place: &File, pid: u32) -> std::io::Result<File> {
     let shown = platform::dir_path(place.as_raw_fd())?;
-    let root = platform::dir_path(hold(view)?.as_raw_fd())?;
+    let root = platform::dir_path(hold(&seen_from(pid, "/".as_ref()))?.as_raw_fd())?;
     let within = shown.strip_prefix(root).map_err(std::io::Error::other)?;
     let parent = within
         .parent()
         .ok_or_else(|| std::io::Error::other("it is the root of its process"))?;
-    let up = hold(&view.join(parent))?;
-    crate::fs::hook("lock_proc_above").map_err(|e| std::io::Error::other(e.message))?;
+    scan_pause("lock_proc_above_read", pid)?;
+    let up = hold(&seen_from(pid, parent))?;
+    scan_pause("lock_proc_above_held", pid)?;
     if leads_back(&up, place, &shown)? {
         Ok(up)
     } else {
@@ -3647,14 +3654,15 @@ fn above(place: &File, view: &std::path::Path) -> std::io::Result<File> {
 }
 
 /// Whether the held directory `up` has `at` under the last name of its `path`,
-/// in the same mount. The kernel marks a deleted directory by a suffix that a
+/// itself and no symlink to it, in the same mount. The kernel marks a deleted directory by a suffix that a
 /// name can also have, so both readings are tried.
 #[cfg(target_os = "linux")]
 fn leads_back(up: &File, at: &File, path: &std::path::Path) -> std::io::Result<bool> {
     let name = path.file_name().unwrap_or_default().as_bytes();
     let (here, mount) = (at.metadata()?, mount_id(at)?);
     let found = |name: &[u8]| -> std::io::Result<bool> {
-        let child = hold(&through(up, OsStr::from_bytes(name).as_ref()))?;
+        let child = through(up, OsStr::from_bytes(name).as_ref());
+        let child = hold_with(&child, libc::O_NOFOLLOW)?;
         Ok(same_dir(&child.metadata()?, &here) && mount_id(&child)? == mount)
     };
     Ok(found(name).unwrap_or(false)
@@ -3663,21 +3671,38 @@ fn leads_back(up: &File, at: &File, path: &std::path::Path) -> std::io::Result<b
             .is_some_and(|name| found(name).unwrap_or(false)))
 }
 
-/// Whether a held place is in the repository, by the ancestors it has in the
-/// mount namespace it was opened in. The walk ends where the kernel shows `/`,
+/// Whether a held place is in the repository. That it is not counts only when
+/// the place shows the same path after the walk as before: a rename meanwhile
+/// can lead the walk up a way the place no longer hangs from. Every error is
+/// about a place that exists, so none reads as a name for nothing.
+#[cfg(target_os = "linux")]
+fn stands_in(place: &File, pid: u32, repository: &Repository) -> std::io::Result<bool> {
+    let unknown = |error: std::io::Error| std::io::Error::other(error.to_string());
+    let shown = || platform::dir_path(place.as_raw_fd()).map_err(unknown);
+    let before = shown()?;
+    if climbs_to(place, pid, repository).map_err(unknown)? {
+        return Ok(true);
+    }
+    if shown()? != before {
+        return Err(std::io::Error::other(
+            "it was renamed or deleted during the scan",
+        ));
+    }
+    Ok(false)
+}
+
+/// Whether the walk up from a held place meets the repository, by the ancestors
+/// it has in the mount namespace it was opened in. The walk ends where the kernel shows `/`,
 /// or where `..` stays, as at the deleted root of a detached mount. The same
 /// directory in another mount is no end: one mounted on its own child is that.
 /// Ancestors that cannot be followed are an error.
 #[cfg(target_os = "linux")]
-fn stands_in(
-    place: File,
-    view: &std::path::Path,
-    repository: &Repository,
-) -> std::io::Result<bool> {
-    let mut at = place;
-    if !at.metadata()?.is_dir() {
-        at = above(&at, view)?;
-    }
+fn climbs_to(place: &File, pid: u32, repository: &Repository) -> std::io::Result<bool> {
+    let mut at = if place.metadata()?.is_dir() {
+        place.try_clone()?
+    } else {
+        above(place, pid)?
+    };
     loop {
         let here = at.metadata()?;
         if repository.is(&here) {
@@ -3690,7 +3715,7 @@ fn stands_in(
         let up = match hold(&through(&at, "..".as_ref())) {
             // `at` may not be searched, so `..` does not lead out of it.
             Err(error) if error.raw_os_error() == Some(libc::EACCES) => {
-                above(&at, view).map_err(|_| error)?
+                above(&at, pid).map_err(|_| error)?
             }
             up => up?,
         };
@@ -3705,6 +3730,7 @@ fn stands_in(
             ));
         }
         at = up;
+        scan_pause("lock_proc_climbed", pid)?;
     }
 }
 
@@ -3717,28 +3743,23 @@ fn stands_in(
 /// error unless the process has exited.
 #[cfg(target_os = "linux")]
 fn targets(dir: &std::path::Path, pid: u32, repository: &Repository) -> std::io::Result<bool> {
-    let view = dir.join("root");
     let cwd = match scan_fault("lock_proc_cwd", pid).and_then(|()| hold(&dir.join("cwd"))) {
         Ok(cwd) => cwd,
         Err(error) if departed(&error) => return Ok(false),
         Err(error) => return Err(unread(error, pid, "cwd")),
     };
-    if cwd
-        .try_clone()
-        .and_then(|cwd| stands_in(cwd, &view, repository))
-        .map_err(|error| unread(error, pid, "cwd"))?
-    {
+    if stands_in(&cwd, pid, repository).map_err(|error| unread(error, pid, "cwd"))? {
         return Ok(true);
     }
     let inside = |value: &[u8]| -> std::io::Result<bool> {
         scan_fault("lock_proc_resolve", pid)?;
         let value = std::path::Path::new(OsStr::from_bytes(value));
         let place = if value.is_absolute() {
-            hold(&seen_from(&view, value))
+            hold(&seen_from(pid, value))
         } else {
             hold(&through(&cwd, value))
         };
-        stands_in(place?, &view, repository)
+        stands_in(&place?, pid, repository)
     };
     // `None` once the process has exited.
     let read = |file: &str, point: &str| match scan_fault(point, pid)

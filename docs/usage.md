@@ -3614,7 +3614,9 @@ until it ends. A git is that when two of the directories on the path of its work
 directory may not be searched, or when a mount made after it started covers one of
 them. With one directory that may not be searched a git is still placed, and one
 outside the repository keeps nothing, unless that directory is the git's own root
-or holds a mount point on the path. One error
+or holds a mount point on the path. A git whose working directory, or a repository
+it names, is renamed or deleted during the scan cannot be placed either, wherever it
+works. That refuses the one clear, and a retry works. One error
 reads differently: when a fact needed to pass over an object reader cannot be
 read, the git counts as any other and the lock is kept as `live_git_process`.
 
@@ -3654,14 +3656,23 @@ Without `op`, `clear_lock` requires `identity` and `size` from the same
 assertion that nobody is using Git in this repository or any of its
 worktrees. Stop editors' Git integrations and other Git writers before
 making that assertion, and keep them stopped until the command returns.
-The process veto is best effort: processes it cannot see into, closed lock
-descriptors, repository targeting through worktrees, and a process that execs or
-hands its descriptor to another while it is being scanned can escape it. So can a
-git in a bind mount of only a subdirectory of the repository, unless it names the
-root or `.git` as well. So can a git in another mount namespace, or under another root directory, that works
-outside the repository and names it by a path the scan follows differently: through
-an absolute symlink, which it follows from Rivet's own root, or with a `..` at that
-git's root, which stops there for the git.
+The process veto is best effort. These can escape it:
+
+- processes it cannot see into, closed lock descriptors, repository targeting
+  through worktrees, and a process that execs or hands its descriptor to another
+  while it is being scanned;
+- a git in a bind mount of only a subdirectory of the repository, unless it names
+  the root or `.git` as well;
+- a git in another mount namespace, or under another root directory, that works
+  outside the repository and names it by a path the scan follows differently:
+  through an absolute symlink, which it follows from Rivet's own root, or with a
+  `..` at that git's root, which stops there for the git;
+- a git whose directory, or one above it, is renamed away and back within one scan;
+- a git that works outside the repository and names it only by a plain argument,
+  not by `-C`, `--git-dir`, `--work-tree` or one of the three variables, when the
+  scan cannot follow that argument. A plain argument can be anything, so an error in
+  reading it as a path is passed over.
+
 The assertion supplies the quiescence that an unprivileged scan cannot
 prove. Age alone does not establish ownership.
 
