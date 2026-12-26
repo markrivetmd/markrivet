@@ -2,7 +2,7 @@ use markrivet_core::api::{Request, Response, execute};
 use markrivet_core::fs::Project;
 use markrivet_core::{Diagnostic, ErrorCode};
 use serde_json::{Value, json};
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 
 const MAX_REQUEST: u64 = 16 * 1024 * 1024;
@@ -140,16 +140,16 @@ fn main() {
             }
             "--pretty" => pretty = true,
             "-h" | "--help" | "help" => {
-                println!("{USAGE}");
-                return;
+                deliver(USAGE, 0, 1);
             }
             "-V" | "--version" => {
-                println!(
-                    "markrivet {} {}",
+                let version = concat!(
+                    "markrivet ",
                     env!("CARGO_PKG_VERSION"),
+                    " ",
                     env!("RIVET_BUILD_COMMIT")
                 );
-                return;
+                deliver(version, 0, 1);
             }
             _ if command.is_none() && !arg.as_encoded_bytes().starts_with(b"-") => {
                 command = Some(
@@ -193,12 +193,39 @@ fn main() {
         serde_json::to_string(&response.body)
     }
     .expect("responses serialise");
-    println!("{text}");
-    std::process::exit(response.exit);
+    // A response that did not arrive must not read as success: the write it
+    // reports may have landed, so the caller has to look before a retry.
+    let undelivered = if response.exit == 0 { 3 } else { response.exit };
+    deliver(&text, response.exit, undelivered);
+}
+
+/// Print `text` and a newline on stdout and exit with `status`. A reader that
+/// closed the pipe chose not to read, which changes nothing about the outcome.
+/// Any other failure loses output the caller expects: it is named on stderr
+/// and the process exits with `undelivered`.
+fn deliver(text: &str, status: i32, undelivered: i32) -> ! {
+    let mut out = io::stdout().lock();
+    let written = out
+        .write_all(text.as_bytes())
+        .and_then(|()| out.write_all(b"\n"))
+        .and_then(|()| out.flush());
+    std::process::exit(match written {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
+            complain(&format!("markrivet: cannot write to stdout: {e}"));
+            undelivered
+        }
+        _ => status,
+    })
+}
+
+/// A line on stderr. `eprintln!` panics when stderr is closed or full, which
+/// would replace the exit status; there is nowhere left to report that failure.
+fn complain(message: &str) {
+    let _ = writeln!(io::stderr(), "{message}");
 }
 
 fn usage_error(message: &str) -> ! {
-    eprintln!("{message}\n\n{USAGE}");
+    complain(&format!("{message}\n\n{USAGE}"));
     std::process::exit(1);
 }
 

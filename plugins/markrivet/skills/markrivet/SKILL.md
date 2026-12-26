@@ -52,8 +52,9 @@ another way. It runs on Linux and on macOS (Apple silicon), not on Windows.
    `current` revision from the error into a retry without a new read: your
    content was planned against the old text.
 5. **On exit status 3, read before you retry.** A response with `durable: false`
-   or status `uncertain` means that the write may have landed. Read the unit and
-   check before you do anything else.
+   or status `uncertain`, or one that is missing because stdout could not be
+   written, means that the write may have landed. Read the unit and check before
+   you do anything else.
 6. **Change the smallest unit.** Change an item, not its section. Change one
    frontmatter key, not the frontmatter block. Put the changes to one file that
    belong together in one `write` batch. `add_key_yaml` and `set_key_yaml`

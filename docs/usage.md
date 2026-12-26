@@ -214,6 +214,13 @@ incomplete diagnoses, in its versioned report instead.
 | 3 | `applied` with `durable: false`, or `uncertain` | the write may have landed | **never blindly**: re-read first |
 | 4 | `read` (doctor only) | complete scan with errors, or warnings under `strict`; `ok: true` means the diagnosis ran | correct the reported findings |
 
+A reader that closes the pipe early (`markrivet map ... | head -1`) changes
+nothing: the process still exits with the status of its response, and prints
+nothing on stderr. When stdout fails in any other way, such as a full disk, the
+response is missing or cut short. `markrivet` then reports the failure on stderr
+and never exits 0: a status of 1 to 4 stays as it is, and 0 becomes 3, because
+a write may have landed without its response. `--help` and `--version` exit 1.
+
 An `unsupported_syntax` error caused by the text of a file the operation
 targets also says where, in four fields that travel together:
 
