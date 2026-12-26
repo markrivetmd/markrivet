@@ -20,7 +20,13 @@ done
 cd "$work"
 W=tracking/TRACKING_WIDGETS.md
 step() { printf '\n== %s\n' "$*"; }
-expect() { jq -e "$1" >/dev/null || { echo "unexpected result for: $1" >&2; exit 1; }; }
+expect() {
+  local response
+  response=$(cat)
+  jq -e "$1" <<< "$response" >/dev/null && return
+  printf 'unexpected result for: %s\nresponse: %s\n' "$1" "$response" >&2
+  exit 1
+}
 show() {
   local result
   result=$(cat) || return

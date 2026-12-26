@@ -18,7 +18,13 @@ rm "$work/walkthrough.sh"
 cd "$work"
 C=bundle/metrics/shelf-turnover.md
 step() { printf '\n== %s\n' "$*"; }
-expect() { jq -e "$1" >/dev/null || { echo "unexpected result for: $1" >&2; exit 1; }; }
+expect() {
+  local response
+  response=$(cat)
+  jq -e "$1" <<< "$response" >/dev/null && return
+  printf 'unexpected result for: %s\nresponse: %s\n' "$1" "$response" >&2
+  exit 1
+}
 body() { sed -n '/^# /,$p' "$1"; }
 # Not every macOS has sha256sum, nor every Linux shasum.
 if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
