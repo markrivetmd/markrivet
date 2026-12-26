@@ -1168,14 +1168,16 @@ fn commit_clear_unowned_lock_passes_a_git_in_a_deleted_mounted_directory() {
     }
     let (alias, idle) = (alias(&s).display().to_string(), idle(&s));
     // Once detached it is its own parent, and not shown as the top.
-    for (case, then, shown) in [
-        ("mounted", "true", format!("{alias} (deleted)")),
-        ("detached", r#"umount -l "$1""#, "/ (deleted)".to_string()),
+    let gone = r#"mkdir "$1.gone" && mount --bind "$1.gone" "$1" && cd "$1" && rmdir "$1.gone""#;
+    let detached = format!(r#"{gone} && umount -l "$1""#);
+    let named_so = r#"mkdir "$1.src" "$1 (deleted)" && mount --bind "$1.src" "$1 (deleted)" &&
+        cd "$1 (deleted)""#;
+    for (case, prepare, shown) in [
+        ("mounted", gone, format!("{alias} (deleted)")),
+        ("detached", &detached, "/ (deleted)".to_string()),
+        ("only named so", named_so, format!("{alias} (deleted)")),
     ] {
-        let script = format!(
-            r#"mkdir "$1.gone" && mount --bind "$1.gone" "$1" && cd "$1" &&
-            rmdir "$1.gone" && {then} && shift && exec "$@""#
-        );
+        let script = format!(r#"{prepare} && shift && exec "$@""#);
         let words = ["-c", &script, "sh", &alias, idle.to_str().unwrap()];
         let words = [&words[..], &IDLE].concat();
         let git = ready(mounted(&s, "true", Path::new("/"), Path::new("sh"), &words));
@@ -1240,6 +1242,36 @@ fn commit_clear_unowned_lock_places_a_git_below_a_directory_it_may_not_search() 
     let outer = Shut::new(s.home.join("outer"));
     cleared(&s, &request, "elsewhere");
     drop((outer, git));
+}
+
+#[test]
+fn commit_clear_unowned_lock_vetoes_a_git_whose_repository_is_replaced_under_the_scan() {
+    let s = store("veto-replaced-root");
+    let request = unowned_lock_request(&s, LOCK, 31);
+    // Its parent is the root, and `..` does not lead there.
+    let shut = s.root.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let git = standing(&s, &shut);
+    let shut = Shut::new(shut);
+    if std::fs::metadata(shut.0.join(".")).is_ok() {
+        eprintln!("skipped: this user may search any directory");
+        return;
+    }
+    let kept = Kept::of(&s);
+    let pause = Pause::new(&s.root, "lock_proc_above");
+    let clear = pause.wait_for(s.spawn("commit-pending", &request, &[pause.env()]));
+    let aside = s.home.join("aside");
+    std::fs::rename(&s.root, &aside).unwrap();
+    std::fs::create_dir(&s.root).unwrap();
+    pause.release();
+    let (code, out) = finish(clear);
+    std::fs::remove_dir(&s.root).unwrap();
+    std::fs::rename(&aside, &s.root).unwrap();
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["reason"], "live_git_process", "{out}");
+    kept.check(&s, "replaced");
+    drop((shut, git));
+    cleared(&s, &request, "git gone");
 }
 
 #[test]

@@ -146,7 +146,7 @@ pub fn scratch_in(parent: &Path, name: &str) -> PathBuf {
 
 /// A directory nobody but root may search until this is dropped.
 #[allow(dead_code)] // This module is compiled separately into each test binary.
-pub struct Shut(PathBuf);
+pub struct Shut(pub PathBuf);
 
 #[allow(dead_code)]
 impl Shut {

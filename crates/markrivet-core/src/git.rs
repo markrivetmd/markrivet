@@ -3627,29 +3627,40 @@ fn mount_id(held: &File) -> std::io::Result<String> {
 
 /// The directory that holds `place`, by the path the kernel shows for it, which
 /// starts at Rivet's root, or at the top of another mount namespace, and not at
-/// the process's own root. An error unless the path leads back to `place`, which
-/// takes every directory above it being searchable.
+/// the process's own root. An error unless `place` is found in the directory
+/// that path leads to, which takes every directory above it being searchable.
 #[cfg(target_os = "linux")]
 fn above(place: &File, view: &std::path::Path) -> std::io::Result<File> {
     let shown = platform::dir_path(place.as_raw_fd())?;
     let root = platform::dir_path(hold(view)?.as_raw_fd())?;
     let within = shown.strip_prefix(root).map_err(std::io::Error::other)?;
-    let again = std::fs::metadata(view.join(within))?;
-    match within.parent() {
-        Some(parent) if same_dir(&again, &place.metadata()?) => hold(&view.join(parent)),
-        _ => Err(std::io::Error::other("its path leads elsewhere")),
+    let parent = within
+        .parent()
+        .ok_or_else(|| std::io::Error::other("it is the root of its process"))?;
+    let up = hold(&view.join(parent))?;
+    crate::fs::hook("lock_proc_above").map_err(|e| std::io::Error::other(e.message))?;
+    if leads_back(&up, place, &shown)? {
+        Ok(up)
+    } else {
+        Err(std::io::Error::other("its path leads elsewhere"))
     }
 }
 
-/// Whether `up`, in another mount than `at`, shows `at` under the last name of
-/// its `path`. It does not when a mount made since covers what was above `at`:
-/// `..` leads into the covering mount.
+/// Whether the held directory `up` has `at` under the last name of its `path`,
+/// in the same mount. The kernel marks a deleted directory by a suffix that a
+/// name can also have, so both readings are tried.
 #[cfg(target_os = "linux")]
-fn leads_back(up: &File, at: &File, path: &std::path::Path) -> bool {
+fn leads_back(up: &File, at: &File, path: &std::path::Path) -> std::io::Result<bool> {
     let name = path.file_name().unwrap_or_default().as_bytes();
-    let name = name.strip_suffix(b" (deleted)").unwrap_or(name);
-    let child = std::fs::metadata(through(up, OsStr::from_bytes(name).as_ref()));
-    matches!((child, at.metadata()), (Ok(child), Ok(at)) if same_dir(&child, &at))
+    let (here, mount) = (at.metadata()?, mount_id(at)?);
+    let found = |name: &[u8]| -> std::io::Result<bool> {
+        let child = hold(&through(up, OsStr::from_bytes(name).as_ref()))?;
+        Ok(same_dir(&child.metadata()?, &here) && mount_id(&child)? == mount)
+    };
+    Ok(found(name).unwrap_or(false)
+        || name
+            .strip_suffix(b" (deleted)")
+            .is_some_and(|name| found(name).unwrap_or(false)))
 }
 
 /// Whether a held place is in the repository, by the ancestors it has in the
@@ -3687,7 +3698,8 @@ fn stands_in(
             if same_dir(&up.metadata()?, &here) {
                 return Ok(false);
             }
-        } else if !leads_back(&up, &at, &path) {
+        } else if !leads_back(&up, &at, &path)? {
+            // A mount made since covers what was above `at`: `..` led into it.
             return Err(std::io::Error::other(
                 "a mount covers a directory above it, or one may not be searched",
             ));
