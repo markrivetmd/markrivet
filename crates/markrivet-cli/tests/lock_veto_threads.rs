@@ -2,7 +2,8 @@
 //! git lock on the machine, whatever it holds: `/proc/<pid>` no longer shows
 //! what those threads have open, and no other thread is inspected. So does a git
 //! that cannot be placed, below two directories that may not be searched or below
-//! one that a mount made since covers.
+//! one that a mount made since covers. A git whose directory is moved
+//! or deleted can refuse any clear whose scan is looking at it then.
 //!
 //! These cases make such processes, so they are a test binary of their own,
 //! which `cargo test` runs apart from the others, and one test, so that one
@@ -222,6 +223,10 @@ fn a_process_that_cannot_be_judged_keeps_the_lock() {
     let alone = Rc::new(scan::alone());
     a_git_below_two_unsearchable_directories_keeps_the_lock(&alone);
     a_git_below_a_directory_covered_since_keeps_the_lock(&alone);
+    a_git_moved_while_it_is_placed_keeps_the_lock(&alone);
+    a_symlink_in_a_gits_place_does_not_lead_back_to_it(&alone);
+    a_repository_replaced_while_a_git_is_placed_keeps_its_lock(&alone);
+    a_git_whose_directory_was_deleted_is_placed(&alone);
     a_process_without_its_main_thread_keeps_the_lock(&alone);
 }
 
@@ -265,10 +270,230 @@ fn a_git_below_a_directory_covered_since_keeps_the_lock(alone: &Rc<File>) {
     clears(&s, git, &request, "covered");
 }
 
+/// The clear is refused as [`unplaced`], for `why`, when `meanwhile` runs while
+/// the scan is paused at `point` for `git`. `after` puts back what it took.
+fn unplaced_by(
+    s: &Store,
+    request: &Value,
+    git: &Holder,
+    (point, what, why): (&str, &str, &str),
+    meanwhile: impl FnOnce(),
+    after: impl FnOnce(),
+) {
+    let before = s.bytes();
+    let (code, out) = paused(s, request, git, point, meanwhile);
+    after();
+    assert_eq!(code, 2, "{why}: {out}");
+    assert_eq!(out["error"]["reason"], "process_unknown", "{why}: {out}");
+    let message = out["error"]["message"].as_str().unwrap();
+    let named = format!("process {} {what}: {why}", git.0.id());
+    assert!(message.contains(&named), "{why}: {out}");
+    assert_eq!(s.bytes(), before, "{why}");
+}
+
+fn paused(
+    s: &Store,
+    request: &Value,
+    git: &Holder,
+    point: &str,
+    meanwhile: impl FnOnce(),
+) -> (i32, Value) {
+    let point = Box::leak(format!("{point}.{}", git.0.id()).into_boxed_str());
+    let pause = Pause::new(&s.root, point);
+    let clear = pause.wait_for(s.spawn("commit-pending", request, &[pause.env()]));
+    meanwhile();
+    pause.release();
+    finish(clear)
+}
+
+/// The clear is refused for a git that works here.
+fn works_here(s: &Store, request: &Value, case: &str) {
+    let before = s.bytes();
+    let (code, out) = finish(s.spawn("commit-pending", request, &[]));
+    assert_eq!(code, 2, "{case}: {out}");
+    assert_eq!(out["error"]["reason"], "live_git_process", "{case}: {out}");
+    assert_eq!(s.bytes(), before, "{case}");
+}
+
+fn standing(s: &Store, cwd: &Path, args: &[&str], env: &[(&str, &Path)]) -> Holder {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new("sh");
+    // No path, so nothing but `args` and `env` names a place.
+    command.arg0("git").args(IDLE).arg("sh").args(args);
+    command.envs(env.iter().copied()).current_dir(cwd);
+    ready(s, command)
+}
+
+const MOVED: &str = "it was renamed or deleted during the scan";
+
+fn a_git_moved_while_it_is_placed_keeps_the_lock(alone: &Rc<File>) {
+    let s = Store::new("veto-moved", alone);
+    let request = s.locked();
+    let mv = |from: PathBuf, to: PathBuf| std::fs::rename(from, to).unwrap();
+    std::fs::create_dir(s.root.join("z")).unwrap();
+    let x = s.root.join("a/x");
+    let shown = x.display().to_string();
+    let work_tree = format!("--work-tree={shown}");
+    // From `/` the walk of the working directory takes no step.
+    let top = Path::new("/");
+    for (cwd, args, what) in [
+        (x.as_path(), &[][..], "cwd"),
+        (top, &["-C", &shown], "path"),
+        (top, &[&work_tree], "path"),
+    ] {
+        std::fs::create_dir_all(&x).unwrap();
+        let git = standing(&s, cwd, args, &[]);
+        unplaced_by(
+            &s,
+            &request,
+            &git,
+            ("lock_proc_climbed", what, MOVED),
+            // The walk has reached `a`, which leaves the repository without `x`.
+            || {
+                mv(x.clone(), s.root.join("z/x"));
+                mv(s.root.join("a"), s.home.join("a"));
+            },
+            || {},
+        );
+        if what == "cwd" {
+            works_here(&s, &request, "a retry");
+        }
+        drop(git);
+        std::fs::remove_dir(s.root.join("z/x")).unwrap();
+        std::fs::remove_dir(s.home.join("a")).unwrap();
+    }
+
+    // One that never was in the repository refuses that clear and no other.
+    std::fs::create_dir_all(s.home.join("b/x")).unwrap();
+    let git = standing(&s, &s.home.join("b/x"), &[], &[]);
+    unplaced_by(
+        &s,
+        &request,
+        &git,
+        ("lock_proc_climbed", "cwd", MOVED),
+        || mv(s.home.join("b/x"), s.home.join("x")),
+        || {},
+    );
+    for case in ["a retry, elsewhere", "nobody moved it"] {
+        let request = s.locked();
+        let (code, out) = paused(&s, &request, &git, "lock_proc_climbed", || {});
+        assert_eq!(code, 0, "{case}: {out}");
+        assert!(!s.root.join(LOCK).exists(), "{case}");
+    }
+}
+
+/// Without a way up by `..`, a place's parent is found by path. The repository
+/// is moved aside before that, and at its old path a symlink leads to the place.
+fn a_symlink_in_a_gits_place_does_not_lead_back_to_it(alone: &Rc<File>) {
+    let s = Store::new("veto-symlinked-back", alone);
+    let request = s.locked();
+    let aside = s.home.join("aside");
+    let replace = |name: &str| {
+        std::fs::rename(&s.root, &aside).unwrap();
+        std::fs::create_dir(&s.root).unwrap();
+        std::os::unix::fs::symlink(aside.join(name), s.root.join(name)).unwrap();
+    };
+    let restore = || {
+        std::fs::remove_dir_all(&s.root).unwrap();
+        std::fs::rename(&aside, &s.root).unwrap();
+    };
+    // A file has no `..`.
+    let page = s.root.join("page.txt");
+    std::fs::write(&page, "page\n").unwrap();
+    let git = standing(&s, Path::new("/"), &[], &[("GIT_DIR", &page)]);
+    works_here(&s, &request, "a file");
+    unplaced_by(
+        &s,
+        &request,
+        &git,
+        ("lock_proc_above_read", "path", "its path leads elsewhere"),
+        || replace("page.txt"),
+        restore,
+    );
+    // Its directory gone, the file is not a name for nothing.
+    unplaced_by(
+        &s,
+        &request,
+        &git,
+        ("lock_proc_above_read", "path", "No such file"),
+        || std::fs::rename(&s.root, &aside).unwrap(),
+        || std::fs::rename(&aside, &s.root).unwrap(),
+    );
+    drop(git);
+
+    // Nor does `..` lead out of a directory that may not be searched.
+    let shut = s.root.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let git = standing(&s, &shut, &[], &[]);
+    let shut = Shut::new(shut);
+    if std::fs::metadata(shut.0.join(".")).is_ok() {
+        eprintln!("skipped: this user may search any directory");
+        return;
+    }
+    unplaced_by(
+        &s,
+        &request,
+        &git,
+        ("lock_proc_above_read", "cwd", "Permission denied"),
+        || replace("shut"),
+        restore,
+    );
+    drop(shut);
+    clears(&s, git, &request, "symlinked back");
+}
+
+fn a_repository_replaced_while_a_git_is_placed_keeps_its_lock(alone: &Rc<File>) {
+    let s = Store::new("veto-replaced-root", alone);
+    let request = s.locked();
+    // Its parent is the root, and `..` does not lead there.
+    let shut = s.root.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let git = standing(&s, &shut, &[], &[]);
+    let shut = Shut::new(shut);
+    if std::fs::metadata(shut.0.join(".")).is_ok() {
+        eprintln!("skipped: this user may search any directory");
+        return;
+    }
+    let before = s.bytes();
+    let aside = s.home.join("aside");
+    let (code, out) = paused(&s, &request, &git, "lock_proc_above_held", || {
+        std::fs::rename(&s.root, &aside).unwrap();
+        std::fs::create_dir(&s.root).unwrap();
+    });
+    std::fs::remove_dir(&s.root).unwrap();
+    std::fs::rename(&aside, &s.root).unwrap();
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["reason"], "live_git_process", "{out}");
+    assert_eq!(s.bytes(), before);
+    drop(shut);
+    clears(&s, git, &request, "replaced");
+}
+
+fn a_git_whose_directory_was_deleted_is_placed(alone: &Rc<File>) {
+    let s = Store::new("veto-deleted-cwd", alone);
+    let request = s.locked();
+    for (dir, inside) in [
+        (s.root.join("gone/deep"), true),
+        (s.home.join("gone"), false),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        let _git = standing(&s, &dir, &[], &[]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        if inside {
+            works_here(&s, &request, "deleted, in the repository");
+        } else {
+            let (code, out) = finish(s.spawn("commit-pending", &request, &[]));
+            assert_eq!(code, 0, "deleted, elsewhere: {out}");
+        }
+    }
+}
+
 /// A git by its `argv[0]`: a shell, which with [`IDLE`] waits on its stdin.
 fn idle(s: &Store) -> PathBuf {
     let program = s.home.join("git");
-    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    if !program.exists() {
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    }
     program
 }
 

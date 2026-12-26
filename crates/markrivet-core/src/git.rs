@@ -3402,23 +3402,13 @@ fn selectors<'a>(args: &[&'a [u8]], env: &[&'a [u8]]) -> Vec<&'a [u8]> {
 /// a path that itself contains `=` is still read in full), or one of the
 /// [`selectors`]. An argument that does not resolve is not a path. A selector
 /// that does not resolve is an error when nothing else is inside, unless it
-/// names nothing.
+/// names nothing. The selectors come first: what is learnt of one that is moved
+/// meanwhile is not learnt again, and a look at it as a plain argument drops it.
 fn names(
     args: &[&[u8]],
     env: &[&[u8]],
     inside: impl Fn(&[u8]) -> std::io::Result<bool>,
 ) -> std::io::Result<bool> {
-    let probe = |value: &[u8]| inside(value).unwrap_or(false);
-    let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
-        probe(a)
-            || (a.starts_with(b"--")
-                && a.iter()
-                    .position(|b| *b == b'=')
-                    .is_some_and(|i| probe(&a[i + 1..])))
-    });
-    if probed {
-        return Ok(true);
-    }
     let mut unresolved = None;
     for value in selectors(args, env) {
         match inside(value) {
@@ -3430,7 +3420,18 @@ fn names(
             }
         }
     }
-    unresolved.map_or(Ok(false), Err)
+    let probe = |value: &[u8]| inside(value).unwrap_or(false);
+    let probed = args.iter().filter(|a| !a.is_empty()).any(|a| {
+        probe(a)
+            || (a.starts_with(b"--")
+                && a.iter()
+                    .position(|b| *b == b'=')
+                    .is_some_and(|i| probe(&a[i + 1..])))
+    });
+    match unresolved {
+        Some(error) if !probed => Err(error),
+        _ => Ok(probed),
+    }
 }
 
 /// The macOS form of [`in_use`], through libproc and `KERN_PROCARGS2`. It
