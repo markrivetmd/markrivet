@@ -347,7 +347,8 @@ fn same_unheld_file(a: &libc::stat, b: &libc::stat) -> bool {
     same_inode(a, b) && (a.st_ctime, a.st_ctime_nsec) == (b.st_ctime, b.st_ctime_nsec)
 }
 
-/// Remove `name` if `own` accepts what it holds; a missing name is fine.
+/// Remove `name` if `own` accepts what it holds; a missing name is fine. What
+/// takes the name after that check is removed unseen.
 /// `flags` is 0, or `AT_REMOVEDIR` for a directory, which must be empty.
 fn remove_own(
     dir: RawFd,
@@ -1525,7 +1526,8 @@ impl Project {
 
     /// Atomically publish an immutable, bounded bundle under .rivet/exports.
     /// Every component is opened relative to held descriptors, without symlinks.
-    /// The staging directory is removed on every failure before the rename.
+    /// A failure before the rename removes the staging directory, as
+    /// `BundleStage` describes.
     pub fn publish_bundle(
         &self,
         name: &str,
@@ -1880,7 +1882,15 @@ fn bundle_failed(e: std::io::Error) -> Diagnostic {
 }
 
 /// An export bundle being written under a hidden name beside its final one,
-/// with a record of every entry made, so that removing it touches no other.
+/// with a record of every entry made, so that removing it takes those only.
+///
+/// That holds among Rivet processes, which never touch each other's staging
+/// directories. Another program that replaces an entry while the export runs is
+/// outside it: `mkdirat` returns no descriptor and nothing unlinks by one, so a
+/// replacement between making an entry and first checking it, or between the
+/// last check and the removal, can go unseen. The identity checks are best
+/// effort there; a mismatch they see is left in place, and the error names the
+/// staging directory.
 struct BundleStage<'a> {
     exports: &'a File,
     name: CString,
@@ -1968,17 +1978,17 @@ impl<'a> BundleStage<'a> {
         Ok(self.dirs.len() - 1)
     }
 
-    /// Whether the staging name still holds the staging directory, which
-    /// proves that it was not published.
+    /// Whether the staging name still holds the staging directory, so that it
+    /// was not published.
     fn is_staged(&self) -> std::io::Result<bool> {
         fault("bundle_identity")?;
         let named = stat_at(self.exports.as_raw_fd(), &self.name)?;
         Ok(same_inode(&named, &stat_held(&self.root)?))
     }
 
-    /// Remove the staging directory and the entries made in it. Anything else
-    /// found there stays, and so does the directory then. A bundle that was
-    /// published no longer has the staging name and is left whole.
+    /// Remove the staging directory and the entries made in it. Anything seen
+    /// to be something else stays, and so does the directory then. A bundle that
+    /// was published no longer has the staging name and is left whole.
     fn remove(&self) -> std::io::Result<()> {
         match self.is_staged() {
             Ok(true) => {}
@@ -2003,7 +2013,8 @@ impl<'a> BundleStage<'a> {
 }
 
 /// Make a directory and hold it open. One that cannot be opened is removed
-/// again, and the error comes with how that went.
+/// again, and the error comes with how that went. What the name holds at the
+/// first `stat_at` is taken for the directory made.
 fn hold_new_dir(dir: RawFd, name: &CStr) -> Result<File, (std::io::Error, std::io::Result<()>)> {
     make_dir_at(dir, name).map_err(|e| (e, Ok(())))?;
     let made = stat_at(dir, name);
@@ -2026,7 +2037,7 @@ fn hold_new_dir(dir: RawFd, name: &CStr) -> Result<File, (std::io::Error, std::i
     })
 }
 
-/// Remove an empty directory while its name still holds the one held open.
+/// Remove an empty directory if its name still holds the one held open.
 fn remove_held_dir(parent: RawFd, name: &CStr, dir: &File) -> std::io::Result<()> {
     let held = stat_held(dir)?;
     remove_own(parent, name, |st| same_inode(st, &held), libc::AT_REMOVEDIR)

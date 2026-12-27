@@ -1131,23 +1131,30 @@ same partitions and contributing source rows.
 Export bundles atomically publish under a no-follow `.rivet/exports/`
 descriptor, without replacing existing captures: a name that is taken refuses
 with `already_exists`, before staging when it is there already and at the rename
-when another exporter publishes it meanwhile. Every failure before the rename
-removes the staging directory: through held descriptors, following no symlink,
-and only the entries this process made, each checked by device and inode just
-before it goes, and by change time too when it was not held open. Anything else
-found there stays and the error names the directory. A process that moves an
-entry between that check and its removal is not detected; no Rivet process does.
-A rename that reports failure is `io` only while the staging name still holds
-the directory, and `commit_uncertain` (exit 3) otherwise. Every source member is
-separately hashed; the manifest contains exact definitions, source outcomes,
-traversal events, coverage and bounded typed records. A digest binds all
-members. Replay confines member paths, enforces bounds and exact
-engine/source-build, parser and analytics version matches, reparses complete
-captures, then compares derived outcomes and records. Recorded failures lacking
-complete bytes and traversal observations are authoritative only for their
-observed outcomes. Replay opens bundle artifacts only, never live documents or
-live definitions. The consistency claim remains `per_file`, not an atomic
-cross-file snapshot.
+when another exporter publishes it meanwhile. A failure before the rename
+removes the staging directory and the entries this process made in it, through
+held descriptors and following no symlink. When the removal fails, the original
+error stays and names the directory. A rename that reports failure is `io` only
+while the staging name still holds the directory, and `commit_uncertain` (exit
+3) otherwise.
+
+That cleanup is guaranteed among Rivet processes, which never touch each other's
+staging directories. Another program that replaces a staging entry while an
+export runs is outside the guarantee, both between making an entry and first
+checking it and between the last check and the removal. There the checks are
+best effort: device and inode, and change time too for an entry that was not
+held open. A mismatch they see is left in place and the error names the staging
+directory; a replacement they miss can be removed as the export's own.
+
+Every source member is separately hashed; the manifest contains exact
+definitions, source outcomes, traversal events, coverage and bounded typed
+records. A digest binds all members. Replay confines member paths, enforces
+bounds and exact engine/source-build, parser and analytics version matches,
+reparses complete captures, then compares derived outcomes and records. Recorded
+failures lacking complete bytes and traversal observations are authoritative
+only for their observed outcomes. Replay opens bundle artifacts only, never live
+documents or live definitions. The consistency claim remains `per_file`, not an
+atomic cross-file snapshot.
 
 ## Collection diagnosis
 
