@@ -1336,6 +1336,11 @@ equality and membership checks for every matching binding. Existing lists must
 keep their ordered/bullet kind, marker class and tightness; a split or merge
 refuses. Each candidate is limited to 8 MiB.
 
+Every checkbox in the moved item or section must read the same at the
+destination, including nested, quoted and unstayed tasks. A reference definition
+outside the unit that changes whether text reads as a checkbox causes
+`move_refused` with `move_reason: "unit_matches"`.
+
 A section request uses its own heading stay and native subtree guard. Both
 parents name stamped sections: `source_parent` is the direct source parent;
 `destination_parent` is exactly one heading level above the moved section.
@@ -1624,7 +1629,8 @@ tasks (`[x]` or `[X]`) are copied with the rest of the section, with or without
 their own stay. A wait (`item:<id>`) on such a stay keeps resolving, since
 [`ready`](#ready-work) reads section archives. A stay on a nested task addresses
 no unit and refuses like any other unaddressed stay. A copy refuses when the
-archive's reference definitions would read a stayed task's checkbox differently, or
+archive's reference definitions would read any task's checkbox differently, including
+nested, quoted and unstayed tasks, or
 make copied text an unticked task.
 A section ending without a physical line terminator, or in an unterminated
 fence or parser-owned HTML block, refuses explicitly. A consumed EOF indentation

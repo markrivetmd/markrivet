@@ -701,10 +701,13 @@ Value conversion.
 It accepts source identity/guard and destination identity/guard, never caller
 content. Under the project lock it proves native deletability and the binding
 for an item or stayed section subtree. Items keep their original span.
-An item's archive copy compares the position of every parsed task item inside that
-span, nested and quoted ones included, with the source wherever the copied bytes
-are compared, since a definition outside the item can decide whether `[x]` is a
-checkbox.
+Item and section imports compare the source-relative position of every parsed
+task item in the unit, including nested, quoted and unstayed ones, using the
+shared `archive::boxes` reader. Equal bytes and equal task positions preserve
+ticks. A definition outside the unit can decide whether `[x]` is a checkbox;
+changed task positions refuse `archive_copy_refused` for a copy or `move_refused`
+with `unit_matches` for a move. Move planning and its provenance checks, including
+replay, compare these positions; archive checks retain them with the source bytes.
 Collection items keep their collection archive scope; a heading item (a direct
 plain bullet of a heading a section binding's `items` names by exact path under
 the level-1 title) searches every archive namespace for duplicates. Sections use `ids_in(whole)`, exactly as native section
@@ -716,9 +719,9 @@ outside-duplicated stay, or drifted marker evidence refuses in both import
 paths. Section archive also refuses overlap with any bound collection's whole
 protected subtree and any unticked task-list item at any depth. Ticked tasks are
 copied, their own stays included: readiness resolves `item:<id>` through such a
-stay in a section archive. Each stayed item's checkbox state is compared with the
-source wherever marker ownership is, since a definition outside the section can
-decide it, and the archived section is rechecked for unticked tasks. Section move accepts
+stay in a section archive. Each stayed item's checkbox state is also compared
+with the source wherever marker ownership is, and the archived section is
+rechecked for unticked tasks. Section move accepts
 task-list content when every descendant retains its collection membership.
 The shared native import check requires supported plain attributes and valid
 child evidence on every item-owned stay, including aliases; a scanner-recognized

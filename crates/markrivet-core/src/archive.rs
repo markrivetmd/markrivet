@@ -655,7 +655,7 @@ fn clean(project: &Project, path: &str) -> Result<(), Diagnostic> {
 struct Original<'a> {
     bytes: &'a str,
     unit: Unit,
-    /// An item's own boxes. A section compares its stayed items' boxes instead.
+    /// Every box in the unit, including nested, quoted and unstayed tasks.
     boxes: Vec<usize>,
 }
 
@@ -665,10 +665,7 @@ impl<'a> Original<'a> {
         let unit = Unit::from_source(doc, target, id)?;
         Ok(Self {
             bytes: span.slice(&doc.source).expect("parsed extent"),
-            boxes: match unit {
-                Unit::Item => boxes(doc, span),
-                Unit::Section { .. } => vec![],
-            },
+            boxes: boxes(doc, span),
             unit,
         })
     }
@@ -677,7 +674,7 @@ impl<'a> Original<'a> {
 /// Where each task item the parser reads in `span` starts, relative to it, at any
 /// depth: the item model omits nested and quoted ones. Two spans with equal bytes
 /// and equal boxes have equal ticks.
-fn boxes(doc: &Document, span: Span) -> Vec<usize> {
+pub(crate) fn boxes(doc: &Document, span: Span) -> Vec<usize> {
     crate::markdown::block_layout(doc)
         .into_iter()
         .filter(|b| b.kind == "taskitem" && span.contains(b.span.start))
@@ -701,20 +698,21 @@ fn unit_matches(
         };
         section_matches(doc, s, original.bytes, &intent.ids, markers)?;
         // The archive's own definitions must not turn copied text into open work.
-        return section_tasks(doc, s);
+        section_tasks(doc, s)?;
+    } else {
+        let span = doc.target_span(target).0;
+        if !matches!(target, Target::Item { .. })
+            || span.slice(&doc.source) != Some(original.bytes)
+            || unit_ids(doc, target) != intent.ids
+        {
+            return Err(refused(
+                "archive item bytes, ids or attachment differ from the source",
+            ));
+        }
     }
-    let span = doc.target_span(target).0;
-    if !matches!(target, Target::Item { .. })
-        || span.slice(&doc.source) != Some(original.bytes)
-        || unit_ids(doc, target) != intent.ids
-    {
+    if boxes(doc, unit_span(doc, target)?) != original.boxes {
         return Err(refused(
-            "archive item bytes, ids or attachment differ from the source",
-        ));
-    }
-    if boxes(doc, span) != original.boxes {
-        return Err(refused(
-            "archive item task state differs from the source: a reference definition outside the item decides whether text such as `[x]` reads as a checkbox",
+            "archive unit task state differs from the source: a reference definition outside the unit decides whether text such as `[x]` reads as a checkbox",
         ));
     }
     Ok(())

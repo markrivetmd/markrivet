@@ -374,6 +374,7 @@ pub(crate) fn matches_unit(
 struct UnitEvidence {
     text: String,
     markers: Option<Vec<crate::archive::SectionMarker>>,
+    boxes: Vec<usize>,
 }
 
 impl UnitEvidence {
@@ -391,6 +392,7 @@ impl UnitEvidence {
         Ok(Self {
             text: unit_text(doc, target)?.to_string(),
             markers,
+            boxes: crate::archive::boxes(doc, doc.target_span(target).0),
         })
     }
 
@@ -401,6 +403,12 @@ impl UnitEvidence {
         ids: &[String],
     ) -> Result<crate::document::Target, Diagnostic> {
         let target = matches_unit(doc, id, &self.text, ids)?;
+        if crate::archive::boxes(doc, doc.target_span(target).0) != self.boxes {
+            return Err(refused(
+                crate::MoveReason::UnitMatches,
+                "moved unit task state differs from the source",
+            ));
+        }
         match (&self.markers, target) {
             (Some(markers), crate::document::Target::Section(s)) => {
                 crate::archive::section_matches(doc, s, &self.text, ids, markers)

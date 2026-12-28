@@ -108,6 +108,13 @@ On `target_not_regular`, the write target became a special file after path
 confinement. Nothing was replaced; restore the regular document before retrying.
 Recovery reports the condition through its existing `repair_required` result.
 
+`move` and `archive-copy` refuse when the destination reads any checkbox in the
+transferred item or section differently, including nested, quoted and unstayed
+tasks. A reference definition outside the unit can cause this. The refusal is
+`move_refused` with `move_reason: "unit_matches"` for a move, or
+`archive_copy_refused` for a copy; both documents keep their bytes. Read the
+diagnostic and resolve the reference context before retrying.
+
 An internal receipt log that opens as a special file is refused with
 `path_rejected`. Recovery reports `receipt_failed` and keeps its pending record;
 restore the regular log before retrying recovery.

@@ -9,6 +9,7 @@ pub(crate) struct MoveIntent {
     text: String,
     ids: Vec<String>,
     new_list: Option<String>,
+    boxes: Vec<usize>,
 }
 
 struct SectionDestination {
@@ -144,10 +145,16 @@ impl MoveIntent {
         map: &Mapper,
     ) -> Result<(), Diagnostic> {
         let p = self.placement(doc)?;
+        let target = c.resolve(&Selector::Id {
+            id: self.ids[0].clone(),
+        })?;
+        if crate::archive::boxes(c, c.target_span(target).0) != self.boxes {
+            return Err(crate::relocate::refused(
+                MoveReason::UnitMatches,
+                "moved unit task state differs from the source",
+            ));
+        }
         if let Some(section) = &self.section {
-            let target = c.resolve(&Selector::Id {
-                id: self.ids[0].clone(),
-            })?;
             let Target::Section(s) = target else {
                 return Err(crate::relocate::refused(
                     MoveReason::UnitMatches,
@@ -172,9 +179,6 @@ impl MoveIntent {
         if p.list.is_none() {
             super::intent::check_new_list(doc, c, map, p.section)?;
         }
-        let target = c.resolve(&Selector::Id {
-            id: self.ids[0].clone(),
-        })?;
         let Target::Item { list, .. } = target else {
             return Err(crate::relocate::refused(
                 MoveReason::UnitMatches,
@@ -236,6 +240,7 @@ pub(crate) fn plan(
         text,
         ids,
         new_list: None,
+        boxes: crate::archive::boxes(source, source.target_span(target).0),
     };
     let mut planner = Planner::new(destination);
     planner
@@ -376,6 +381,7 @@ pub(crate) fn plan_section(
         bound: None,
         under: None,
         new_list: None,
+        boxes: crate::archive::boxes(source, source_section.whole),
         text: source
             .section_content_span(section)
             .map_err(|e| crate::relocate::refused(MoveReason::NotNative, e.message))?
