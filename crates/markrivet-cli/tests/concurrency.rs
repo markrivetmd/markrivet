@@ -7240,11 +7240,12 @@ fn history_cached_ancestry_accepts_a_rewind_to_the_supplied_tip() {
 
 #[test]
 fn history_cached_ancestry_keeps_the_combined_commit_bound() {
+    const LIMIT: usize = 128;
     let (s, _, request) = Store::history_fixture("history-cache-bound", "refuse");
     let tip = s.head();
     let mut input = String::new();
-    // HEAD..supplied-tip contains exactly 10,000 commits, including both ends.
-    for n in 1..10_000 {
+    // Reach the lowered raw bound, including both ends, across two batches.
+    for n in 1..LIMIT {
         input.push_str(&format!(
             "commit refs/heads/main\nmark :{n}\ncommitter Synthetic Tester <tester@example.invalid> {} +0000\ndata 0\nfrom {}\n\n",
             1_700_000_000 + n,
@@ -7265,9 +7266,16 @@ fn history_cached_ancestry_keeps_the_combined_commit_bound() {
         String::from_utf8_lossy(&imported.stderr)
     );
     let pause = Pause::new(&s.root, "restore_selected");
-    let restore = s.spawn("revert-item", &request, &[pause.env()]);
+    let restore = s.spawn(
+        "revert-item",
+        &request,
+        &[
+            pause.env(),
+            ("RIVET_TEST_HISTORY_WALK_COMMITS", LIMIT.to_string()),
+        ],
+    );
     pause.wait();
-    // The suffix has only two entries, but the complete interval now has 10,001.
+    // The suffix has only two entries, but the full interval is one past the bound.
     s.git(&[
         "commit",
         "--allow-empty",
