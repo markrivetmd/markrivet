@@ -779,8 +779,14 @@ fn a_copy_whose_tasks_would_read_differently_in_the_archive_refuses() {
     for (body, in_source, in_archive, refusal) in [
         (STAYED, true, false, Some("task state")),
         (STAYED, false, true, Some("task state")),
+        ("- [x]![ref] Done.", true, false, Some("task state")),
+        ("- [x]![ref] Done.", false, true, Some("task state")),
+        ("- Outer\n  - [x]![ref] Done.", true, false, Some("task state")),
+        ("- Outer\n  - [x]![ref] Done.", false, true, Some("task state")),
         ("- [ ]![ref] Text here.", false, true, Some("unticked task")),
         (STAYED, true, true, None),
+        ("- [x]![ref] Done.", true, true, None),
+        ("- Outer\n  - [x]![ref] Done.", true, true, None),
     ] {
         let s = matrix_store("section-task-context", true);
         let definition = |on: bool| if on { DEFINITION } else { "" };

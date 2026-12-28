@@ -14,6 +14,43 @@ fn section(source: &str, id: &str) -> (usize, markrivet_core::Span) {
     (s, doc.sections[s].whole)
 }
 
+#[test]
+fn section_move_preserves_reference_dependent_unstayed_boxes() {
+    for same in [false, true] {
+        let s = MoveStore::section(false);
+        s.put(A, &s.read(A)
+            .replace("## Notes", "[ref]: /synthetic\n\n## Notes")
+            .replace("  - Nested", "  - [x]![ref] Nested"));
+        if same {
+            s.put(B, &s.read(B).replace("## Notes", "[ref]: /synthetic\n\n## Notes"));
+        }
+        s.refresh_fixture(A);
+        s.commit();
+        let request = s.section_request();
+        if !same {
+            s.refuses(request, "move_refused", Some("unit_matches"));
+            continue;
+        }
+        let a = s.read(A);
+        let b = s.read(B);
+        let doc = Document::parse(&a).unwrap();
+        let (_, whole) = section(&a, "section1");
+        let text = format!("{}\n", whole.slice(&a).unwrap().trim_end_matches('\n'));
+        let out = s.ok("move", request.clone());
+        assert_eq!(out["commit"]["status"], "committed");
+        assert_eq!(s.read(A), format!("{}{}", &a[..whole.start], &a[whole.end..]));
+        assert_eq!(s.read(B).replacen(&format!("{text}\n"), "", 1), b);
+        let after = Document::parse(&s.read(B)).unwrap();
+        for id in ["section1", "secalias", "unitlist", "payload1", "detail01", "unittabl"] {
+            assert_eq!(
+                std::mem::discriminant(&doc.resolve(&Selector::Id { id: id.into() }).unwrap()),
+                std::mem::discriminant(&after.resolve(&Selector::Id { id: id.into() }).unwrap()),
+            );
+        }
+        assert_eq!(s.ok("move", request)["current"], "matches");
+    }
+}
+
 fn moved(s: &MoveStore, before: bool) -> Value {
     let mut request = s.section_request();
     if before {

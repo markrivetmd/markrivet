@@ -11,6 +11,38 @@ fn unit(text: &str) -> String {
     doc.target_span(target).0.slice(text).unwrap().into()
 }
 
+#[test]
+fn item_move_preserves_reference_dependent_nested_boxes() {
+    for same in [false, true] {
+        let s = MoveStore::new("tight", false);
+        let source = s.read(A).replace(
+            "- [x] **Keep.",
+            "  - [x]![ref] Nested.\n- [x] **Keep.",
+        );
+        s.put(A, &source.replace("## Action", "[ref]: /synthetic\n\n## Action"));
+        if same {
+            s.put(B, &s.read(B).replace("## Action", "[ref]: /synthetic\n\n## Action"));
+        }
+        s.refresh_fixture(A);
+        s.commit();
+        let request = s.request();
+        if !same {
+            s.refuses(request, "move_refused", Some("unit_matches"));
+            continue;
+        }
+        let before_a = s.read(A);
+        let before_b = s.read(B);
+        let text = unit(&before_a);
+        let out = s.ok("move", request.clone());
+        assert_eq!(out["commit"]["status"], "committed");
+        assert_eq!(s.read(A), before_a.replacen(&text, "", 1));
+        let after_b = s.read(B);
+        assert_eq!(after_b.replacen(&text, "", 1), before_b);
+        assert_eq!(unit(&after_b), text);
+        assert_eq!(s.ok("move", request)["current"], "matches");
+    }
+}
+
 fn assert_layout(shape: &str, crlf: bool) {
     let s = MoveStore::new(shape, crlf);
     let before_a = s.read(A);
