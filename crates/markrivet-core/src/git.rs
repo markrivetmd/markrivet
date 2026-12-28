@@ -3598,7 +3598,12 @@ fn hold_with(path: &std::path::Path, flags: i32) -> std::io::Result<File> {
     // Not `OpenOptions`: it drops the bits of `O_ACCMODE` from custom flags, and
     // musl's has `O_PATH` in it, which would leave a plain open for reading.
     let path = CString::new(path.as_os_str().as_bytes())?;
-    crate::fs::open_at(libc::AT_FDCWD, &path, libc::O_PATH | flags, 0).map(File::from)
+    loop {
+        match crate::fs::open_at(libc::AT_FDCWD, &path, libc::O_PATH | flags, 0) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            opened => return opened.map(File::from),
+        }
+    }
 }
 
 /// A path that leads through a held directory, whatever its name is now.
