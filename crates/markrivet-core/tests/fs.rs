@@ -102,7 +102,7 @@ fn documents_scope_gaps_and_strict_snapshot_policy_share_discovery() {
     assert_eq!(files, ["docs/a.md"]);
     assert!(errors.is_empty(), "{errors:?}");
     std::fs::write(dir.join("docs/.hidden.md"), "ignored").unwrap();
-    let (files, errors) = project.list_strict();
+    let (files, errors) = project.list_strict_scoped_with(&["**".into()], &WalkFaults::default());
     std::fs::remove_file(dir.join("docs/.hidden.md")).unwrap();
     assert_eq!(files, ["docs/a.md", "docs/notes.txt"]);
     assert!(errors.is_empty(), "{errors:?}");
@@ -115,7 +115,7 @@ fn documents_scope_gaps_and_strict_snapshot_policy_share_discovery() {
             .1
             .is_empty()
     );
-    let (_, errors) = project.list_strict();
+    let (_, errors) = project.list_strict_scoped_with(&["**".into()], &WalkFaults::default());
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].path.as_deref(), Some("unrelated/link"));
     assert_eq!(errors[0].code, ErrorCode::PathRejected);
@@ -135,7 +135,13 @@ fn documents_scope_gaps_and_strict_snapshot_policy_share_discovery() {
                 .1
                 .is_empty()
         );
-        assert_eq!(project.list_strict().1.len(), 1);
+        assert_eq!(
+            project
+                .list_strict_scoped_with(&["**".into()], &WalkFaults::default())
+                .1
+                .len(),
+            1
+        );
     }
     assert_eq!(
         std::fs::read(dir.join("docs/notes.txt")).unwrap(),
@@ -167,7 +173,7 @@ fn scoped_strict_walk_keeps_relevant_gaps_and_proves_unrelated_entries_outside_s
         .unwrap();
     }
     let globs = vec!["docs/*.md".into()];
-    let (files, errors) = project.list_strict_scoped(&globs);
+    let (files, errors) = project.list_strict_scoped_with(&globs, &WalkFaults::default());
     assert_eq!(files, ["docs/a.md"]);
     assert!(errors.is_empty(), "{errors:?}");
     for operation in ["directories", "entries", "types"] {
@@ -204,27 +210,39 @@ fn scoped_strict_walk_keeps_relevant_gaps_and_proves_unrelated_entries_outside_s
     );
     symlink("missing", dir.join("docs/link.md")).unwrap();
     assert_eq!(
-        project.list_strict_scoped(&globs).1[0].path.as_deref(),
+        project
+            .list_strict_scoped_with(&globs, &WalkFaults::default())
+            .1[0]
+            .path
+            .as_deref(),
         Some("docs/link.md")
     );
     std::fs::remove_file(dir.join("docs/link.md")).unwrap();
     // A symlink can conceal an entire relevant subtree, even without a Markdown suffix.
     symlink("missing", dir.join("docs/subtree")).unwrap();
-    assert!(project.list_strict_scoped(&globs).1.is_empty());
+    assert!(
+        project
+            .list_strict_scoped_with(&globs, &WalkFaults::default())
+            .1
+            .is_empty()
+    );
     assert_eq!(
-        project.list_strict_scoped(&["docs/**/*.md".into()]).1.len(),
+        project
+            .list_strict_scoped_with(&["docs/**/*.md".into()], &WalkFaults::default())
+            .1
+            .len(),
         2 // Both subtree and helper.sh could conceal matching descendants.
     );
     std::fs::remove_file(dir.join("docs/subtree")).unwrap();
     let fifo = std::ffi::CString::new(dir.join("docs/pipe.md").as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    let (_, errors) = project.list_strict_scoped(&globs);
+    let (_, errors) = project.list_strict_scoped_with(&globs, &WalkFaults::default());
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].code, markrivet_core::ErrorCode::PathRejected);
     assert_eq!(errors[0].path.as_deref(), Some("docs/pipe.md"));
     assert!(
         project
-            .list_strict()
+            .list_strict_scoped_with(&["**".into()], &WalkFaults::default())
             .1
             .iter()
             .any(|e| e.path.as_deref() == Some("docs/pipe.md"))
@@ -237,7 +255,13 @@ fn scoped_strict_walk_keeps_relevant_gaps_and_proves_unrelated_entries_outside_s
             "unknown",
         )
         .unwrap();
-        assert_eq!(project.list_strict_scoped(&globs).1.len(), 1);
+        assert_eq!(
+            project
+                .list_strict_scoped_with(&globs, &WalkFaults::default())
+                .1
+                .len(),
+            1
+        );
     }
     assert_eq!(std::fs::read(dir.join("docs/a.md")).unwrap(), b"# A\n");
     std::fs::remove_dir_all(dir).unwrap();

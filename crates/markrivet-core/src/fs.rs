@@ -685,40 +685,13 @@ impl Project {
         platform::sync_dir(dir.as_raw_fd()).map_err(fail)
     }
 
-    pub fn store_list(
-        &self,
-        sub: &str,
-        suffix: &str,
-    ) -> Result<Vec<(String, Vec<u8>)>, Diagnostic> {
-        self.store_list_bounded(sub, suffix, MAX_FILE_BYTES)
-    }
-
     /// Every regular file in `.rivet/<sub>` whose name ends in `suffix`, with
     /// its bytes, sorted by name. Empty when the directory does not exist.
-    pub(crate) fn store_list_bounded(
-        &self,
-        sub: &str,
-        suffix: &str,
-        max_bytes: u64,
-    ) -> Result<Vec<(String, Vec<u8>)>, Diagnostic> {
-        self.store_list_bounded_checked(sub, suffix, max_bytes, false)
-    }
-
     pub(crate) fn store_list_bounded_strict(
         &self,
         sub: &str,
         suffix: &str,
         max_bytes: u64,
-    ) -> Result<Vec<(String, Vec<u8>)>, Diagnostic> {
-        self.store_list_bounded_checked(sub, suffix, max_bytes, true)
-    }
-
-    fn store_list_bounded_checked(
-        &self,
-        sub: &str,
-        suffix: &str,
-        max_bytes: u64,
-        strict: bool,
     ) -> Result<Vec<(String, Vec<u8>)>, Diagnostic> {
         let shown = store_shown(Some(sub), "");
         let fail = |e: std::io::Error| io(ErrorCode::Io, &shown, e);
@@ -729,8 +702,7 @@ impl Project {
         for entry in platform::read_dir(dir.as_raw_fd()).map_err(fail)? {
             let entry = entry.map_err(fail)?;
             let native = entry.file_name();
-            if strict
-                && native.as_bytes().ends_with(suffix.as_bytes())
+            if native.as_bytes().ends_with(suffix.as_bytes())
                 && (native.as_bytes().starts_with(b".") || native.to_str().is_none())
             {
                 return Err(fail(std::io::Error::other(
@@ -751,7 +723,6 @@ impl Project {
             };
             let (bytes, _) = match read_regular(file, max_bytes) {
                 Ok(capture) => capture,
-                Err(ReadFailure::NotRegular) if !strict => continue,
                 Err(e) => {
                     return Err(e.diagnostic(
                         &shown,
@@ -1136,16 +1107,6 @@ impl Project {
         Ok(())
     }
 
-    /// Snapshot enumeration refuses symlinks and incomplete names rather than omitting inputs.
-    pub fn list_strict(&self) -> (Vec<String>, Vec<Diagnostic>) {
-        self.list_with_policy(&WalkFaults::default(), true)
-    }
-
-    /// Snapshot enumeration restricted to the complete configured namespace.
-    pub fn list_strict_scoped(&self, globs: &[String]) -> (Vec<String>, Vec<Diagnostic>) {
-        self.list_strict_scoped_with(globs, &WalkFaults::default())
-    }
-
     /// Explicit faults let coverage tests exercise unreadable paths even as root.
     pub fn list_strict_scoped_with(
         &self,
@@ -1221,19 +1182,7 @@ impl Project {
     }
 
     pub fn list_with(&self, faults: &WalkFaults) -> (Vec<String>, Vec<Diagnostic>) {
-        self.list_with_policy(faults, false)
-    }
-
-    fn list_with_policy(
-        &self,
-        faults: &WalkFaults,
-        strict: bool,
-    ) -> (Vec<String>, Vec<Diagnostic>) {
-        let globs = vec!["**".to_string()];
-        if !strict {
-            return self.documents(&globs, None, faults);
-        }
-        self.list_strict_scoped_with(&globs, faults)
+        self.documents(&["**".into()], None, faults)
     }
 
     /// Raw capture uses the same descriptor-confined document locator as writes.

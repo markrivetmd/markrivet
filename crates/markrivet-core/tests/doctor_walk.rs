@@ -329,7 +329,8 @@ fn union_walk_faults_are_partitioned_and_archive_limits_are_conservative() {
         std::fs::write(dir.join(format!("archive/{n}.md")), "archive\n").unwrap();
     }
     // Snapshot discovery keeps its uncapped whole-project namespace.
-    let (snapshot_files, errors) = project.list_strict();
+    let (snapshot_files, errors) =
+        project.list_strict_scoped_with(&["**".into()], &WalkFaults::default());
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(snapshot_files.len(), 10_003);
     assert!(snapshot_files.windows(2).all(|p| p[0] < p[1]));
