@@ -3595,11 +3595,10 @@ fn hold(path: &std::path::Path) -> std::io::Result<File> {
 
 #[cfg(target_os = "linux")]
 fn hold_with(path: &std::path::Path, flags: i32) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | flags)
-        .open(path)
+    // Not `OpenOptions`: it drops the bits of `O_ACCMODE` from custom flags, and
+    // musl's has `O_PATH` in it, which would leave a plain open for reading.
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    crate::fs::open_at(libc::AT_FDCWD, &path, libc::O_PATH | flags, 0).map(File::from)
 }
 
 /// A path that leads through a held directory, whatever its name is now.
