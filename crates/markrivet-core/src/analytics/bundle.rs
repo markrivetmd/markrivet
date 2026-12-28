@@ -11,7 +11,39 @@ const ENGINE: &str = concat!(
     "/",
     env!("RIVET_BUILD_FINGERPRINT")
 );
-const PARSER: &str = "rivet-parser-1/comrak-0.55.0/markstay-0.14.0/yaml-rust2-0.13.0";
+const PARSER: &str = "rivet-parser-1/comrak-0.55.0/markstay-0.16.2/yaml-rust2-0.13.0";
+
+#[test]
+fn parser_versions_match_the_lockfile() {
+    let lock = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"),
+    )
+    .unwrap();
+    let mut crates = Vec::new();
+    for component in PARSER.strip_prefix("rivet-parser-1/").unwrap().split('/') {
+        let (name, version) = component.rsplit_once('-').unwrap();
+        crates.push(name);
+        let versions: Vec<_> = lock
+            .split("[[package]]")
+            .filter(|package| {
+                package
+                    .lines()
+                    .any(|line| line == format!("name = {name:?}"))
+            })
+            .flat_map(|package| {
+                package
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("version = "))
+            })
+            .collect();
+        assert_eq!(
+            versions,
+            [format!("{version:?}")],
+            "{name} provenance is stale"
+        );
+    }
+    assert_eq!(crates, ["comrak", "markstay", "yaml-rust2"]);
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Export {
