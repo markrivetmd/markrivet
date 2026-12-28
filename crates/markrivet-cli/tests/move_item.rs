@@ -13,20 +13,32 @@ fn unit(text: &str) -> String {
 
 #[test]
 fn item_move_preserves_reference_dependent_nested_boxes() {
-    for same in [false, true] {
+    const DEFINITION: &str = "[ref]: /synthetic\n\n";
+    for (in_source, in_destination) in [(true, false), (false, true), (true, true), (false, false)]
+    {
         let s = MoveStore::new("tight", false);
-        let source = s.read(A).replace(
-            "- [x] **Keep.",
-            "  - [x]![ref] Nested.\n- [x] **Keep.",
-        );
-        s.put(A, &source.replace("## Action", "[ref]: /synthetic\n\n## Action"));
-        if same {
-            s.put(B, &s.read(B).replace("## Action", "[ref]: /synthetic\n\n## Action"));
+        let source = s
+            .read(A)
+            .replace("- [x] **Keep.", "  - [x]![ref] Nested.\n- [x] **Keep.");
+        s.put(A, &source);
+        if in_source {
+            s.put(
+                A,
+                &s.read(A)
+                    .replace("## Action", &format!("{DEFINITION}## Action")),
+            );
+        }
+        if in_destination {
+            s.put(
+                B,
+                &s.read(B)
+                    .replace("## Action", "[ref]: /synthetic\n\n## Action"),
+            );
         }
         s.refresh_fixture(A);
         s.commit();
         let request = s.request();
-        if !same {
+        if in_source != in_destination {
             s.refuses(request, "move_refused", Some("unit_matches"));
             continue;
         }
@@ -35,11 +47,30 @@ fn item_move_preserves_reference_dependent_nested_boxes() {
         let text = unit(&before_a);
         let out = s.ok("move", request.clone());
         assert_eq!(out["commit"]["status"], "committed");
-        assert_eq!(s.read(A), before_a.replacen(&text, "", 1));
+        let expected_a = MoveStore::literal("tight", "expected-source", false);
+        assert_eq!(
+            s.read(A),
+            if in_source {
+                expected_a.replace("## Action", &format!("{DEFINITION}## Action"))
+            } else {
+                expected_a
+            }
+        );
         let after_b = s.read(B);
-        assert_eq!(after_b.replacen(&text, "", 1), before_b);
+        assert_eq!(after_b.replacen(&format!("{text}\n"), "", 1), before_b);
         assert_eq!(unit(&after_b), text);
-        assert_eq!(s.ok("move", request)["current"], "matches");
+        assert_eq!(s.ok("move", request.clone())["current"], "matches");
+        s.put(
+            B,
+            &if in_destination {
+                after_b.replace(DEFINITION, "")
+            } else {
+                after_b.replace("## Action", &format!("{DEFINITION}## Action"))
+            },
+        );
+        let before_replay = s.snapshot();
+        assert_eq!(s.ok("move", request)["current"], "changed");
+        assert_eq!(s.snapshot(), before_replay);
     }
 }
 

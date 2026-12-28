@@ -781,11 +781,24 @@ fn a_copy_whose_tasks_would_read_differently_in_the_archive_refuses() {
         (STAYED, false, true, Some("task state")),
         ("- [x]![ref] Done.", true, false, Some("task state")),
         ("- [x]![ref] Done.", false, true, Some("task state")),
-        ("- Outer\n  - [x]![ref] Done.", true, false, Some("task state")),
-        ("- Outer\n  - [x]![ref] Done.", false, true, Some("task state")),
+        ("> - [x]![ref] Done.", true, false, Some("task state")),
+        ("> - [x]![ref] Done.", false, true, Some("task state")),
+        (
+            "- Outer\n  - [x]![ref] Done.",
+            true,
+            false,
+            Some("task state"),
+        ),
+        (
+            "- Outer\n  - [x]![ref] Done.",
+            false,
+            true,
+            Some("task state"),
+        ),
         ("- [ ]![ref] Text here.", false, true, Some("unticked task")),
         (STAYED, true, true, None),
         ("- [x]![ref] Done.", true, true, None),
+        ("> - [x]![ref] Done.", true, true, None),
         ("- Outer\n  - [x]![ref] Done.", true, true, None),
     ] {
         let s = matrix_store("section-task-context", true);
@@ -816,8 +829,24 @@ fn a_copy_whose_tasks_would_read_differently_in_the_archive_refuses() {
             unchanged(&s, "archive-copy", request, reason);
             continue;
         }
+        let source_before = read(&s.root, WIDGETS);
+        let archive_before = read(&s.root, ARCHIVE);
+        let source_doc = Document::parse(&source_before).unwrap();
         let (code, copy) = s.run("archive-copy", request.clone(), &[]);
         assert_eq!(code, 0, "{copy}");
+        assert_eq!(read(&s.root, WIDGETS), source_before);
+        let archive_after = read(&s.root, ARCHIVE);
+        assert!(archive_after.starts_with(&archive_before));
+        let archive_doc = Document::parse(&archive_after).unwrap();
+        let ids = if body == STAYED {
+            vec![id.clone(), "Checked1".into()]
+        } else {
+            vec![id.clone()]
+        };
+        assert_eq!(
+            attachments(&source_doc, &ids),
+            attachments(&archive_doc, &ids)
+        );
         // The definition leaves the archive afterwards: the source stays.
         let text = read(&s.root, ARCHIVE).replace(DEFINITION, "");
         std::fs::write(s.root.join(ARCHIVE), text).unwrap();

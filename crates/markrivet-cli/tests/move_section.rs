@@ -16,18 +16,29 @@ fn section(source: &str, id: &str) -> (usize, markrivet_core::Span) {
 
 #[test]
 fn section_move_preserves_reference_dependent_unstayed_boxes() {
-    for same in [false, true] {
+    const DEFINITION: &str = "[ref]: /synthetic\n\n";
+    for (in_source, in_destination) in [(true, false), (false, true), (true, true), (false, false)]
+    {
         let s = MoveStore::section(false);
-        s.put(A, &s.read(A)
-            .replace("## Notes", "[ref]: /synthetic\n\n## Notes")
-            .replace("  - Nested", "  - [x]![ref] Nested"));
-        if same {
-            s.put(B, &s.read(B).replace("## Notes", "[ref]: /synthetic\n\n## Notes"));
+        s.put(A, &s.read(A).replace("  - Nested", "  - [x]![ref] Nested"));
+        if in_source {
+            s.put(
+                A,
+                &s.read(A)
+                    .replace("## Notes", &format!("{DEFINITION}## Notes")),
+            );
+        }
+        if in_destination {
+            s.put(
+                B,
+                &s.read(B)
+                    .replace("## Notes", "[ref]: /synthetic\n\n## Notes"),
+            );
         }
         s.refresh_fixture(A);
         s.commit();
         let request = s.section_request();
-        if !same {
+        if in_source != in_destination {
             s.refuses(request, "move_refused", Some("unit_matches"));
             continue;
         }
@@ -38,16 +49,33 @@ fn section_move_preserves_reference_dependent_unstayed_boxes() {
         let text = format!("{}\n", whole.slice(&a).unwrap().trim_end_matches('\n'));
         let out = s.ok("move", request.clone());
         assert_eq!(out["commit"]["status"], "committed");
-        assert_eq!(s.read(A), format!("{}{}", &a[..whole.start], &a[whole.end..]));
+        assert_eq!(
+            s.read(A),
+            format!("{}{}", &a[..whole.start], &a[whole.end..])
+        );
         assert_eq!(s.read(B).replacen(&format!("{text}\n"), "", 1), b);
         let after = Document::parse(&s.read(B)).unwrap();
-        for id in ["section1", "secalias", "unitlist", "payload1", "detail01", "unittabl"] {
+        for id in [
+            "section1", "secalias", "unitlist", "payload1", "detail01", "unittabl",
+        ] {
             assert_eq!(
                 std::mem::discriminant(&doc.resolve(&Selector::Id { id: id.into() }).unwrap()),
                 std::mem::discriminant(&after.resolve(&Selector::Id { id: id.into() }).unwrap()),
             );
         }
-        assert_eq!(s.ok("move", request)["current"], "matches");
+        assert_eq!(s.ok("move", request.clone())["current"], "matches");
+        s.put(
+            B,
+            &if in_destination {
+                s.read(B).replace(DEFINITION, "")
+            } else {
+                s.read(B)
+                    .replace("## Notes", &format!("{DEFINITION}## Notes"))
+            },
+        );
+        let before_replay = s.snapshot();
+        assert_eq!(s.ok("move", request)["current"], "changed");
+        assert_eq!(s.snapshot(), before_replay);
     }
 }
 
