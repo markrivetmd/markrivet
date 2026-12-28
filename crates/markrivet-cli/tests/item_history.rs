@@ -306,6 +306,23 @@ fn history_deleted_file_and_literal_strange_path() {
 }
 
 #[test]
+fn history_rename_away_and_back_stays_on_the_literal_path() {
+    let s = Store::new("history-rename-return");
+    s.commit(A);
+    s.git(&["mv", PATH, "elsewhere.md"]);
+    s.git(&["commit", "-qm", "rename away"]);
+    assert_eq!(events(&s.log()), ["deletion", "appearance"]);
+    s.git(&["mv", "elsewhere.md", PATH]);
+    s.git(&["commit", "-qm", "rename back"]);
+    let fast = s.log();
+    let slow = s.log_at(PATH, &[("RIVET_TEST_HISTORY_LEGACY", "1".into())]);
+    assert_eq!(events(&fast), ["reappearance", "deletion", "appearance"]);
+    assert_eq!(fast["transitions"], slow["transitions"]);
+    assert_eq!(fast["coverage"]["complete"], true);
+    assert_eq!(slow["coverage"]["complete"], true);
+}
+
+#[test]
 fn history_unborn_detached_dirty_index_and_no_current_schema() {
     let s = Store::new("history-eligibility");
     let unborn = s.log();
