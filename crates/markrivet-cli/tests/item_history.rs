@@ -1049,7 +1049,8 @@ os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
 
 #[test]
 fn history_raw_walk_bound_is_incomplete_and_restore_refuses() {
-    let (s, _, mut request) = Store::restoration("history-raw-limit", A, &A.replace("first", "second"));
+    let (s, _, mut request) =
+        Store::restoration("history-raw-limit", A, &A.replace("first", "second"));
     s.import_versions(12, "unrelated", &["one", "two"]);
     request["preview"] = json!(true);
     let limit = ("RIVET_TEST_HISTORY_WALK_COMMITS", "8".into());
