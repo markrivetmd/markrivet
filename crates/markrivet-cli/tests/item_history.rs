@@ -1133,6 +1133,33 @@ fn stale_tip_selection_keeps_the_head_prefix_file_charge() {
 }
 
 #[test]
+fn restore_can_prove_locally_available_parents_beyond_a_shallow_walk() {
+    let (s, old, mut request) = Store::restoration(
+        "history-shallow-local-parents",
+        A,
+        &A.replace("first", "second"),
+    );
+    // A shallow boundary hides the parent from rev-list without deleting its
+    // locally available object. Restoration can still prove that raw link.
+    std::fs::write(
+        s.root.join(".git/shallow"),
+        format!("{}\n", request["history_tip"].as_str().unwrap()),
+    )
+    .unwrap();
+    request["preview"] = json!(true);
+    let before = snapshot(&s.root);
+    for explicit in [true, false] {
+        if !explicit {
+            request.as_object_mut().unwrap().remove("rev");
+        }
+        let (code, out) = s.restore(&request);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out["resolved_rev"], old);
+        assert_unchanged(&s.root, &before);
+    }
+}
+
+#[test]
 fn history_file_change_bound_is_incomplete_and_cannot_restore_through_it() {
     let changed = A.replace("first", "second");
     let (s, old, mut request) = Store::restoration("history-relevant-limit", A, &changed);

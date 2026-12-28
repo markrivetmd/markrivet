@@ -342,6 +342,12 @@ impl Reader {
 }
 
 impl Reader {
+    fn fall_back_to_headers(&mut self) {
+        self.conservative = true;
+        self.raw_fallback = true;
+        self.next_page = None;
+    }
+
     fn check_commit(&self, oid: &str) -> Result<(), Failure> {
         if let Some(&(raw, changes)) = self.depths.get(oid) {
             if self.conservative && raw > max_commits()
@@ -372,9 +378,7 @@ impl Reader {
                 // Keep the readable prefix, then use raw headers conservatively.
                 // Do not retry or reset the shared received-byte allowance.
                 note(&mut self.coverage, reason);
-                self.conservative = true;
-                self.raw_fallback = true;
-                self.next_page = None;
+                self.fall_back_to_headers();
                 self.append_raw(tip);
                 return Ok(());
             }
@@ -963,6 +967,15 @@ impl Reader {
             let expected = self.order.get(index + 1).or(self.next_page.as_ref());
             if expected.is_some() && parent.as_ref() != expected {
                 return Err(Failure::Gap("invalid_history_walk"));
+            }
+            if expected.is_none() && parent.is_some() {
+                // A shallow walk can hide parents whose raw objects remain
+                // readable. Preserve their bounded restore proof without
+                // assuming the unproven file interval is unchanged.
+                if self.command(&["rev-parse", "--is-shallow-repository"], 64)? != b"true\n" {
+                    return Err(Failure::Gap("invalid_history_walk"));
+                }
+                self.fall_back_to_headers();
             }
         }
         Ok(parent)

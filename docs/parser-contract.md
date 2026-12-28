@@ -906,6 +906,8 @@ walk fails, traversal conservatively counts all raw commits from the tip toward
 the 10,000 cutoff and stops immediately if already past it; unproven intervals
 never share snapshots. Restore proofs stop at their required endpoint, and
 cached verified intervals retain both raw and file-changing depths.
+A locally available parent beyond a shallow walk can still supply a bounded
+raw-header restore proof, without making discovery complete.
 Discovery does not stop at an item's
 first observed appearance, since older incarnations may exist.
 
