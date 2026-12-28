@@ -5887,12 +5887,19 @@ fn filling_an_empty_last_label_and_adding_labels_matches_separate_writes() {
                                 read(&root, LABELLED),
                                 "combined and sequential bytes, including digests"
                             );
-                            let (code, out) =
-                                labelled_set(&root, json!({"gate":42, "waits":"changed"}));
+                            std::fs::write(root.join(LABELLED), &source).unwrap();
+                            let (code, out) = labelled_set(
+                                &root,
+                                json!({"gate":"filled\n**Waits**: injected", "waits":"w"}),
+                            );
                             assert_eq!(code, 2, "{out}");
+                            if multiline {
+                                let message = out["error"]["message"].as_str().unwrap();
+                                assert!(message.contains("would not read back as asked"), "{out}");
+                            }
                             assert_eq!(
                                 read(&root, LABELLED),
-                                together,
+                                source,
                                 "refusal preserves every byte"
                             );
                         }
