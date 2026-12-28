@@ -191,6 +191,7 @@ struct Reader {
     file_offset: usize,
     conservative: bool,
     raw_fallback: bool,
+    restoring: bool,
     aliases: BTreeMap<String, String>,
     snapshots: BTreeMap<String, Snapshot>,
     coverage: Coverage,
@@ -350,7 +351,9 @@ impl Reader {
 
     fn check_commit(&self, oid: &str) -> Result<(), Failure> {
         if let Some(&(raw, changes)) = self.depths.get(oid) {
-            if self.conservative && raw > max_commits()
+            // Earlier proven pages can have fewer changes than raw commits.
+            // After a path failure, the entire raw depth still limits traversal.
+            if (self.conservative && raw > max_commits())
                 || self.file_offset + changes > max_commits()
             {
                 return Err(Failure::Limit("commits"));
@@ -375,7 +378,11 @@ impl Reader {
         let bytes = match walk {
             Ok(bytes) => bytes,
             Err(Failure::Gap(reason)) => {
-                // Keep the readable prefix, then use raw headers conservatively.
+                if self.restoring && reason != "missing_object" {
+                    return Err(Failure::Gap(reason));
+                }
+                // Reads retain completed pages and at most this page's tip.
+                // Restore can follow available raw headers past missing objects.
                 // Do not retry or reset the shared received-byte allowance.
                 note(&mut self.coverage, reason);
                 self.fall_back_to_headers();
@@ -489,7 +496,7 @@ impl Reader {
         self.check_commit(oid)
     }
 
-    fn seed(&mut self, tip: &str, path: &str) -> Result<(), Failure> {
+    fn seed(&mut self, tip: &str, path: &str, restoring: bool) -> Result<(), Failure> {
         self.order.clear();
         self.aliases.clear();
         self.depths.clear();
@@ -499,11 +506,12 @@ impl Reader {
         self.file_offset = 0;
         self.conservative = false;
         self.raw_fallback = false;
+        self.restoring = restoring;
         self.page(tip)
     }
 
     fn seed_restore(&mut self, tip: &str, path: &str) -> Result<(), Diagnostic> {
-        self.seed(tip, path).map_err(failure)
+        self.seed(tip, path, true).map_err(failure)
     }
 
     /// Batch only bounded commit objects, probing sizes before receiving bodies.
@@ -734,6 +742,7 @@ fn reader(project: &Project, budget: Arc<ReadBudget>) -> Result<(Reader, Repo), 
             file_offset: 0,
             conservative: false,
             raw_fallback: false,
+            restoring: false,
             aliases: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             coverage: Coverage::default(),
@@ -1453,6 +1462,7 @@ pub fn item_log(
             file_offset: 0,
             conservative: false,
             raw_fallback: false,
+            restoring: false,
             aliases: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             coverage,
@@ -1587,7 +1597,7 @@ fn read_history(
 ) -> Result<(), Failure> {
     let shallow = reader.command(&["rev-parse", "--is-shallow-repository"], 64)?;
     reader.coverage.shallow = shallow == b"true\n";
-    reader.seed(tip, path)?;
+    reader.seed(tip, path, false)?;
     // The full escaped envelope, including branch metadata, was charged before rows.
     let mut compact = envelope.0 + ENVELOPE_RESERVE;
     let mut pretty = envelope.1 + ENVELOPE_RESERVE;

@@ -1063,7 +1063,8 @@ fn recent_restore_pages_do_not_receive_the_unneeded_old_tail() {
     let request = json!({"path":PATH,"collection":"actions","id":ID,
         "history_tip":log["history_tip"],"guard":log["restore_guard"],"rev":old,"preview":true});
     // Both selection and the HEAD-to-tip proof must stop near the tip under
-    // one received-byte budget, even with a long readable older tail.
+    // one received-byte budget, even with a long readable older tail. An eager
+    // 20,000-OID walk alone exceeds this allowance; paging must avoid that list.
     s.git(&["commit", "--allow-empty", "-qm", "new head"]);
     let mut env = s.env();
     env.push(("RIVET_TEST_HISTORY_BYTES", "65536".into()));
@@ -1076,33 +1077,127 @@ fn recent_restore_pages_do_not_receive_the_unneeded_old_tail() {
 
 #[test]
 fn history_path_walk_failure_uses_the_conservative_raw_cutoff() {
-    let (s, _, mut request) =
-        Store::restoration("history-path-failure", A, &A.replace("first", "second"));
-    s.import_versions(12, "unrelated", &["one", "two"]);
-    let shim = s.script(
-        r#"
+    for (fail_page, limit, tail) in [(1, 8, 12), (2, 300, 400)] {
+        let (s, _, mut request) = Store::restoration(
+            &format!("history-path-failure-{fail_page}"),
+            A,
+            &A.replace("first", "second"),
+        );
+        s.import_versions(tail, "unrelated", &["one", "two"]);
+        let calls = s.home.join("path-walk-count");
+        let shim = s.script(&format!(
+            r#"
 if 'rev-list' in sys.argv and '--' in sys.argv:
-    sys.exit(1)
+    count = int(open({calls:?}).read()) if os.path.exists({calls:?}) else 0
+    with open({calls:?}, 'w') as f: f.write(str(count + 1))
+    if count + 1 >= {fail_page}: sys.exit(1)
 os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
 "#,
-    );
-    let mut env = s.env();
-    env.extend([
-        ("RIVET_TEST_GIT", shim.clone()),
-        ("RIVET_TEST_HISTORY_COMMITS", "8".into()),
-    ]);
-    let log = s.log_at(PATH, &env);
-    assert_eq!(log["coverage"]["boundary"], "commits", "{log}");
-    assert_eq!(log["coverage"]["commits_scanned"], 8);
-    assert_eq!(log["coverage"]["complete"], false);
-    request["history_tip"] = log["history_tip"].clone();
-    request["guard"] = log["restore_guard"].clone();
-    request["preview"] = json!(true);
-    let before = snapshot(&s.root);
-    let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
-    assert_eq!(code, 2, "{out}");
-    assert_eq!(out["error"]["code"], "history_resource_limit");
-    assert_unchanged(&s.root, &before);
+            calls = calls.to_str().unwrap()
+        ));
+        let mut env = s.env();
+        env.extend([
+            ("RIVET_TEST_GIT", shim),
+            ("RIVET_TEST_HISTORY_COMMITS", limit.to_string()),
+        ]);
+        let log = s.log_at(PATH, &env);
+        assert_eq!(log["coverage"]["boundary"], "commits", "{log}");
+        assert_eq!(log["coverage"]["commits_scanned"], limit);
+        assert_eq!(log["coverage"]["complete"], false);
+        assert_eq!(
+            std::fs::read_to_string(&calls).unwrap(),
+            fail_page.to_string()
+        );
+        request["history_tip"] = log["history_tip"].clone();
+        request["guard"] = log["restore_guard"].clone();
+        request["preview"] = json!(true);
+        std::fs::write(&calls, "0").unwrap();
+        let before = snapshot(&s.root);
+        let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "history_resource_limit");
+        assert!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+                >= fail_page
+        );
+        assert_unchanged(&s.root, &before);
+    }
+}
+
+#[test]
+fn page_boundary_item_changes_match_the_unaliased_walk() {
+    let s = Store::new("history-page-boundary-parity");
+    s.commit(A);
+    s.import_versions(260, PATH, &[A, &A.replace("first", "second")]);
+    let paged = s.log();
+    let legacy = s.log_at(PATH, &[("RIVET_TEST_HISTORY_LEGACY", "1".into())]);
+    assert_eq!(paged["transitions"], legacy["transitions"]);
+    for field in [
+        "complete",
+        "root_reached",
+        "shallow",
+        "commits_scanned",
+        "distinct_blobs",
+        "boundary",
+        "diagnostics",
+    ] {
+        assert_eq!(
+            paged["coverage"][field], legacy["coverage"][field],
+            "{field}"
+        );
+    }
+    assert_eq!(paged["coverage"]["complete"], true);
+    assert_eq!(paged["coverage"]["commits_scanned"], 261);
+}
+
+#[test]
+fn restore_raw_page_deadlines_refuse_at_seed_and_during_selection() {
+    for fail_page in [1, 2] {
+        let (s, _, mut request) = Store::restoration(
+            &format!("history-restore-deadline-{fail_page}"),
+            A,
+            &A.replace("first", "second"),
+        );
+        if fail_page == 2 {
+            s.import_versions(260, "unrelated", &["one", "two"]);
+            let log = s.log();
+            request["history_tip"] = log["history_tip"].clone();
+            request["guard"] = log["restore_guard"].clone();
+            request.as_object_mut().unwrap().remove("rev");
+        }
+        request["preview"] = json!(true);
+        let calls = s.home.join("raw-walk-count");
+        let shim = s.script(&format!(
+            r#"
+if 'rev-list' in sys.argv and '--' not in sys.argv:
+    count = int(open({calls:?}).read()) if os.path.exists({calls:?}) else 0
+    with open({calls:?}, 'w') as f: f.write(str(count + 1))
+    if count + 1 >= {fail_page}: time.sleep(60)
+os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
+"#,
+            calls = calls.to_str().unwrap()
+        ));
+        let mut env = s.env();
+        env.extend([
+            ("RIVET_TEST_GIT", shim),
+            ("RIVET_TEST_GIT_DEADLINE_MS", SHIM_DEADLINE_MS.into()),
+        ]);
+        let before = snapshot(&s.root);
+        let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "history_gap");
+        assert_eq!(out["error"]["message"], "git_deadline");
+        // The unlocked refusal is advisory; the transaction retry must refuse the
+        // continuing fault too, while sharing the original request's budget.
+        assert_eq!(
+            std::fs::read_to_string(&calls).unwrap(),
+            (fail_page + 1).to_string()
+        );
+        assert_unchanged(&s.root, &before);
+    }
 }
 
 #[test]

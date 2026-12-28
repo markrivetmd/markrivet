@@ -2876,8 +2876,9 @@ first-parent commits, including commits that leave the file unchanged. Every
 inspected commit's raw metadata and first-parent link are still checked.
 The cutoffs are `commits` and `walk_commits`, respectively. Traversal reads bounded
 pages on demand, retaining readable recent history if an older page fails. If
-Git cannot prove an interval, traversal uses a conservative 10,000 raw-commit
-cutoff from the tip (or stops at once if already past it).
+a path query fails, traversal uses a conservative 10,000 raw-commit cutoff from
+the tip (or stops at once if already past it). A failed raw page retains completed
+pages and at most its first readable commit; the result remains incomplete.
 The other limits are 1,000 distinct document blobs,
 8 MiB per blob, 64 MiB decoded document bytes, 256 KiB per commit's metadata,
 64 MiB total received Git stdout/stderr, 64 MiB retained history details and
@@ -2938,7 +2939,13 @@ changes, location changes and incarnation boundaries use `history_gap`,
 `history_location_changed` and `history_lineage_boundary`
 diagnostics. An absent target is never recreated. No default yields
 `history_no_previous_version`. Budget cutoffs refuse `history_resource_limit`,
-never select from partial evidence.
+never select from partial evidence. The 10,000 file-change allowance covers HEAD
+through the selected source, including cached ancestry; the HEAD-to-tip and
+tip-to-source raw proofs have separate bounds. Raw-walk deadlines and runner
+failures are `history_gap` preparation errors; the transaction retry can recheck them.
+Available raw headers may still prove a newer
+interval before a missing object, or beyond a shallow walk, under the conservative
+10,000 raw-commit cutoff.
 
 With `preview: true`, the response includes `resolved_rev`, selected `content`,
 `history_tip`, `restore_guard`, and `current`/`selected` objects. Each contains

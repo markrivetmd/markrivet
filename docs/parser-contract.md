@@ -899,7 +899,8 @@ before history access, and history Git children set `GIT_NO_LAZY_FETCH=1`.
 Raw commit IDs are read in bounded pages on demand. Each page uses a
 literal-path Git diff walk bounded by the same raw interval to identify unchanged
 file snapshots, which share observations. Commit metadata is size-probed and
-read in bounded batches. A later page failure preserves earlier readable rows. Only
+read in bounded batches. A failed raw page preserves completed pages and at most
+its first readable commit; discovery remains incomplete. Only
 file-changing commits count toward the 10,000 limit; every traversed commit
 counts toward the raw-walk limit and has its raw metadata validated. If the path
 walk fails, traversal conservatively counts all raw commits from the tip toward
@@ -907,7 +908,10 @@ the 10,000 cutoff and stops immediately if already past it; unproven intervals
 never share snapshots. Restore proofs stop at their required endpoint, and
 cached verified intervals retain both raw and file-changing depths.
 A locally available parent beyond a shallow walk can still supply a bounded
-raw-header restore proof, without making discovery complete.
+raw-header restore proof, without making discovery complete. Restoration tolerates
+only missing-object failures of raw page queries; deadlines and runner failures
+propagate to its preparation caller, including on later pages. The existing
+transaction retry can recheck an advisory preparation refusal.
 Discovery does not stop at an item's
 first observed appearance, since older incarnations may exist.
 
