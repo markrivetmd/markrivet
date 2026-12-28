@@ -886,8 +886,9 @@ It has no `new` or `allow_drop` field and follows the section for its revision.
 ## Item history reads
 
 `history::item_log` pins HEAD once and reads literal file entries through the
-held-root Git runner. It walks at most 10,000 commits of the first-parent
-integration chain, using one extra traversal entry to detect cutoff. Raw
+held-root Git runner. It inspects at most 10,000 file-changing commits within
+at most 1,000,000 commits of the first-parent integration chain, using one extra
+traversal entry to detect each cutoff (`commits` or `walk_commits`). Raw
 commit headers establish the actual first parent and distinguish real roots
 from shallow/missing-parent boundaries. Missing parents never supply a known
 absent predecessor. Raw blob reads accept only regular-file modes and probe
@@ -896,9 +897,11 @@ root. Replace objects are disabled. Partial/promisor repositories are refused
 before history access, and history Git children set `GIT_NO_LAZY_FETCH=1`.
 
 Commit metadata is size-probed and read in bounded batches. A literal-path Git
-diff walk over the same integration interval identifies unchanged file snapshots,
-which share observations. Every traversed commit still counts toward the commit
-limit and has its raw metadata validated; discovery does not stop at an item's
+diff walk identifies unchanged file snapshots, which share observations. Only
+file-changing commits count toward the 10,000 limit; every traversed commit
+counts toward the raw-walk limit and has its raw metadata validated. If the path
+walk fails, traversal keeps a 10,000 raw-commit cutoff without sharing snapshots.
+Discovery does not stop at an item's
 first observed appearance, since older incarnations may exist.
 
 Each distinct document blob is parsed once per request with `Document::parse`.
@@ -919,7 +922,8 @@ pipes and kills/reaps the guarded process group. Existing Git callers retain
 their invocation behavior. Repository inspection shares the same request-wide
 received-byte budget as object reads.
 
-The independent limits are 10,000 commits, 1,000 distinct blobs, 8 MiB per
+The independent limits are 10,000 file-changing commits, 1,000,000 raw
+first-parent commits, 1,000 distinct blobs, 8 MiB per
 blob, 64 MiB cumulative decoded documents, 256 KiB commit metadata, 64 MiB
 received stdout/stderr, 64 MiB retained details, and 64 MiB complete serialized
 response in either CLI format. Before a response row retains another reference

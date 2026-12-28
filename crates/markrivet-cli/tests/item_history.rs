@@ -51,6 +51,40 @@ impl Store {
         self.git(&["commit", "-qm", message]);
         self.git(&["rev-parse", "HEAD"])
     }
+    /// Pack a long synthetic first-parent history without one process per commit.
+    fn import_versions(&self, count: usize, path: &str, versions: &[&str]) {
+        let parent = self.git(&["rev-parse", "HEAD"]);
+        let mut input = Vec::new();
+        for n in 0..count {
+            let content = versions[n % versions.len()];
+            writeln!(input, "commit refs/heads/main").unwrap();
+            writeln!(
+                input,
+                "committer Synthetic Tester <tester@example.invalid> 1700000000 +0000"
+            )
+            .unwrap();
+            writeln!(input, "data 8\nsnapshot").unwrap();
+            if n == 0 {
+                writeln!(input, "from {parent}").unwrap();
+            }
+            writeln!(input, "M 100644 inline {path}\ndata {}", content.len()).unwrap();
+            input.extend_from_slice(content.as_bytes());
+            input.extend_from_slice(b"\n\n");
+        }
+        let mut child = git_command(&self.root, &self.home, &["fast-import", "--quiet"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        self.git(&["reset", "--hard", "-q"]);
+    }
     fn env(&self) -> Vec<(&'static str, String)> {
         vec![
             ("HOME", self.home.display().to_string()),
@@ -916,6 +950,127 @@ fn revert_documented_example_preserves_bytes_and_attachment() {
     assert!(message.contains(&old));
     assert!(!message.contains("Rivet-Delete:"));
     assert!(message.contains("Rivet-Op:"));
+}
+
+#[test]
+fn history_and_restore_cross_more_than_ten_thousand_unrelated_commits() {
+    let changed = A.replace("first", "second");
+    let (s, old, stale_tip_request) = Store::restoration("history-long-unrelated", A, &changed);
+    s.import_versions(10_101, "unrelated", &["one", "two"]);
+    let log = s.log();
+    assert_eq!(log["coverage"]["complete"], true, "{log}");
+    assert_eq!(log["coverage"]["commits_scanned"], 10_103);
+    assert_eq!(events(&log), ["content_update", "appearance"]);
+
+    // A supplied tip that is far behind HEAD still needs the full raw chain proof.
+    let mut preview = stale_tip_request.clone();
+    preview["preview"] = json!(true);
+    let before = snapshot(&s.root);
+    let (code, out) = s.restore(&preview);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["resolved_rev"], old);
+    assert_unchanged(&s.root, &before);
+
+    // Both explicit and default selection cross the unrelated interval too.
+    preview["history_tip"] = log["history_tip"].clone();
+    preview["guard"] = log["restore_guard"].clone();
+    preview.as_object_mut().unwrap().remove("rev");
+    let (code, out) = s.restore(&preview);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["resolved_rev"], old);
+    assert_unchanged(&s.root, &before);
+    preview["preview"] = json!(false);
+    preview["rev"] = json!(old);
+    let (code, out) = s.restore(&preview);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["commit"]["status"], "committed");
+    let source = read(&s.root, PATH);
+    let doc = markrivet_core::Document::parse(&source).unwrap();
+    let target = doc
+        .resolve(&markrivet_core::Selector::Id { id: ID.into() })
+        .unwrap();
+    let markrivet_core::document::Target::Item { list, item } = target else {
+        panic!()
+    };
+    assert_eq!(doc.item_content(list, item), "[ ] first");
+    let span = doc.markers[doc.lists[list].items[item].markers[0]]
+        .lexical
+        .span;
+    assert_eq!(
+        source,
+        A.replace(
+            "<!-- stay:abcdefgh subhash=sha256:000000000000 -->",
+            &source[span.start..span.end]
+        )
+    );
+}
+
+#[test]
+fn history_file_change_bound_is_incomplete_and_cannot_restore_through_it() {
+    let changed = A.replace("first", "second");
+    let (s, old, mut request) = Store::restoration("history-relevant-limit", A, &changed);
+    let left = changed.replace("sibling", "left");
+    let right = changed.replace("sibling", "right");
+    // Exactly 10,001 relevant commits: root itself must be the cutoff.
+    s.import_versions(9_999, PATH, &[&left, &right]);
+    let log = s.log();
+    assert_eq!(log["coverage"]["complete"], false, "{log}");
+    assert_eq!(log["coverage"]["boundary"], "commits");
+    assert_eq!(log["coverage"]["commits_scanned"], 10_000);
+    assert_eq!(log["coverage"]["root_reached"], false);
+    assert_eq!(events(&log), ["content_update"]);
+    request["history_tip"] = log["history_tip"].clone();
+    request["guard"] = log["restore_guard"].clone();
+    request["rev"] = json!(old);
+    s.refuses(&request, "history_resource_limit");
+    request.as_object_mut().unwrap().remove("rev");
+    s.refuses(&request, "history_resource_limit");
+}
+
+#[test]
+fn long_history_still_checks_every_raw_first_parent_link() {
+    let s = Store::new("history-long-parent-proof");
+    s.commit(A);
+    s.import_versions(10_101, "unrelated", &["one", "two"]);
+    let shim = s.script(
+        r#"
+if 'rev-list' in sys.argv and '--' not in sys.argv:
+    p = subprocess.run(['/usr/bin/git'] + sys.argv[1:], capture_output=True)
+    lines = p.stdout.splitlines(keepends=True)
+    sys.stdout.buffer.write(b''.join(lines[:10001] + lines[10002:]))
+    sys.exit(p.returncode)
+os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
+"#,
+    );
+    let log = s.log_at(PATH, &[("RIVET_TEST_GIT", shim)]);
+    assert_eq!(log["coverage"]["complete"], false, "{log}");
+    assert_eq!(log["coverage"]["boundary"], "invalid_history_walk");
+}
+
+#[test]
+fn history_raw_walk_bound_is_incomplete_and_restore_refuses() {
+    let (s, _, mut request) = Store::restoration("history-raw-limit", A, &A.replace("first", "second"));
+    s.import_versions(12, "unrelated", &["one", "two"]);
+    request["preview"] = json!(true);
+    let limit = ("RIVET_TEST_HISTORY_WALK_COMMITS", "8".into());
+    let log = s.log_at(PATH, std::slice::from_ref(&limit));
+    assert_eq!(log["coverage"]["complete"], false, "{log}");
+    assert_eq!(log["coverage"]["boundary"], "walk_commits");
+    assert_eq!(log["coverage"]["commits_scanned"], 8);
+    request["history_tip"] = log["history_tip"].clone();
+    request["guard"] = log["restore_guard"].clone();
+    let before = snapshot(&s.root);
+    for explicit in [true, false] {
+        if !explicit {
+            request.as_object_mut().unwrap().remove("rev");
+        }
+        let mut env = s.env();
+        env.push(limit.clone());
+        let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "history_resource_limit", "{out}");
+        assert_unchanged(&s.root, &before);
+    }
 }
 
 #[test]
