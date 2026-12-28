@@ -1201,7 +1201,7 @@ os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
 }
 
 #[test]
-fn restore_raw_page_runner_failure_retries_and_can_select() {
+fn restore_runner_failure_after_a_raw_page_retries_and_can_select() {
     let (s, old, request) = Store::restoration(
         "history-restore-runner-retry",
         A,
@@ -1323,6 +1323,45 @@ fn restore_can_prove_locally_available_parents_beyond_a_shallow_walk() {
         assert_eq!(out["resolved_rev"], old);
         assert_unchanged(&s.root, &before);
     }
+}
+
+#[test]
+fn restore_refusal_after_a_shallow_header_fallback_still_retries() {
+    let (s, _, mut request) = Store::restoration(
+        "history-refusal-shallow-retry",
+        A,
+        &A.replace("first", "second"),
+    );
+    std::fs::write(
+        s.root.join(".git/shallow"),
+        format!("{}\n", request["history_tip"].as_str().unwrap()),
+    )
+    .unwrap();
+    request["rev"] = json!(s.git(&["commit-tree", "HEAD^{tree}", "-m", "side snapshot"]));
+    request["preview"] = json!(true);
+    let calls = s.home.join("raw-walk-count");
+    let shim = s.script(&format!(
+        r#"
+if 'rev-list' in sys.argv and '--' not in sys.argv:
+    count = int(open({calls:?}).read()) if os.path.exists({calls:?}) else 0
+    with open({calls:?}, 'w') as f: f.write(str(count + 1))
+os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
+"#,
+        calls = calls.to_str().unwrap()
+    ));
+    let mut env = s.env();
+    env.push(("RIVET_TEST_GIT", shim));
+    let before = snapshot(&s.root);
+    let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(
+        out["error"]["code"], "history_revision_unreachable",
+        "{out}"
+    );
+    // Every Git call succeeds. Only the shallow-header fallback marks this
+    // refusal as requiring a retry, rather than reusing its immutable result.
+    assert_eq!(std::fs::read_to_string(calls).unwrap(), "2");
+    assert_unchanged(&s.root, &before);
 }
 
 #[test]

@@ -7153,6 +7153,12 @@ fn history_same_item_stale_guard() {
     assert_eq!(read(&s.root, WIDGETS), before);
 }
 
+fn history_raw_walks(log: &str) -> usize {
+    log.lines()
+        .filter(|l| l.contains("rev-list --first-parent --max-count="))
+        .count()
+}
+
 #[test]
 fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
     for case in [
@@ -7172,13 +7178,8 @@ fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
         let child = s.spawn("revert-item", &request, &[pause.env(), logging]);
         let child = pause.wait_for(child);
         let calls = || std::fs::read_to_string(&log_path).unwrap();
-        let raw_walks = |log: &str| {
-            log.lines()
-                .filter(|l| l.contains("rev-list --first-parent --max-count="))
-                .count()
-        };
         let initial = calls();
-        assert_eq!(raw_walks(&initial), 1, "{initial}");
+        assert_eq!(history_raw_walks(&initial), 1, "{initial}");
         match case {
             "target" => {
                 let (code, out) = s.set(&id, "[ ] **Winner.** Fresh.", &[]);
@@ -7242,8 +7243,8 @@ fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
         let final_calls = calls();
         if case == "same" {
             assert_eq!(
-                raw_walks(&final_calls),
-                raw_walks(&initial),
+                history_raw_walks(&final_calls),
+                history_raw_walks(&initial),
                 "{final_calls}"
             );
             assert_eq!(
@@ -7256,7 +7257,7 @@ fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
             );
         } else if matches!(case, "head" | "sibling" | "config") {
             assert!(
-                raw_walks(&final_calls) > raw_walks(&initial),
+                history_raw_walks(&final_calls) > history_raw_walks(&initial),
                 "{case} must fully retry: {final_calls}"
             );
         }
@@ -7264,6 +7265,56 @@ fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
         assert_eq!(s.head(), head, "{case}");
         assert_eq!(s.records(), records, "{case}");
         assert_eq!(s.receipts(), receipts, "{case}");
+    }
+}
+
+#[test]
+fn history_refusal_reuses_history_changed_facts() {
+    for committed in [true, false] {
+        let (s, id, mut request) =
+            Store::history_fixture(&format!("history-refusal-changed-{committed}"), "refuse");
+        let message = if committed {
+            let (code, out) = s.set(&id, "[ ] **Transient.** Different.", &[]);
+            assert_eq!(code, 0, "{out}");
+            let (code, out) = s.set(&id, "[x] **Ship.** Current content.", &[]);
+            assert_eq!(code, 0, "{out}");
+            "the target changed after the supplied history tip"
+        } else {
+            let text = read(&s.root, WIDGETS).replace("Current content.", "Live content.");
+            std::fs::write(s.root.join(WIDGETS), text).unwrap();
+            request = s.history_request(&id, None);
+            "default requires live content to match the supplied tip"
+        };
+        let before = read(&s.root, WIDGETS);
+        let head = s.head();
+        let receipts = s.receipts();
+        let records = s.records();
+        let log_path = s.home.join("refusal-git.log");
+        let pause = Pause::new(&s.root, "restore_selected");
+        let child = pause.wait_for(s.spawn(
+            "revert-item",
+            &request,
+            &[pause.env(), s.logging("refusal-git")],
+        ));
+        let initial = std::fs::read_to_string(&log_path).unwrap();
+        assert!(history_raw_walks(&initial) > 0, "{initial}");
+        // Both the committed change-back and the default/live-content mismatch
+        // are proven against these inputs. Nothing changes before locked retry.
+        pause.release();
+        let (code, out) = finish(child);
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "history_changed", "{out}");
+        assert_eq!(out["error"]["message"], message);
+        let final_calls = std::fs::read_to_string(log_path).unwrap();
+        assert_eq!(
+            history_raw_walks(&final_calls),
+            history_raw_walks(&initial),
+            "{final_calls}"
+        );
+        assert_eq!(read(&s.root, WIDGETS), before);
+        assert_eq!(s.head(), head);
+        assert_eq!(s.receipts(), receipts);
+        assert_eq!(s.records(), records);
     }
 }
 

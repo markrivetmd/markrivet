@@ -1166,6 +1166,7 @@ pub(crate) fn prepare(
         let immutable = matches!(
             diagnostic.code,
             ErrorCode::HistoryRevisionUnreachable
+                | ErrorCode::HistoryChanged
                 | ErrorCode::HistoryNoPreviousVersion
                 | ErrorCode::HistoryLineageBoundary
                 | ErrorCode::HistoryLocationChanged
