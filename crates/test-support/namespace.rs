@@ -13,7 +13,7 @@ pub fn command(script: &str, args: &[&Path]) -> Command {
 }
 
 /// Whether this host lets a namespace bind-mount `dir`. Where it does not, say
-/// that the test is skipped.
+/// that the test is skipped, or fail when CI requires namespace coverage.
 pub fn binds(dir: &Path) -> bool {
     let probe = command(r#"mount --bind "$1" "$1""#, &[dir])
         .stdin(Stdio::null())
@@ -23,6 +23,9 @@ pub fn binds(dir: &Path) -> bool {
         Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
         Err(error) => error.to_string(),
     };
+    if std::env::var_os("RIVET_TEST_REQUIRE_USERNS").is_some() {
+        panic!("bind mount in a user namespace required by RIVET_TEST_REQUIRE_USERNS: {refused}");
+    }
     eprintln!("skipped: no bind mount in a user namespace here: {refused}");
     false
 }

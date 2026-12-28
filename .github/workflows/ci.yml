@@ -18,7 +18,14 @@ concurrency:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    env:
+      RIVET_TEST_REQUIRE_USERNS: "1"
     steps:
+      - name: Allow user namespaces for bind-mount tests
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Pinned to the toolchain the local gates and installs build with, so a new
       # clippy lint arrives with a deliberate bump instead of reddening master unread.
@@ -65,7 +72,14 @@ jobs:
 
   musl:
     runs-on: ubuntu-latest
+    env:
+      RIVET_TEST_REQUIRE_USERNS: "1"
     steps:
+      - name: Allow user namespaces for bind-mount tests
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
