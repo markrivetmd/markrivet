@@ -802,7 +802,8 @@ operations all use one shared 64 MiB read budget: tree-list stdout is capped at
 1 MiB, blob-size stdout at 128 bytes and blob stdout at 8 MiB. Each child has
 a 30-second deadline. A whole-tree listing can refuse on unrelated paths;
 no whole-capture latency bound is promised. Partial results never authorize a
-write. Existing public strict-enumeration APIs retain their unbounded behavior.
+write. The public strict-enumeration method, `list_strict_scoped_with`, retains
+its unbounded behavior.
 
 The revision is `prune:sha256:` plus SHA-256 of compact JSON
 `[2,head,live,policy,archives,manifest]`, with sorted memberships and manifest

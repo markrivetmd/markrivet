@@ -687,6 +687,8 @@ impl Project {
 
     /// Every regular file in `.rivet/<sub>` whose name ends in `suffix`, with
     /// its bytes, sorted by name. Empty when the directory does not exist.
+    /// A matching name that is hidden, not UTF-8 or not a regular file is refused,
+    /// since skipping it would hide a record.
     pub(crate) fn store_list_bounded_strict(
         &self,
         sub: &str,
@@ -1107,6 +1109,7 @@ impl Project {
         Ok(())
     }
 
+    /// Snapshot enumeration refuses symlinks and incomplete names rather than omitting inputs.
     /// Explicit faults let coverage tests exercise unreadable paths even as root.
     pub fn list_strict_scoped_with(
         &self,
