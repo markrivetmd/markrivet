@@ -188,6 +188,7 @@ struct Reader {
     // Inclusive raw and file-changing depths from the seed, retained across pages.
     depths: BTreeMap<String, (usize, usize)>,
     changed: BTreeSet<String>,
+    file_offset: usize,
     conservative: bool,
     raw_fallback: bool,
     aliases: BTreeMap<String, String>,
@@ -197,11 +198,19 @@ struct Reader {
 
 impl Reader {
     fn walk_limit(&self) -> usize {
-        if self.conservative { max_commits() } else { max_walk_commits() }
+        if self.conservative {
+            max_commits()
+        } else {
+            max_walk_commits()
+        }
     }
 
     fn walk_failure(&self) -> Diagnostic {
-        failure(Failure::Limit(if self.conservative { "commits" } else { "walk_commits" }))
+        failure(Failure::Limit(if self.conservative {
+            "commits"
+        } else {
+            "walk_commits"
+        }))
     }
 
     fn command(&self, args: &[&str], cap: usize) -> Result<Vec<u8>, Failure> {
@@ -335,7 +344,9 @@ impl Reader {
 impl Reader {
     fn check_commit(&self, oid: &str) -> Result<(), Failure> {
         if let Some(&(raw, changes)) = self.depths.get(oid) {
-            if self.conservative && raw > max_commits() || changes > max_commits() {
+            if self.conservative && raw > max_commits()
+                || self.file_offset + changes > max_commits()
+            {
                 return Err(Failure::Limit("commits"));
             }
             if raw > max_walk_commits() {
@@ -373,8 +384,9 @@ impl Reader {
         let mut page: Vec<String> = walk.lines().map(str::to_owned).collect();
         if page.first().map(String::as_str) != Some(tip)
             || page.len() > count
-            || page.iter().any(|oid| !valid_oid(oid, self.oid_len, OidCase::Canonical)
-                || self.depths.contains_key(oid))
+            || page.iter().any(|oid| {
+                !valid_oid(oid, self.oid_len, OidCase::Canonical) || self.depths.contains_key(oid)
+            })
             || page.iter().collect::<BTreeSet<_>>().len() != page.len()
         {
             return Err(Failure::Gap("invalid_history_walk"));
@@ -387,35 +399,53 @@ impl Reader {
         }
         let mut args = vec!["rev-list", "--first-parent", "--full-history", tip];
         let exclude = self.next_page.as_ref().map(|oid| format!("^{oid}"));
-        if let Some(exclude) = &exclude { args.push(exclude); }
+        if let Some(exclude) = &exclude {
+            args.push(exclude);
+        }
         args.extend(["--", &self.path]);
-        let changes = if self.conservative { None } else {
+        let changes = if self.conservative {
+            None
+        } else {
             match self.command(&args, WALK_PAGE * (self.oid_len + 1)) {
                 Ok(bytes) => Some(bytes),
-                Err(Failure::Gap(_)) => { self.conservative = true; None }
+                Err(Failure::Gap(_)) => {
+                    self.conservative = true;
+                    None
+                }
                 Err(e) => return Err(e),
             }
         };
         let mut changed = BTreeSet::new();
         if let Some(bytes) = changes {
-            let changes = std::str::from_utf8(&bytes).map_err(|_| Failure::Gap("invalid_history_walk"))?;
+            let changes =
+                std::str::from_utf8(&bytes).map_err(|_| Failure::Gap("invalid_history_walk"))?;
             for oid in changes.lines() {
                 if !page.iter().any(|rev| rev == oid) || !changed.insert(oid.to_owned()) {
                     return Err(Failure::Gap("invalid_history_walk"));
                 }
             }
         }
-        let mut file_depth = self.order.last().and_then(|oid| self.depths.get(oid)).map_or(0, |d| d.1);
+        let mut file_depth = self
+            .order
+            .last()
+            .and_then(|oid| self.depths.get(oid))
+            .map_or(0, |d| d.1);
         let mut representative = tip.to_owned();
         for (i, oid) in page.iter().enumerate() {
             let changes_file = self.conservative || changed.contains(oid);
             file_depth += usize::from(changes_file);
             self.depths.insert(oid.clone(), (start + i + 1, file_depth));
-            if changes_file { self.changed.insert(oid.clone()); }
+            if changes_file {
+                self.changed.insert(oid.clone());
+            }
             if !self.conservative && fast_reads() {
                 self.aliases.insert(oid.clone(), representative.clone());
                 if changed.contains(oid) {
-                    representative = page.get(i + 1).or(self.next_page.as_ref()).cloned().unwrap_or_default();
+                    representative = page
+                        .get(i + 1)
+                        .or(self.next_page.as_ref())
+                        .cloned()
+                        .unwrap_or_default();
                 }
             }
         }
@@ -430,8 +460,13 @@ impl Reader {
     }
 
     fn append_raw(&mut self, oid: &str) {
-        let file_depth = self.order.last().and_then(|oid| self.depths.get(oid)).map_or(0, |d| d.1);
-        self.depths.insert(oid.into(), (self.order.len() + 1, file_depth + 1));
+        let file_depth = self
+            .order
+            .last()
+            .and_then(|oid| self.depths.get(oid))
+            .map_or(0, |d| d.1);
+        self.depths
+            .insert(oid.into(), (self.order.len() + 1, file_depth + 1));
         self.changed.insert(oid.into());
         self.order.push(oid.into());
     }
@@ -456,6 +491,7 @@ impl Reader {
         self.changed.clear();
         self.path = path.into();
         self.next_page = None;
+        self.file_offset = 0;
         self.conservative = false;
         self.raw_fallback = false;
         self.page(tip)
@@ -690,6 +726,7 @@ fn reader(project: &Project, budget: Arc<ReadBudget>) -> Result<(Reader, Repo), 
             next_page: None,
             depths: BTreeMap::new(),
             changed: BTreeSet::new(),
+            file_offset: 0,
             conservative: false,
             raw_fallback: false,
             aliases: BTreeMap::new(),
@@ -843,7 +880,11 @@ impl Assertion {
         self.check_with(&mut reader, head).map(|_| ())
     }
 
-    fn check_with(&self, reader: &mut Reader, head: Option<&str>) -> Result<(usize, usize), Diagnostic> {
+    fn check_with(
+        &self,
+        reader: &mut Reader,
+        head: Option<&str>,
+    ) -> Result<(usize, usize), Diagnostic> {
         let head =
             head.ok_or_else(|| Diagnostic::new(ErrorCode::HistoryChanged, "HEAD disappeared"))?;
         if head == self.verified {
@@ -854,9 +895,13 @@ impl Assertion {
         let last = chain.last().expect("inclusive chain");
         let reuse = last == &self.verified;
         let distance = chain.len() + if reuse { self.distance - 1 } else { 0 };
-        let file_distance = reader.depths[last].1 + if reuse {
-            self.file_distance.saturating_sub(usize::from(reader.changed.contains(last)))
-        } else { 0 };
+        let file_distance = reader.depths[last].1
+            + if reuse {
+                self.file_distance
+                    .saturating_sub(usize::from(reader.changed.contains(last)))
+            } else {
+                0
+            };
         if distance > reader.walk_limit() {
             return Err(reader.walk_failure());
         }
@@ -1083,8 +1128,18 @@ pub(crate) fn prepare(
         file_distance: usize::from(reader.changed.contains(request.history_tip)),
         budget,
     };
-    (assertion.distance, assertion.file_distance) = assertion.check_with(&mut reader, repo.head.as_deref())?;
+    (assertion.distance, assertion.file_distance) =
+        assertion.check_with(&mut reader, repo.head.as_deref())?;
     assertion.verified = repo.head.clone().expect("HEAD");
+    if assertion.verified != request.history_tip {
+        // HEAD-to-tip and tip-to-source are independent raw proofs. Keep the
+        // HEAD prefix's file charge when starting selection at the supplied tip.
+        let prefix = assertion
+            .file_distance
+            .saturating_sub(usize::from(reader.changed.contains(request.history_tip)));
+        reader.seed_restore(request.history_tip, path)?;
+        reader.file_offset = prefix;
+    }
     if let Some(rev) = request.rev {
         reader
             .object("commit", rev, max_metadata())
@@ -1381,6 +1436,7 @@ pub fn item_log(
             next_page: None,
             depths: BTreeMap::new(),
             changed: BTreeSet::new(),
+            file_offset: 0,
             conservative: false,
             raw_fallback: false,
             aliases: BTreeMap::new(),
@@ -1527,7 +1583,9 @@ fn read_history(
         if i == reader.order.len() {
             if let Some(next) = reader.next_page.clone() {
                 reader.page(&next)?;
-            } else { break; }
+            } else {
+                break;
+            }
         }
         let rev = reader.order[i].clone();
         reader.visit(&rev)?;

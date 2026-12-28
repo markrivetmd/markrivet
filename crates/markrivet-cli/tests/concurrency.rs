@@ -7302,8 +7302,11 @@ fn history_cached_ancestry_keeps_the_combined_file_change_bound() {
         assert_eq!(code, 0, "{out}");
     }
     let pause = Pause::new(&s.root, "restore_selected");
-    let restore = s.spawn("revert-item", &request,
-        &[pause.env(), ("RIVET_TEST_HISTORY_COMMITS", "8".into())]);
+    let restore = s.spawn(
+        "revert-item",
+        &request,
+        &[pause.env(), ("RIVET_TEST_HISTORY_COMMITS", "8".into())],
+    );
     pause.wait();
     // Every suffix changes the file, while the selected target stays unchanged.
     // The short new suffix fits on its own; the cached prefix makes it exceed 8.

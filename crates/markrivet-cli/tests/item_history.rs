@@ -1029,11 +1029,27 @@ fn history_pages_preserve_recent_rows_before_an_older_missing_commit() {
     s.import_versions(20_000, "unrelated", &["one", "two"]);
     let recent = s.commit(&changed.replace("second", "recent"));
     // Deliberately remove a loose ancestor behind the imported, packed tail.
-    std::fs::remove_file(s.root.join(".git/objects").join(&missing[..2]).join(&missing[2..])).unwrap();
+    std::fs::remove_file(
+        s.root
+            .join(".git/objects")
+            .join(&missing[..2])
+            .join(&missing[2..]),
+    )
+    .unwrap();
     let log = s.log();
     assert_eq!(log["coverage"]["complete"], false, "{log}");
-    assert!(log["coverage"]["commits_scanned"].as_u64().unwrap() >= 10_000, "{log}");
-    assert!(log["transitions"].as_array().unwrap().iter().any(|row| row["commit"] == recent && row["event"] == "content_update"), "{log}");
+    assert!(
+        log["coverage"]["commits_scanned"].as_u64().unwrap() >= 10_000,
+        "{log}"
+    );
+    assert!(
+        log["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["commit"] == recent && row["event"] == "content_update"),
+        "{log}"
+    );
     assert!(log.to_string().contains("missing_object"));
 }
 
@@ -1060,15 +1076,21 @@ fn recent_restore_pages_do_not_receive_the_unneeded_old_tail() {
 
 #[test]
 fn history_path_walk_failure_uses_the_conservative_raw_cutoff() {
-    let (s, _, mut request) = Store::restoration("history-path-failure", A, &A.replace("first", "second"));
+    let (s, _, mut request) =
+        Store::restoration("history-path-failure", A, &A.replace("first", "second"));
     s.import_versions(12, "unrelated", &["one", "two"]);
-    let shim = s.script(r#"
+    let shim = s.script(
+        r#"
 if 'rev-list' in sys.argv and '--' in sys.argv:
     sys.exit(1)
 os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
-"#);
+"#,
+    );
     let mut env = s.env();
-    env.extend([("RIVET_TEST_GIT", shim.clone()), ("RIVET_TEST_HISTORY_COMMITS", "8".into())]);
+    env.extend([
+        ("RIVET_TEST_GIT", shim.clone()),
+        ("RIVET_TEST_HISTORY_COMMITS", "8".into()),
+    ]);
     let log = s.log_at(PATH, &env);
     assert_eq!(log["coverage"]["boundary"], "commits", "{log}");
     assert_eq!(log["coverage"]["commits_scanned"], 8);
@@ -1081,6 +1103,33 @@ os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
     assert_eq!(code, 2, "{out}");
     assert_eq!(out["error"]["code"], "history_resource_limit");
     assert_unchanged(&s.root, &before);
+}
+
+#[test]
+fn stale_tip_selection_keeps_the_head_prefix_file_charge() {
+    let changed = A.replace("first", "second");
+    let (s, _, mut request) = Store::restoration("history-selection-prefix", A, &changed);
+    s.import_versions(
+        7,
+        PATH,
+        &[
+            &changed.replace("sibling", "left"),
+            &changed.replace("sibling", "right"),
+        ],
+    );
+    let mut env = s.env();
+    env.push(("RIVET_TEST_HISTORY_COMMITS", "8".into()));
+    request["preview"] = json!(true);
+    let before = snapshot(&s.root);
+    for explicit in [true, false] {
+        if !explicit {
+            request.as_object_mut().unwrap().remove("rev");
+        }
+        let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "history_resource_limit", "{out}");
+        assert_unchanged(&s.root, &before);
+    }
 }
 
 #[test]
