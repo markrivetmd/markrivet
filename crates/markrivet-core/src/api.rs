@@ -1236,12 +1236,10 @@ fn write(
                 }
                 Some(Err(refusal)) => {
                     let request = restore.as_ref().expect("restore");
-                    if refusal.reusable(project, path, doc, request) {
-                        return Err(refusal.diagnostic.with_path(path));
-                    }
                     Some(
-                        crate::history::prepare(project, path, doc, request)
-                            .map_err(|e| e.diagnostic.with_path(path))?,
+                        refusal
+                            .retry(project, path, doc, request)
+                            .map_err(|e| e.with_path(path))?,
                     )
                 }
                 None => None,

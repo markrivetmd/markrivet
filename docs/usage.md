@@ -2948,7 +2948,10 @@ failures are `history_gap` preparation errors and retain the transaction retry.
 An unlocked refusal still acquires the project lock and rechecks configuration,
 commit mode, pending records, the document revision, item guard, branch and HEAD.
 When those inputs are unchanged, a proven immutable history refusal returns
-without another history walk. Changed or unreadable inputs, missing objects,
+without another history walk. When repeating the measured history output
+would exceed the remaining shared byte allowance, it preserves the retry's
+`history_resource_limit` / `git_received` diagnostic without receiving that
+output again. Changed or unreadable inputs, missing objects,
 resource cutoffs and live planner/schema refusals retain the full retry on the
 same byte allowance. Lock timeout, pending and live guard conflicts keep their
 precedence.

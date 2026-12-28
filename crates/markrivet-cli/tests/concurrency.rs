@@ -7251,8 +7251,8 @@ fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
                     .lines()
                     .filter(|l| l.ends_with(" version"))
                     .count(),
-                1,
-                "the locked recheck must not inspect a new history reader: {final_calls}"
+                2,
+                "the locked retry must still inspect the repository once: {final_calls}"
             );
         } else if matches!(case, "head" | "sibling" | "config") {
             assert!(

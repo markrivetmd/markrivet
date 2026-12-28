@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const MIB: usize = 1024 * 1024;
 const MAX_COMMITS: usize = 10_000;
@@ -179,6 +182,7 @@ enum Failure {
 struct Reader {
     git: Git,
     budget: Arc<ReadBudget>,
+    retryable_failure: Arc<AtomicBool>,
     oid_len: usize,
     cache: BTreeMap<String, Arc<State>>,
     commits: RefCell<BTreeMap<String, Vec<u8>>>,
@@ -215,15 +219,29 @@ impl Reader {
     }
 
     fn command(&self, args: &[&str], cap: usize) -> Result<Vec<u8>, Failure> {
-        let out = self.git.inspect_limit(args, cap).map_err(|e| match e {
-            GitError::OutputLimit(b) => Failure::Limit(b),
-            GitError::Deadline => Failure::Gap("git_deadline"),
-            _ => Failure::Gap("git_unavailable"),
-        })?;
-        if !out.ok() {
-            return Err(Failure::Gap("missing_object"));
+        self.inspect(args, None, cap)
+    }
+
+    fn inspect(&self, args: &[&str], input: Option<&[u8]>, cap: usize) -> Result<Vec<u8>, Failure> {
+        let result = self
+            .git
+            .inspect_input_limit(args, input, cap)
+            .map_err(|e| match e {
+                GitError::OutputLimit(b) => Failure::Limit(b),
+                GitError::Deadline => Failure::Gap("git_deadline"),
+                _ => Failure::Gap("git_unavailable"),
+            })
+            .and_then(|out| {
+                if out.ok() {
+                    Ok(out.stdout)
+                } else {
+                    Err(Failure::Gap("missing_object"))
+                }
+            });
+        if result.is_err() {
+            self.retryable_failure.store(true, Ordering::Relaxed);
         }
-        Ok(out.stdout)
+        result
     }
 
     fn object(&self, kind: &str, oid: &str, cap: usize) -> Result<Vec<u8>, Failure> {
@@ -344,6 +362,9 @@ impl Reader {
 
 impl Reader {
     fn fall_back_to_headers(&mut self) {
+        // A fallback's read footprint depends on mutable shallow/object
+        // availability too, so it cannot supply a reusable refusal budget.
+        self.retryable_failure.store(true, Ordering::Relaxed);
         self.conservative = true;
         self.raw_fallback = true;
         self.next_page = None;
@@ -528,21 +549,11 @@ impl Reader {
             .iter()
             .map(|oid| format!("{oid}\n"))
             .collect::<String>();
-        let inspect = |args: &[&str], input: &[u8], cap| {
-            let out = self
-                .git
-                .inspect_input_limit(args, Some(input), cap)
-                .map_err(|e| match e {
-                    GitError::OutputLimit(b) => Failure::Limit(b),
-                    GitError::Deadline => Failure::Gap("git_deadline"),
-                    _ => Failure::Gap("git_unavailable"),
-                })?;
-            if !out.ok() {
-                return Err(Failure::Gap("missing_object"));
-            }
-            Ok(out.stdout)
-        };
-        let info = inspect(&["cat-file", "--batch-check"], input.as_bytes(), 16 * 1024)?;
+        let info = self.inspect(
+            &["cat-file", "--batch-check"],
+            Some(input.as_bytes()),
+            16 * 1024,
+        )?;
         let info = std::str::from_utf8(&info).map_err(|_| Failure::Gap("invalid_object_size"))?;
         let mut count = 0;
         let mut cap = 0;
@@ -571,7 +582,7 @@ impl Reader {
             .iter()
             .map(|oid| format!("{oid}\n"))
             .collect::<String>();
-        let bytes = inspect(&["cat-file", "--batch"], input.as_bytes(), cap)?;
+        let bytes = self.inspect(&["cat-file", "--batch"], Some(input.as_bytes()), cap)?;
         let mut tail = bytes.as_slice();
         let mut cache = self.commits.borrow_mut();
         for expected in &wanted[..count] {
@@ -731,6 +742,7 @@ fn reader(project: &Project, budget: Arc<ReadBudget>) -> Result<(Reader, Repo), 
         Reader {
             git,
             budget: budget.clone(),
+            retryable_failure: Arc::new(AtomicBool::new(false)),
             oid_len: len,
             cache: BTreeMap::new(),
             commits: RefCell::new(BTreeMap::new()),
@@ -1105,6 +1117,7 @@ impl<'a> Restore<'a> {
 pub(crate) struct PreparationRefusal {
     pub diagnostic: Diagnostic,
     inputs: Option<RefusalInputs>,
+    proof_bytes: usize,
 }
 
 struct RefusalInputs {
@@ -1112,6 +1125,8 @@ struct RefusalInputs {
     revision: String,
     branch: String,
     head: String,
+    retryable_failure: Arc<AtomicBool>,
+    history_start: usize,
 }
 
 impl From<Diagnostic> for PreparationRefusal {
@@ -1119,54 +1134,22 @@ impl From<Diagnostic> for PreparationRefusal {
         Self {
             diagnostic,
             inputs: None,
+            proof_bytes: 0,
         }
     }
 }
 
 impl PreparationRefusal {
-    /// No reader or ancestry assertion here: a moved or unreadable input asks
-    /// the ordinary preparation retry to decide the diagnostic and precedence.
-    pub(crate) fn reusable(
-        &self,
+    /// Run the ordinary locked preconditions once, then reuse only before the
+    /// first history read. Changed or unreadable inputs retain the full retry.
+    pub(crate) fn retry(
+        self,
         project: &Project,
         path: &str,
         doc: &Document,
         request: &Restore<'_>,
-    ) -> bool {
-        let Some(inputs) = &self.inputs else {
-            return false;
-        };
-        let check = || -> Result<bool, Diagnostic> {
-            let config = crate::schema::load_config(project)?;
-            if crate::commit::per_write(config.git.as_ref()).is_none()
-                || serde_json::to_value(config).expect("config") != inputs.config
-            {
-                return Ok(false);
-            }
-            no_pending(project, path, "restore")?;
-            let (bound, current) =
-                current_bound(project, path, request.collection, doc, request.id)?;
-            if doc.revision() != inputs.revision
-                || restore_guard(
-                    path,
-                    request.id,
-                    &current,
-                    &bound,
-                    request.history_tip,
-                    &inputs.branch,
-                ) != request.guard
-            {
-                return Ok(false);
-            }
-            // These two bounded ref reads never seed a history walk. Keep the
-            // request's allowance, including when this recheck exhausts it.
-            let git = Git::new(project).bounded(request.budget.clone());
-            Ok(crate::git::head_state(&git).is_ok_and(|(branch, head)| {
-                branch.as_deref() == Some(inputs.branch.as_str())
-                    && head.as_deref() == Some(inputs.head.as_str())
-            }))
-        };
-        check().unwrap_or(false)
+    ) -> Result<Prepared, Diagnostic> {
+        prepare_inner(project, path, doc, request, &mut None, Some(&self))
     }
 }
 
@@ -1177,7 +1160,7 @@ pub(crate) fn prepare(
     request: &Restore,
 ) -> Result<Prepared, PreparationRefusal> {
     let mut inputs = None;
-    let result = prepare_inner(project, path, doc, request, &mut inputs);
+    let result = prepare_inner(project, path, doc, request, &mut inputs, None);
     result.map_err(|diagnostic| {
         // Missing objects can become available without a ref move. Resource
         // cutoffs retain today's retry on the shared (possibly spent) budget.
@@ -1193,10 +1176,15 @@ pub(crate) fn prepare(
                 | ErrorCode::HistoryLocationUnsupported
                 | ErrorCode::HistoryTargetAbsent
                 | ErrorCode::HistoryIdentityAmbiguous
-        );
+        ) && inputs
+            .as_ref()
+            .is_some_and(|i| !i.retryable_failure.load(Ordering::Relaxed));
+        let received = request.budget.received.load(Ordering::Relaxed);
+        let proof_bytes = inputs.as_ref().map_or(0, |i| received - i.history_start);
         PreparationRefusal {
             diagnostic,
             inputs: if immutable { inputs } else { None },
+            proof_bytes,
         }
     })
 }
@@ -1207,6 +1195,7 @@ fn prepare_inner(
     doc: &Document,
     request: &Restore,
     inputs: &mut Option<RefusalInputs>,
+    prior: Option<&PreparationRefusal>,
 ) -> Result<Prepared, Diagnostic> {
     use crate::schema;
     let config = schema::load_config(project)?;
@@ -1245,11 +1234,33 @@ fn prepare_inner(
             "item_restore guard changed or has the wrong revision kind",
         ));
     }
+    let config = serde_json::to_value(config).expect("config");
+    let history_start = budget.received.load(Ordering::Relaxed);
+    if let Some(prior) = prior
+        && let Some(previous) = &prior.inputs
+        && config == previous.config
+        && doc.revision() == previous.revision
+        && branch == previous.branch
+        && repo.head.as_deref() == Some(previous.head.as_str())
+    {
+        // Inspection has spent exactly what the ordinary retry spends before
+        // its walk. A clean proof would receive the same immutable output:
+        // preserve its byte-limit diagnostic without receiving or charging it.
+        return Err(
+            if prior.proof_bytes > budget.limit.saturating_sub(history_start) {
+                failure(Failure::Limit("git_received"))
+            } else {
+                prior.diagnostic.clone()
+            },
+        );
+    }
     *inputs = Some(RefusalInputs {
-        config: serde_json::to_value(config).expect("config"),
+        config,
         revision: doc.revision(),
         branch: branch.into(),
         head: repo.head.clone().expect("HEAD"),
+        retryable_failure: reader.retryable_failure.clone(),
+        history_start,
     });
     reader.seed_restore(request.history_tip, path)?;
     let tip = reader
@@ -1572,6 +1583,7 @@ pub fn item_log(
         let mut reader = Reader {
             git,
             budget: budget.clone(),
+            retryable_failure: Arc::new(AtomicBool::new(false)),
             oid_len: head.len(),
             cache: BTreeMap::new(),
             commits: RefCell::new(BTreeMap::new()),

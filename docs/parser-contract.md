@@ -914,7 +914,10 @@ propagate to its preparation caller, including on later pages. An advisory
 preparation refusal still enters the transaction. After the locked configuration,
 commit mode, pending, document revision, item guard, branch and HEAD checks, a
 proven immutable history refusal is returned without another walk when these
-inputs are unchanged. Changed or unreadable inputs, missing objects, resource
+inputs are unchanged. If repeating the measured history output would exceed
+the remaining shared byte allowance, this returns the retry's
+`history_resource_limit` / `git_received` instead, without receiving or charging
+that output again. Changed or unreadable inputs, missing objects, resource
 cutoffs, deadlines, runner failures and live planner/schema refusals retain the
 full preparation retry, sharing the original request's byte allowance. Lock,
 pending and live guard conflicts keep precedence over the history refusal.
