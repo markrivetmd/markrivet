@@ -1239,47 +1239,6 @@ os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
 }
 
 #[test]
-fn restore_reused_refusal_preserves_the_shared_retry_byte_limit() {
-    let (s, _, mut request) = Store::restoration(
-        "history-refusal-retry-bytes",
-        A,
-        &A.replace("first", "second"),
-    );
-    for n in 0..20 {
-        s.git(&[
-            "commit",
-            "--allow-empty",
-            "-qm",
-            &format!("{n}{}", "x".repeat(1000)),
-        ]);
-    }
-    let log = s.log();
-    request["history_tip"] = log["history_tip"].clone();
-    request["guard"] = log["restore_guard"].clone();
-    request["rev"] = json!(s.git(&["commit-tree", "HEAD^{tree}", "-m", "side snapshot"]));
-    request["preview"] = json!(true);
-    let before = snapshot(&s.root);
-    // The first walk proves unreachability in either budget. Repeating it
-    // fits only the larger allowance; reuse keeps the original retry's error.
-    for (limit, code, message) in [
-        ("32768", "history_resource_limit", "git_received"),
-        (
-            "131072",
-            "history_revision_unreachable",
-            "supplied OID is not on the selected first-parent chain",
-        ),
-    ] {
-        let mut env = s.env();
-        env.push(("RIVET_TEST_HISTORY_BYTES", limit.into()));
-        let (rc, out) = finish(spawn(&s.root, "revert-item", &request, &env));
-        assert_eq!(rc, 2, "{limit}: {out}");
-        assert_eq!(out["error"]["code"], code, "{limit}: {out}");
-        assert_eq!(out["error"]["message"], message, "{limit}: {out}");
-        assert_unchanged(&s.root, &before);
-    }
-}
-
-#[test]
 fn restore_refusal_after_a_path_walk_failure_still_retries() {
     let (s, _, mut request) = Store::restoration(
         "history-refusal-path-retry",

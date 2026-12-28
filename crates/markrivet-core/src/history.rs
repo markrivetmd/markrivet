@@ -362,8 +362,8 @@ impl Reader {
 
 impl Reader {
     fn fall_back_to_headers(&mut self) {
-        // A fallback's read footprint depends on mutable shallow/object
-        // availability too, so it cannot supply a reusable refusal budget.
+        // Header fallback depends on mutable shallow/object availability;
+        // retry its refusals even when the resulting history fact is immutable.
         self.retryable_failure.store(true, Ordering::Relaxed);
         self.conservative = true;
         self.raw_fallback = true;
@@ -1117,7 +1117,6 @@ impl<'a> Restore<'a> {
 pub(crate) struct PreparationRefusal {
     pub diagnostic: Diagnostic,
     inputs: Option<RefusalInputs>,
-    proof_bytes: usize,
 }
 
 struct RefusalInputs {
@@ -1126,7 +1125,6 @@ struct RefusalInputs {
     branch: String,
     head: String,
     retryable_failure: Arc<AtomicBool>,
-    history_start: usize,
 }
 
 impl From<Diagnostic> for PreparationRefusal {
@@ -1134,7 +1132,6 @@ impl From<Diagnostic> for PreparationRefusal {
         Self {
             diagnostic,
             inputs: None,
-            proof_bytes: 0,
         }
     }
 }
@@ -1179,12 +1176,9 @@ pub(crate) fn prepare(
         ) && inputs
             .as_ref()
             .is_some_and(|i| !i.retryable_failure.load(Ordering::Relaxed));
-        let received = request.budget.received.load(Ordering::Relaxed);
-        let proof_bytes = inputs.as_ref().map_or(0, |i| received - i.history_start);
         PreparationRefusal {
             diagnostic,
             inputs: if immutable { inputs } else { None },
-            proof_bytes,
         }
     })
 }
@@ -1235,7 +1229,6 @@ fn prepare_inner(
         ));
     }
     let config = serde_json::to_value(config).expect("config");
-    let history_start = budget.received.load(Ordering::Relaxed);
     if let Some(prior) = prior
         && let Some(previous) = &prior.inputs
         && config == previous.config
@@ -1243,16 +1236,7 @@ fn prepare_inner(
         && branch == previous.branch
         && repo.head.as_deref() == Some(previous.head.as_str())
     {
-        // Inspection has spent exactly what the ordinary retry spends before
-        // its walk. A clean proof would receive the same immutable output:
-        // preserve its byte-limit diagnostic without receiving or charging it.
-        return Err(
-            if prior.proof_bytes > budget.limit.saturating_sub(history_start) {
-                failure(Failure::Limit("git_received"))
-            } else {
-                prior.diagnostic.clone()
-            },
-        );
+        return Err(prior.diagnostic.clone());
     }
     *inputs = Some(RefusalInputs {
         config,
@@ -1260,7 +1244,6 @@ fn prepare_inner(
         branch: branch.into(),
         head: repo.head.clone().expect("HEAD"),
         retryable_failure: reader.retryable_failure.clone(),
-        history_start,
     });
     reader.seed_restore(request.history_tip, path)?;
     let tip = reader
@@ -1384,7 +1367,7 @@ fn prepare_inner(
     let current_fields = fields(current.content.as_ref().expect("content"))?;
     let selected_fields = fields(content)?;
     let response = json!({"resolved_rev":resolved,"history_tip":request.history_tip,
-    "restore_guard":guard,"content":content, "current":current_fields,"selected":selected_fields});
+        "restore_guard":guard,"content":content, "current":current_fields,"selected":selected_fields});
     if sizes(&response, max_bytes() - ENVELOPE_RESERVE).is_none() {
         return Err(Diagnostic::new(
             ErrorCode::HistoryResourceLimit,
