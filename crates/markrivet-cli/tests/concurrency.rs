@@ -7154,6 +7154,146 @@ fn history_same_item_stale_guard() {
 }
 
 #[test]
+fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
+    for case in [
+        "same", "target", "branch", "head", "pending", "sibling", "config", "schema", "off",
+    ] {
+        let (s, id, mut request) =
+            Store::history_fixture(&format!("history-refusal-{case}"), "refuse");
+        // A real object outside the first-parent chain needs a complete walk
+        // before it can be refused, rather than a missing-object probe.
+        request["rev"] = json!(
+            s.git_stdin(&["commit-tree", "HEAD^{tree}"], "side snapshot\n")
+                .trim()
+        );
+        let log_path = s.home.join("refusal-git.log");
+        let logging = s.logging("refusal-git");
+        let pause = Pause::new(&s.root, "restore_selected");
+        let child = s.spawn("revert-item", &request, &[pause.env(), logging]);
+        let child = pause.wait_for(child);
+        let calls = || std::fs::read_to_string(&log_path).unwrap();
+        let raw_walks = |log: &str| {
+            log.lines()
+                .filter(|l| l.contains("rev-list --first-parent --max-count="))
+                .count()
+        };
+        let initial = calls();
+        assert_eq!(raw_walks(&initial), 1, "{initial}");
+        match case {
+            "target" => {
+                let (code, out) = s.set(&id, "[ ] **Winner.** Fresh.", &[]);
+                assert_eq!(code, 0, "{out}");
+            }
+            "branch" => {
+                s.git(&["branch", "-m", "other"]);
+            }
+            "head" => {
+                s.git(&["commit", "--allow-empty", "-qm", "unrelated head"]);
+            }
+            "pending" => {
+                let sibling = &s.items()[1];
+                let (_, out) = s.set(
+                    sibling,
+                    "[ ] **Sibling.** Pending.",
+                    &[("RIVET_TEST_FAULT", "receipt_append".into())],
+                );
+                assert_eq!(out["receipt"], "failed", "{out}");
+                assert_eq!(s.records().len(), 1);
+            }
+            "sibling" => {
+                let before = read(&s.root, WIDGETS);
+                std::fs::write(
+                    s.root.join(WIDGETS),
+                    before + "\nUncommitted sibling paragraph.\n",
+                )
+                .unwrap();
+            }
+            "config" => s.configure(json!({"commit":"per-write","on_dirty":"skip"})),
+            "off" => s.configure(Value::Null),
+            "schema" => {
+                let path = s.root.join(".rivet/project.json");
+                let mut config: Value =
+                    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                config["collections"]["actions"]["subsections"] = json!(true);
+                std::fs::write(path, config.to_string()).unwrap();
+            }
+            _ => {}
+        }
+        let before = read(&s.root, WIDGETS);
+        let head = s.head();
+        let records = s.records();
+        let receipts = s.receipts();
+        pause.release();
+        let (code, out) = finish(child);
+        assert_eq!(code, 2, "{case}: {out}");
+        let expected = match case {
+            "target" | "branch" | "schema" => "guard_conflict",
+            "pending" => "pending_unresolved",
+            "off" => "commit_refused",
+            _ => "history_revision_unreachable",
+        };
+        assert_eq!(out["error"]["code"], expected, "{case}: {out}");
+        if expected == "history_revision_unreachable" {
+            assert_eq!(
+                out["error"]["message"],
+                "supplied OID is not on the selected first-parent chain"
+            );
+        }
+        let final_calls = calls();
+        if case == "same" {
+            assert_eq!(
+                raw_walks(&final_calls),
+                raw_walks(&initial),
+                "{final_calls}"
+            );
+            assert_eq!(
+                final_calls
+                    .lines()
+                    .filter(|l| l.ends_with(" version"))
+                    .count(),
+                1,
+                "the locked recheck must not inspect a new history reader: {final_calls}"
+            );
+        } else if matches!(case, "head" | "sibling" | "config") {
+            assert!(
+                raw_walks(&final_calls) > raw_walks(&initial),
+                "{case} must fully retry: {final_calls}"
+            );
+        }
+        assert_eq!(read(&s.root, WIDGETS), before, "{case}");
+        assert_eq!(s.head(), head, "{case}");
+        assert_eq!(s.records(), records, "{case}");
+        assert_eq!(s.receipts(), receipts, "{case}");
+    }
+}
+
+#[test]
+fn history_refusal_still_waits_for_the_project_lock() {
+    let (s, id, mut request) = Store::history_fixture("history-refusal-lock", "refuse");
+    request["rev"] = json!(
+        s.git_stdin(&["commit-tree", "HEAD^{tree}"], "side snapshot\n")
+            .trim()
+    );
+    request["lock_timeout_ms"] = json!(50);
+    let pause = Pause::new(&s.root, "planned");
+    let holder = s.spawn(
+        "set",
+        &s.set_request(&id, "[ ] **Writer.** Paused."),
+        &[pause.env(), ("RIVET_TEST_FAULT", "rename".into())],
+    );
+    let holder = pause.wait_for(holder);
+    let before = read(&s.root, WIDGETS);
+    let head = s.head();
+    let (code, out) = s.run("revert-item", request, &[]);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "lock_timeout", "{out}");
+    pause.release();
+    assert_eq!(finish(holder).0, 2);
+    assert_eq!(read(&s.root, WIDGETS), before);
+    assert_eq!(s.head(), head);
+}
+
+#[test]
 fn history_selection_before_lock_revalidates_the_locked_item() {
     for case in ["sibling", "target", "change_back", "fault"] {
         let (s, id, request) =

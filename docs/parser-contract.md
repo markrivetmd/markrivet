@@ -910,8 +910,14 @@ cached verified intervals retain both raw and file-changing depths.
 A locally available parent beyond a shallow walk can still supply a bounded
 raw-header restore proof, without making discovery complete. Restoration tolerates
 only missing-object failures of raw page queries; deadlines and runner failures
-propagate to its preparation caller, including on later pages. The existing
-transaction retry can recheck an advisory preparation refusal.
+propagate to its preparation caller, including on later pages. An advisory
+preparation refusal still enters the transaction. After the locked configuration,
+commit mode, pending, document revision, item guard, branch and HEAD checks, a
+proven immutable history refusal is returned without another walk when these
+inputs are unchanged. Changed or unreadable inputs, missing objects, resource
+cutoffs, deadlines, runner failures and live planner/schema refusals retain the
+full preparation retry, sharing the original request's byte allowance. Lock,
+pending and live guard conflicts keep precedence over the history refusal.
 Discovery does not stop at an item's
 first observed appearance, since older incarnations may exist.
 

@@ -2944,7 +2944,14 @@ diagnostics. An absent target is never recreated. No default yields
 never select from partial evidence. The 10,000 file-change allowance covers HEAD
 through the selected source, including cached ancestry; the HEAD-to-tip and
 tip-to-source raw proofs have separate bounds. Raw-walk deadlines and runner
-failures are `history_gap` preparation errors; the transaction retry can recheck them.
+failures are `history_gap` preparation errors and retain the transaction retry.
+An unlocked refusal still acquires the project lock and rechecks configuration,
+commit mode, pending records, the document revision, item guard, branch and HEAD.
+When those inputs are unchanged, a proven immutable history refusal returns
+without another history walk. Changed or unreadable inputs, missing objects,
+resource cutoffs and live planner/schema refusals retain the full retry on the
+same byte allowance. Lock timeout, pending and live guard conflicts keep their
+precedence.
 Available raw headers may still prove a newer
 interval before a missing object, or beyond a shallow walk, under the conservative
 10,000 raw-commit cutoff.

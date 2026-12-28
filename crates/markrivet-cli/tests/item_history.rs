@@ -1201,6 +1201,44 @@ os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
 }
 
 #[test]
+fn restore_raw_page_runner_failure_retries_and_can_select() {
+    let (s, old, request) = Store::restoration(
+        "history-restore-runner-retry",
+        A,
+        &A.replace("first", "second"),
+    );
+    let calls = s.home.join("raw-walk-count");
+    let shim = s.script(&format!(
+        r#"
+if 'rev-list' in sys.argv and '--' not in sys.argv:
+    count = int(open({calls:?}).read()) if os.path.exists({calls:?}) else 0
+    with open({calls:?}, 'w') as f: f.write(str(count + 1))
+    if count == 0: os.rename(__file__, __file__ + '.away')
+os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
+"#,
+        calls = calls.to_str().unwrap()
+    ));
+    let mut env = s.env();
+    let pause = Pause::new(&s.root, "restore_selected");
+    env.extend([("RIVET_TEST_GIT", shim.clone()), pause.env()]);
+    // The next child cannot spawn, giving preparation a runner failure.
+    // Restore the runner only after that refusal, before the locked retry.
+    let child = pause.wait_for(spawn(&s.root, "revert-item", &request, &env));
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "1");
+    std::fs::rename(format!("{shim}.away"), shim).unwrap();
+    pause.release();
+    let (code, out) = finish(child);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["resolved_rev"], old);
+    assert_eq!(out["commit"]["status"], "committed", "{out}");
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "2");
+    let after = read(&s.root, PATH);
+    assert!(after.contains("- [ ] first <!-- stay:abcdefgh subhash="));
+    assert!(after.ends_with("- [ ] sibling <!-- stay:sibling1 subhash=sha256:000000000000 -->\n"));
+    assert!(!after.contains("second"));
+}
+
+#[test]
 fn stale_tip_selection_keeps_the_head_prefix_file_charge() {
     let changed = A.replace("first", "second");
     let (s, _, mut request) = Store::restoration("history-selection-prefix", A, &changed);

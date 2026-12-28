@@ -1101,14 +1101,116 @@ impl<'a> Restore<'a> {
     }
 }
 
+/// An advisory refusal can carry the live inputs its immutable proof used.
+pub(crate) struct PreparationRefusal {
+    pub diagnostic: Diagnostic,
+    inputs: Option<RefusalInputs>,
+}
+
+struct RefusalInputs {
+    config: Value,
+    revision: String,
+    branch: String,
+    head: String,
+}
+
+impl From<Diagnostic> for PreparationRefusal {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self {
+            diagnostic,
+            inputs: None,
+        }
+    }
+}
+
+impl PreparationRefusal {
+    /// No reader or ancestry assertion here: a moved or unreadable input asks
+    /// the ordinary preparation retry to decide the diagnostic and precedence.
+    pub(crate) fn reusable(
+        &self,
+        project: &Project,
+        path: &str,
+        doc: &Document,
+        request: &Restore<'_>,
+    ) -> bool {
+        let Some(inputs) = &self.inputs else {
+            return false;
+        };
+        let check = || -> Result<bool, Diagnostic> {
+            let config = crate::schema::load_config(project)?;
+            if crate::commit::per_write(config.git.as_ref()).is_none()
+                || serde_json::to_value(config).expect("config") != inputs.config
+            {
+                return Ok(false);
+            }
+            no_pending(project, path, "restore")?;
+            let (bound, current) =
+                current_bound(project, path, request.collection, doc, request.id)?;
+            if doc.revision() != inputs.revision
+                || restore_guard(
+                    path,
+                    request.id,
+                    &current,
+                    &bound,
+                    request.history_tip,
+                    &inputs.branch,
+                ) != request.guard
+            {
+                return Ok(false);
+            }
+            // These two bounded ref reads never seed a history walk. Keep the
+            // request's allowance, including when this recheck exhausts it.
+            let git = Git::new(project).bounded(request.budget.clone());
+            Ok(crate::git::head_state(&git).is_ok_and(|(branch, head)| {
+                branch.as_deref() == Some(inputs.branch.as_str())
+                    && head.as_deref() == Some(inputs.head.as_str())
+            }))
+        };
+        check().unwrap_or(false)
+    }
+}
+
 pub(crate) fn prepare(
     project: &Project,
     path: &str,
     doc: &Document,
     request: &Restore,
+) -> Result<Prepared, PreparationRefusal> {
+    let mut inputs = None;
+    let result = prepare_inner(project, path, doc, request, &mut inputs);
+    result.map_err(|diagnostic| {
+        // Missing objects can become available without a ref move. Resource
+        // cutoffs retain today's retry on the shared (possibly spent) budget.
+        // Gaps, runner failures, deadlines and live planner/schema errors also
+        // retry; only these proven history facts can bypass a second walk.
+        let immutable = matches!(
+            diagnostic.code,
+            ErrorCode::HistoryRevisionUnreachable
+                | ErrorCode::HistoryNoPreviousVersion
+                | ErrorCode::HistoryLineageBoundary
+                | ErrorCode::HistoryLocationChanged
+                | ErrorCode::HistoryKindChanged
+                | ErrorCode::HistoryLocationUnsupported
+                | ErrorCode::HistoryTargetAbsent
+                | ErrorCode::HistoryIdentityAmbiguous
+        );
+        PreparationRefusal {
+            diagnostic,
+            inputs: if immutable { inputs } else { None },
+        }
+    })
+}
+
+fn prepare_inner(
+    project: &Project,
+    path: &str,
+    doc: &Document,
+    request: &Restore,
+    inputs: &mut Option<RefusalInputs>,
 ) -> Result<Prepared, Diagnostic> {
     use crate::schema;
-    if crate::commit::per_write(schema::load_config(project)?.git.as_ref()).is_none() {
+    let config = schema::load_config(project)?;
+    if crate::commit::per_write(config.git.as_ref()).is_none() {
         return Err(Diagnostic::new(
             ErrorCode::CommitRefused,
             "revert-item requires per-write commit mode",
@@ -1143,6 +1245,12 @@ pub(crate) fn prepare(
             "item_restore guard changed or has the wrong revision kind",
         ));
     }
+    *inputs = Some(RefusalInputs {
+        config: serde_json::to_value(config).expect("config"),
+        revision: doc.revision(),
+        branch: branch.into(),
+        head: repo.head.clone().expect("HEAD"),
+    });
     reader.seed_restore(request.history_tip, path)?;
     let tip = reader
         .snapshot(request.history_tip, path, request.id)
@@ -1265,7 +1373,7 @@ pub(crate) fn prepare(
     let current_fields = fields(current.content.as_ref().expect("content"))?;
     let selected_fields = fields(content)?;
     let response = json!({"resolved_rev":resolved,"history_tip":request.history_tip,
-        "restore_guard":guard,"content":content, "current":current_fields,"selected":selected_fields});
+    "restore_guard":guard,"content":content, "current":current_fields,"selected":selected_fields});
     if sizes(&response, max_bytes() - ENVELOPE_RESERVE).is_none() {
         return Err(Diagnostic::new(
             ErrorCode::HistoryResourceLimit,

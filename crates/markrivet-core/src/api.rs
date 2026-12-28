@@ -1199,10 +1199,10 @@ fn write(
         return refused(e);
     }
     let prepared = restore.as_ref().map(|r| {
-        let doc = load(project, path)?;
+        let doc = load(project, path).map_err(crate::history::PreparationRefusal::from)?;
         crate::history::prepare(project, path, &doc, r)
     });
-    if prepared.as_ref().is_some_and(Result::is_ok)
+    if prepared.is_some()
         && let Err(e) = crate::fs::hook("restore_selected")
     {
         return refused(e);
@@ -1234,13 +1234,16 @@ fn write(
                         .map_err(|e| e.with_path(path))?;
                     Some(p)
                 }
-                // An unlocked refusal is advisory too: preserve lock-timeout
-                // precedence and reread the live inputs before refusing.
-                Some(Err(_)) => restore
-                    .as_ref()
-                    .map(|r| crate::history::prepare(project, path, doc, r))
-                    .transpose()
-                    .map_err(|e| e.with_path(path))?,
+                Some(Err(refusal)) => {
+                    let request = restore.as_ref().expect("restore");
+                    if refusal.reusable(project, path, doc, request) {
+                        return Err(refusal.diagnostic.with_path(path));
+                    }
+                    Some(
+                        crate::history::prepare(project, path, doc, request)
+                            .map_err(|e| e.diagnostic.with_path(path))?,
+                    )
+                }
                 None => None,
             };
             if let Some(p) = &prepared
