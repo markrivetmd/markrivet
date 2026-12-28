@@ -171,7 +171,8 @@ Nothing enforces that, and these uses of a later group break it:
 - `fs` uses `schema` (globs, configuration for `archive_mkdir`), `analytics` (name
   and path checks) and `delete_receipt::require_canonical`.
 - `schema` holds the configuration types of `commit` and `prune_snapshot`.
-- `edit` uses `archive`'s section units and markers, and `relocate::refused`.
+- `edit` uses `archive`'s section units, markers and task positions (`boxes`), and
+  `relocate::refused`.
 - `archive`, `relocate` and `transaction` build `api` responses.
 
 Within a group there is no order: `schema` and `edit` use each other, as do
