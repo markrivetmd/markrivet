@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod cleanup;
-#[cfg(target_os = "linux")]
+// Probe commands can be unavailable; their refusal policy is shared on every host.
 pub mod namespace;
 pub mod process;
 pub mod scan;
