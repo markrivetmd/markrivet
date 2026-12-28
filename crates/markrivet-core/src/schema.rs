@@ -3892,7 +3892,10 @@ mod label_edit_tests {
         let schema = schema();
         for padding in ["", "   "] {
             let source = format!("- [ ] **T** C\n      **Gate**:{padding}");
-            let fill = BTreeMap::from([("gate".into(), json!("g"))]);
+            let fill = BTreeMap::from([
+                ("done".into(), json!(true)),
+                ("gate".into(), json!("g")),
+            ]);
             let add = BTreeMap::from([("waits".into(), json!("w"))]);
             let mut both = fill.clone();
             both.extend(add.clone());
