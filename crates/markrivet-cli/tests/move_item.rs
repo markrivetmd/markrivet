@@ -11,6 +11,26 @@ fn unit(text: &str) -> String {
     doc.target_span(target).0.slice(text).unwrap().into()
 }
 
+/// List evidence is the only edit outside the imported item's bytes.
+fn without_destination_list_digest(text: &str) -> String {
+    let doc = Document::parse(text).unwrap();
+    let (index, marker) = doc
+        .markers
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.lexical.id.as_deref() == Some("destlist"))
+        .unwrap();
+    let (fresh, stored) = doc.marker_evidence(index).unwrap();
+    assert!(fresh.starts_with(stored.as_deref().unwrap()));
+    let span = marker.lexical.hash_value.unwrap();
+    let mut bytes = text.to_string();
+    bytes.replace_range(
+        marker.lexical.span.start + span.start..marker.lexical.span.start + span.end,
+        "<digest>",
+    );
+    bytes
+}
+
 #[test]
 fn item_move_preserves_reference_dependent_nested_boxes() {
     const DEFINITION: &str = "[ref]: /synthetic\n\n";
@@ -57,7 +77,10 @@ fn item_move_preserves_reference_dependent_nested_boxes() {
             }
         );
         let after_b = s.read(B);
-        assert_eq!(after_b.replacen(&format!("{text}\n"), "", 1), before_b);
+        assert_eq!(
+            without_destination_list_digest(&after_b).replacen(&format!("{text}\n"), "", 1),
+            without_destination_list_digest(&before_b),
+        );
         assert_eq!(unit(&after_b), text);
         assert_eq!(s.ok("move", request.clone())["current"], "matches");
         s.put(
