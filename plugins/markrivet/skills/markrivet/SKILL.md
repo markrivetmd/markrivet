@@ -243,7 +243,8 @@ for example the `## Action` list of each file in `tracking/`. Each item is then 
 record with fields such as `done`, `title` and a label like `Gate`. Use `query`
 to find items, `update-item` to change fields and `insert-item` to add an item.
 `update-item` changes only the fields that you name and keeps the rest of the
-item. `.rivet/project.json` and `.rivet/schemas/` show the fields.
+item. One request can fill an empty final label and add new labels.
+`.rivet/project.json` and `.rivet/schemas/` show the fields.
 
 ## OKF bundles
 

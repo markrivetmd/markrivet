@@ -1782,6 +1782,7 @@ fn edit_fields(
     // field-name order as one insertion; separate insertions at that point
     // would correctly look like overlapping splices to the general checker.
     let mut new_labels = String::new();
+    let mut last_label_insertion = None;
     for (name, value) in set {
         let f = &schema.fields[name];
         match f.from {
@@ -1814,10 +1815,15 @@ fn edit_fields(
                     // value re-rendered would drop what extraction trims from its
                     // lines, a hard break's two trailing spaces among them.
                     (Some(at), false) if scalar_text(f, value)? == at.value => {}
-                    (Some(at), false) => splices.push(Splice {
-                        span: at.span,
-                        text: at.rendered(&scalar_text(f, value)?),
-                    }),
+                    (Some(at), false) => {
+                        if at.value.is_empty() && at.span.is_empty() && at.span.start == para.end {
+                            last_label_insertion = Some(splices.len());
+                        }
+                        splices.push(Splice {
+                            span: at.span,
+                            text: at.rendered(&scalar_text(f, value)?),
+                        });
+                    }
                     (Some(LabelAt { line, .. }), true) => splices.push(Splice {
                         // The newline in front of the label goes with it, but
                         // on an item whose first line is empty that newline is
@@ -1910,13 +1916,20 @@ fn edit_fields(
         }
     }
     if !new_labels.is_empty() {
-        splices.push(Splice {
-            span: Span {
-                start: para.end,
-                end: para.end,
-            },
-            text: new_labels,
-        });
+        if let Some(index) = last_label_insertion {
+            // Filling the empty final label and appending labels share one
+            // insertion point. Render the fill first, as separate requests do,
+            // without exempting any other splice from the overlap check.
+            splices[index].text.push_str(&new_labels);
+        } else {
+            splices.push(Splice {
+                span: Span {
+                    start: para.end,
+                    end: para.end,
+                },
+                text: new_labels,
+            });
+        }
     }
     splices.sort_by_key(|s| (s.span.start, s.span.end));
     for pair in splices.windows(2) {
@@ -3853,5 +3866,58 @@ mod file_record_tests {
         assert_ne!(base, rev("r/a.md", "---\ns: x # note\n---\nbody\n"));
         assert_ne!(base, rev("r/a.md", "---\ns: x\n---\r\nbody\n"));
         assert_ne!(base, rev("r/a.md", "body\n"));
+    }
+}
+
+#[cfg(test)]
+mod label_edit_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn schema() -> Schema {
+        serde_json::from_value(
+            json!({"id":"labels", "version":1, "item":"checkbox", "fields":{
+                "done":{"type":"boolean", "from":"checkbox"},
+                "title":{"type":"string", "from":"title"},
+                "context":{"type":"string", "from":"text"},
+                "gate":{"type":"string", "from":"label", "label":"Gate"},
+                "waits":{"type":"string", "from":"label", "label":"Waits"}
+            }}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn final_label_fill_precedes_new_labels_at_the_same_point() {
+        let schema = schema();
+        for padding in ["", "   "] {
+            let source = format!("- [ ] **T** C\n      **Gate**:{padding}");
+            let fill = BTreeMap::from([("gate".into(), json!("g"))]);
+            let add = BTreeMap::from([("waits".into(), json!("w"))]);
+            let mut both = fill.clone();
+            both.extend(add.clone());
+            let separately = edit_fields(
+                &edit_fields(&source, &schema, &fill).unwrap(),
+                &schema,
+                &add,
+            )
+            .unwrap();
+            assert_eq!(edit_fields(&source, &schema, &both).unwrap(), separately);
+        }
+    }
+
+    #[test]
+    fn unrelated_insertions_at_the_same_point_still_overlap() {
+        let error = edit_fields(
+            "- [ ] **T**",
+            &schema(),
+            &BTreeMap::from([("context".into(), json!("C")), ("gate".into(), json!("g"))]),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidItem);
+        assert_eq!(
+            error.message,
+            "requested fields overlap in the source; set them separately"
+        );
     }
 }

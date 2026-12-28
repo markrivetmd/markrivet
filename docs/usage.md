@@ -2434,7 +2434,9 @@ response's `ops[n].select` names where the item is after the write. Inside a `wr
 ```
 
 `update_item` applies explicit field edits and nothing else: there is no
-implicit merge of an object. `null` removes an optional field (a checkbox cannot
+implicit merge of an object. One request can fill an empty final label and add
+new labels, producing the same bytes as filling it first and then adding them.
+`null` removes an optional field (a checkbox cannot
 be removed); setting a tag to its schema default removes the tag. The whole item
 is guarded (`guard_scope: "action"`, the default); `"field"` is reserved and
 refused until field-level dependencies are implemented and tested. `insert_item`

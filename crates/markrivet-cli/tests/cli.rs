@@ -5783,3 +5783,139 @@ fn a_label_set_after_it_was_empty_keeps_its_separator() {
         "- [ ] **T** C\n      **Gate**:g"
     );
 }
+
+#[test]
+fn filling_an_empty_last_label_and_adding_labels_matches_separate_writes() {
+    for newline in ["\n", "\r\n"] {
+        for padding in ["", "   "] {
+            for inline in [false, true] {
+                for eof in [false, true] {
+                    for several in [false, true] {
+                        for multiline in [false, true] {
+                            let root =
+                                labelled_project("label-fill-and-add", multiline, "- [ ] **T** C");
+                            let schema_path = root.join(".rivet/schemas/labelled-action.json");
+                            let mut schema: serde_json::Value = serde_json::from_str(
+                                &std::fs::read_to_string(&schema_path).unwrap(),
+                            )
+                            .unwrap();
+                            schema["fields"]["extra"] =
+                                json!({"type":"string", "from":"label", "label":"Extra"});
+                            std::fs::write(schema_path, schema.to_string()).unwrap();
+                            let marker = "<!-- stay:a1b2c3d4 subhash=sha256:000000000000 -->";
+                            let stay = if inline {
+                                format!(" {marker}")
+                            } else {
+                                format!("\n      {marker}")
+                            };
+                            let suffix = if eof {
+                                ""
+                            } else {
+                                "\n\n## Log\n\nUntouched.\n"
+                            };
+                            let source = format!("# Labelled\n\n## Action\n\n- [ ] **T** C\n      **Gate**:{padding}{stay}{suffix}").replace('\n', newline);
+                            std::fs::write(root.join(LABELLED), &source).unwrap();
+                            let original = labelled_item(&root);
+                            let value = if multiline {
+                                "filled\ncontinued"
+                            } else {
+                                "filled"
+                            };
+                            let additions = if several {
+                                json!({"extra":"e", "waits":"w"})
+                            } else {
+                                json!({"waits":"w"})
+                            };
+                            let mut combined = additions.clone();
+                            combined["gate"] = json!(value);
+                            let (code, out) = labelled_set(&root, combined);
+                            assert_eq!(
+                                code, 0,
+                                "{newline:?} {padding:?} inline={inline} eof={eof} several={several} multiline={multiline}: {out}"
+                            );
+                            let together = read(&root, LABELLED);
+                            let updated = labelled_item(&root);
+                            assert_eq!(updated["id"], original["id"]);
+                            assert_eq!(updated["fields"]["gate"], value);
+                            assert_eq!(updated["fields"]["waits"], "w");
+                            for (field, value) in original["fields"].as_object().unwrap() {
+                                if field != "gate" {
+                                    assert_eq!(
+                                        &updated["fields"][field], value,
+                                        "untouched {field}"
+                                    );
+                                }
+                            }
+                            if several {
+                                assert_eq!(updated["fields"]["extra"], "e");
+                            }
+                            assert!(
+                                together.starts_with(
+                                    &"# Labelled\n\n## Action\n\n- [ ] **T** C\n      **Gate**:"
+                                        .replace('\n', newline)
+                                )
+                            );
+                            assert!(together.ends_with(&suffix.replace('\n', newline)));
+                            assert_eq!(
+                                together.matches('\n').count(),
+                                together.matches(newline).count()
+                            );
+                            let normalized = together.replace("\r\n", "\n");
+                            assert!(
+                                normalized.find("**Waits**: w").unwrap()
+                                    < normalized.find("<!-- stay:a1b2c3d4").unwrap()
+                            );
+                            assert_eq!(together.ends_with(newline), !eof);
+                            let doc = markrivet_core::Document::parse(&together).unwrap();
+                            let (computed, stored) = doc.marker_evidence(0).unwrap();
+                            let stored = stored.unwrap();
+                            assert!(!stored.is_empty() && computed.starts_with(&stored));
+                            assert!(matches!(
+                                doc.resolve(&markrivet_core::Selector::Id {
+                                    id: "a1b2c3d4".into()
+                                })
+                                .unwrap(),
+                                markrivet_core::document::Target::Item { .. }
+                            ));
+                            std::fs::write(root.join(LABELLED), &source).unwrap();
+                            let (code, out) = labelled_set(&root, json!({"gate":value}));
+                            assert_eq!(code, 0, "{out}");
+                            let (code, out) = labelled_set(&root, additions);
+                            assert_eq!(code, 0, "{out}");
+                            assert_eq!(
+                                together,
+                                read(&root, LABELLED),
+                                "combined and sequential bytes, including digests"
+                            );
+                            let (code, out) =
+                                labelled_set(&root, json!({"gate":42, "waits":"changed"}));
+                            assert_eq!(code, 2, "{out}");
+                            assert_eq!(
+                                read(&root, LABELLED),
+                                together,
+                                "refusal preserves every byte"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn overlapping_field_insertions_refuse_without_writing() {
+    for newline in ["\n", "\r\n"] {
+        let root = labelled_project("label-overlap", false, "- [ ] **T**");
+        let source = read(&root, LABELLED).replace('\n', newline);
+        std::fs::write(root.join(LABELLED), &source).unwrap();
+        let (code, out) = labelled_set(&root, json!({"context":"C", "gate":"g"}));
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "invalid_item");
+        assert_eq!(
+            out["error"]["message"],
+            "op 0: requested fields overlap in the source; set them separately"
+        );
+        assert_eq!(read(&root, LABELLED), source);
+    }
+}
