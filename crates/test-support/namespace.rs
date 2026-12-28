@@ -18,14 +18,19 @@ pub fn binds(dir: &Path) -> bool {
     let probe = command(r#"mount --bind "$1" "$1""#, &[dir])
         .stdin(Stdio::null())
         .output();
-    let refused = match probe {
+    let why = match probe {
         Ok(out) if out.status.success() => return true,
         Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
         Err(error) => error.to_string(),
     };
-    if std::env::var_os("RIVET_TEST_REQUIRE_USERNS").is_some() {
-        panic!("bind mount in a user namespace required by RIVET_TEST_REQUIRE_USERNS: {refused}");
-    }
-    eprintln!("skipped: no bind mount in a user namespace here: {refused}");
+    refused("bind mount in a user namespace", &why);
     false
+}
+
+/// Fail required namespace coverage, or report why the local test is skipped.
+pub fn refused(what: &str, why: &str) {
+    if std::env::var_os("RIVET_TEST_REQUIRE_USERNS").is_some() {
+        panic!("{what} required by RIVET_TEST_REQUIRE_USERNS: {why}");
+    }
+    eprintln!("skipped: no {what} here: {why}");
 }

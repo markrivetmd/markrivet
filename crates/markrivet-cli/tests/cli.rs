@@ -4691,8 +4691,13 @@ fn from_a_child_pid_namespace_only_a_pid_that_cannot_exist_is_dead() {
     // Rivet in a sandbox's own pid namespace cannot see the host's Emacs,
     // so `ESRCH` there proves nothing.
     let probe = Command::new("unshare").args(["-Urpf", "true"]).output();
-    if !probe.is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: unshare -Urpf is not available here");
+    let why = match probe {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        Err(error) => Some(error.to_string()),
+    };
+    if let Some(why) = why {
+        namespace::refused("PID namespace (unshare -Urpf)", &why);
         return;
     }
     let host = host_name();
@@ -4756,6 +4761,53 @@ fn from_a_child_pid_namespace_only_a_pid_that_cannot_exist_is_dead() {
             assert_eq!(code, 0, "{case}: {out}");
         }
     }
+}
+
+#[test]
+fn pid_namespace_probe_refusal_skips_locally_and_fails_when_required() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("pid-namespace-refusal");
+    let unshare = dir.join("unshare");
+    std::fs::write(
+        &unshare,
+        "#!/bin/sh\necho 'synthetic PID namespace refusal' >&2; exit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&unshare, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for missing in [false, true] {
+        if missing {
+            std::fs::remove_file(&unshare).unwrap();
+        }
+        for required in [false, true] {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "from_a_child_pid_namespace_only_a_pid_that_cannot_exist_is_dead",
+                    "--nocapture",
+                ])
+                .env("PATH", &dir)
+                .env_remove("RIVET_TEST_REQUIRE_USERNS");
+            if required {
+                command.env("RIVET_TEST_REQUIRE_USERNS", "1");
+            }
+            let output = command.output().unwrap();
+            assert_eq!(output.status.success(), !required, "{output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(if required {
+                    "PID namespace (unshare -Urpf) required by RIVET_TEST_REQUIRE_USERNS:"
+                } else {
+                    "skipped: no PID namespace (unshare -Urpf) here:"
+                }),
+                "{stderr}"
+            );
+            if !missing {
+                assert!(stderr.contains("synthetic PID namespace refusal"), "{stderr}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

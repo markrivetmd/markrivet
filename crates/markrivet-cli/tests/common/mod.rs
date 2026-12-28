@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 pub use test_support::birth_time_ns;
 #[allow(unused_imports)] // Only the Git fixture binaries use this shared helper.
 pub use test_support::git as git_command;
-#[cfg(target_os = "linux")]
-#[allow(unused_imports)] // Only the binaries that mount something use it.
+#[allow(unused_imports)] // Namespace fixtures also share refusal policy on other hosts.
 pub use test_support::namespace;
 pub use test_support::scratch;
 #[allow(unused_imports)]
