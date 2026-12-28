@@ -1023,6 +1023,67 @@ fn history_and_restore_cross_more_than_ten_thousand_unrelated_commits() {
 }
 
 #[test]
+fn history_pages_preserve_recent_rows_before_an_older_missing_commit() {
+    let changed = A.replace("first", "second");
+    let (s, missing, _) = Store::restoration("history-old-missing", A, &changed);
+    s.import_versions(20_000, "unrelated", &["one", "two"]);
+    let recent = s.commit(&changed.replace("second", "recent"));
+    // Deliberately remove a loose ancestor behind the imported, packed tail.
+    std::fs::remove_file(s.root.join(".git/objects").join(&missing[..2]).join(&missing[2..])).unwrap();
+    let log = s.log();
+    assert_eq!(log["coverage"]["complete"], false, "{log}");
+    assert!(log["coverage"]["commits_scanned"].as_u64().unwrap() >= 10_000, "{log}");
+    assert!(log["transitions"].as_array().unwrap().iter().any(|row| row["commit"] == recent && row["event"] == "content_update"), "{log}");
+    assert!(log.to_string().contains("missing_object"));
+}
+
+#[test]
+fn recent_restore_pages_do_not_receive_the_unneeded_old_tail() {
+    let (s, _, _) = Store::restoration("history-recent-budget", A, &A.replace("first", "second"));
+    s.import_versions(20_000, "unrelated", &["one", "two"]);
+    let old = s.commit(&A.replace("first", "recent"));
+    s.commit(&A.replace("first", "current"));
+    let log = s.log();
+    let request = json!({"path":PATH,"collection":"actions","id":ID,
+        "history_tip":log["history_tip"],"guard":log["restore_guard"],"rev":old,"preview":true});
+    // Both selection and the HEAD-to-tip proof must stop near the tip under
+    // one received-byte budget, even with a long readable older tail.
+    s.git(&["commit", "--allow-empty", "-qm", "new head"]);
+    let mut env = s.env();
+    env.push(("RIVET_TEST_HISTORY_BYTES", "65536".into()));
+    let before = snapshot(&s.root);
+    let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["resolved_rev"], old);
+    assert_unchanged(&s.root, &before);
+}
+
+#[test]
+fn history_path_walk_failure_uses_the_conservative_raw_cutoff() {
+    let (s, _, mut request) = Store::restoration("history-path-failure", A, &A.replace("first", "second"));
+    s.import_versions(12, "unrelated", &["one", "two"]);
+    let shim = s.script(r#"
+if 'rev-list' in sys.argv and '--' in sys.argv:
+    sys.exit(1)
+os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
+"#);
+    let mut env = s.env();
+    env.extend([("RIVET_TEST_GIT", shim.clone()), ("RIVET_TEST_HISTORY_COMMITS", "8".into())]);
+    let log = s.log_at(PATH, &env);
+    assert_eq!(log["coverage"]["boundary"], "commits", "{log}");
+    assert_eq!(log["coverage"]["commits_scanned"], 8);
+    assert_eq!(log["coverage"]["complete"], false);
+    request["history_tip"] = log["history_tip"].clone();
+    request["guard"] = log["restore_guard"].clone();
+    request["preview"] = json!(true);
+    let before = snapshot(&s.root);
+    let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "history_resource_limit");
+    assert_unchanged(&s.root, &before);
+}
+
+#[test]
 fn history_file_change_bound_is_incomplete_and_cannot_restore_through_it() {
     let changed = A.replace("first", "second");
     let (s, old, mut request) = Store::restoration("history-relevant-limit", A, &changed);
@@ -1054,7 +1115,7 @@ fn long_history_still_checks_every_raw_first_parent_link() {
 if 'rev-list' in sys.argv and '--' not in sys.argv:
     p = subprocess.run(['/usr/bin/git'] + sys.argv[1:], capture_output=True)
     lines = p.stdout.splitlines(keepends=True)
-    sys.stdout.buffer.write(b''.join(lines[:10001] + lines[10002:]))
+    sys.stdout.buffer.write(b''.join(lines[:3] + lines[4:]))
     sys.exit(p.returncode)
 os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
 "#,

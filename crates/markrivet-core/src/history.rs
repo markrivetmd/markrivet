@@ -15,8 +15,19 @@ use std::sync::{Arc, atomic::Ordering};
 const MIB: usize = 1024 * 1024;
 const MAX_COMMITS: usize = 10_000;
 // Raw headers still prove every first-parent link, including unchanged files.
-// Even SHA-256 OIDs for this walk fit below the 64 MiB request ceiling.
 const MAX_WALK_COMMITS: usize = 1_000_000;
+const WALK_PAGE: usize = 128;
+fn max_commits() -> usize {
+    #[cfg(debug_assertions)]
+    if let Some(limit) = std::env::var("RIVET_TEST_HISTORY_COMMITS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| *n > 0 && *n < MAX_COMMITS)
+    {
+        return limit;
+    }
+    MAX_COMMITS
+}
 fn max_walk_commits() -> usize {
     #[cfg(debug_assertions)]
     if let Some(limit) = std::env::var("RIVET_TEST_HISTORY_WALK_COMMITS")
@@ -172,7 +183,13 @@ struct Reader {
     cache: BTreeMap<String, Arc<State>>,
     commits: RefCell<BTreeMap<String, Vec<u8>>>,
     order: Vec<String>,
-    commit_cutoff: Option<String>,
+    path: String,
+    next_page: Option<String>,
+    // Inclusive raw and file-changing depths from the seed, retained across pages.
+    depths: BTreeMap<String, (usize, usize)>,
+    changed: BTreeSet<String>,
+    conservative: bool,
+    raw_fallback: bool,
     aliases: BTreeMap<String, String>,
     snapshots: BTreeMap<String, Snapshot>,
     coverage: Coverage,
@@ -180,24 +197,11 @@ struct Reader {
 
 impl Reader {
     fn walk_limit(&self) -> usize {
-        if self.order.is_empty() {
-            // A missing older object can prevent seeding a readable interval.
-            // Restore may still use that interval, under the old raw bound.
-            MAX_COMMITS
-        } else {
-            max_walk_commits()
-        }
+        if self.conservative { max_commits() } else { max_walk_commits() }
     }
 
     fn walk_failure(&self) -> Diagnostic {
-        Diagnostic::new(
-            ErrorCode::HistoryResourceLimit,
-            if self.order.is_empty() {
-                "commits"
-            } else {
-                "walk_commits"
-            },
-        )
+        failure(Failure::Limit(if self.conservative { "commits" } else { "walk_commits" }))
     }
 
     fn command(&self, args: &[&str], cap: usize) -> Result<Vec<u8>, Failure> {
@@ -330,109 +334,135 @@ impl Reader {
 
 impl Reader {
     fn check_commit(&self, oid: &str) -> Result<(), Failure> {
-        if self.commit_cutoff.as_deref() == Some(oid) {
-            return Err(Failure::Limit("commits"));
+        if let Some(&(raw, changes)) = self.depths.get(oid) {
+            if self.conservative && raw > max_commits() || changes > max_commits() {
+                return Err(Failure::Limit("commits"));
+            }
+            if raw > max_walk_commits() {
+                return Err(Failure::Limit("walk_commits"));
+            }
         }
         Ok(())
     }
 
-    /// Bound file changes separately from the raw integration chain. The extra
-    /// entry remains a snapshot preimage, but cannot be inspected as a commit.
-    fn seed(&mut self, tip: &str, path: &str) -> Result<String, Failure> {
-        self.order.clear();
-        self.aliases.clear();
-        self.commit_cutoff = None;
-        let count = format!("--max-count={}", max_walk_commits() + 1);
-        let cap = ((max_walk_commits() + 1) * (self.oid_len + 1)).min(max_bytes());
-        let walk = self.command(&["rev-list", "--first-parent", &count, tip], cap)?;
-        let walk = String::from_utf8(walk).map_err(|_| Failure::Gap("invalid_history_walk"))?;
-        self.order = walk.lines().map(str::to_owned).collect();
-        if self
-            .order
-            .iter()
-            .any(|oid| !valid_oid(oid, self.oid_len, OidCase::Canonical))
-        {
-            return Err(Failure::Gap("invalid_history_walk"));
-        }
-        if self.order.is_empty() {
-            return Ok(walk);
-        }
-        // Git limits the path-changing results; its pipe and deadline also
-        // bound traversal through unchanged commits. Include root creations.
-        let count = format!("--max-count={}", MAX_COMMITS + 1);
-        let changes = match self.command(
-            &[
-                "rev-list",
-                "--first-parent",
-                "--full-history",
-                &count,
-                tip,
-                "--",
-                path,
-            ],
-            MIB,
-        ) {
+    /// Fetch only the next raw interval. The excluded sentinel bounds the path
+    /// query too: old damage and large old tails cannot affect a recent proof.
+    fn page(&mut self, tip: &str) -> Result<(), Failure> {
+        let start = self.order.len();
+        let count = WALK_PAGE.min(max_walk_commits().saturating_sub(start)) + 1;
+        let count_arg = format!("--max-count={count}");
+        let walk = self.command(
+            &["rev-list", "--first-parent", &count_arg, tip],
+            count * (self.oid_len + 1),
+        );
+        let bytes = match walk {
             Ok(bytes) => bytes,
-            // Without a path proof, retain the old raw-commit bound and gap
-            // handling rather than treating unproven snapshots as unchanged.
-            Err(Failure::Gap(_)) => {
-                self.order.truncate(MAX_COMMITS + 1);
-                self.commit_cutoff = self.order.get(MAX_COMMITS).cloned();
-                return Ok(self.order.join("\n"));
+            Err(Failure::Gap(reason)) => {
+                // Keep the readable prefix, then use raw headers conservatively.
+                // Do not retry or reset the shared received-byte allowance.
+                note(&mut self.coverage, reason);
+                self.conservative = true;
+                self.raw_fallback = true;
+                self.next_page = None;
+                self.append_raw(tip);
+                return Ok(());
             }
             Err(e) => return Err(e),
         };
-        let changes =
-            std::str::from_utf8(&changes).map_err(|_| Failure::Gap("invalid_history_walk"))?;
+        let walk = std::str::from_utf8(&bytes).map_err(|_| Failure::Gap("invalid_history_walk"))?;
+        let mut page: Vec<String> = walk.lines().map(str::to_owned).collect();
+        if page.first().map(String::as_str) != Some(tip)
+            || page.len() > count
+            || page.iter().any(|oid| !valid_oid(oid, self.oid_len, OidCase::Canonical)
+                || self.depths.contains_key(oid))
+            || page.iter().collect::<BTreeSet<_>>().len() != page.len()
+        {
+            return Err(Failure::Gap("invalid_history_walk"));
+        }
+        self.next_page = (page.len() == count).then(|| page.pop().expect("sentinel"));
+        if page.is_empty() {
+            // Raw quota's sentinel is still available as a preimage, never a commit.
+            self.append_raw(tip);
+            return Ok(());
+        }
+        let mut args = vec!["rev-list", "--first-parent", "--full-history", tip];
+        let exclude = self.next_page.as_ref().map(|oid| format!("^{oid}"));
+        if let Some(exclude) = &exclude { args.push(exclude); }
+        args.extend(["--", &self.path]);
+        let changes = if self.conservative { None } else {
+            match self.command(&args, WALK_PAGE * (self.oid_len + 1)) {
+                Ok(bytes) => Some(bytes),
+                Err(Failure::Gap(_)) => { self.conservative = true; None }
+                Err(e) => return Err(e),
+            }
+        };
         let mut changed = BTreeSet::new();
-        let positions: BTreeMap<_, _> = self
-            .order
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.as_str(), i))
-            .collect();
-        let mut cutoff = None;
-        for oid in changes.lines() {
-            if !valid_oid(oid, self.oid_len, OidCase::Canonical) {
-                return Err(Failure::Gap("invalid_history_walk"));
-            }
-            if !positions.contains_key(oid) {
-                if self.order.len() == max_walk_commits() + 1 {
-                    break;
+        if let Some(bytes) = changes {
+            let changes = std::str::from_utf8(&bytes).map_err(|_| Failure::Gap("invalid_history_walk"))?;
+            for oid in changes.lines() {
+                if !page.iter().any(|rev| rev == oid) || !changed.insert(oid.to_owned()) {
+                    return Err(Failure::Gap("invalid_history_walk"));
                 }
+            }
+        }
+        let mut file_depth = self.order.last().and_then(|oid| self.depths.get(oid)).map_or(0, |d| d.1);
+        let mut representative = tip.to_owned();
+        for (i, oid) in page.iter().enumerate() {
+            let changes_file = self.conservative || changed.contains(oid);
+            file_depth += usize::from(changes_file);
+            self.depths.insert(oid.clone(), (start + i + 1, file_depth));
+            if changes_file { self.changed.insert(oid.clone()); }
+            if !self.conservative && fast_reads() {
+                self.aliases.insert(oid.clone(), representative.clone());
+                if changed.contains(oid) {
+                    representative = page.get(i + 1).or(self.next_page.as_ref()).cloned().unwrap_or_default();
+                }
+            }
+        }
+        // The sentinel's snapshot is needed to describe the page's last commit.
+        if !self.conservative && fast_reads() {
+            if let Some(next) = &self.next_page {
+                self.aliases.insert(next.clone(), representative);
+            }
+        }
+        self.order.extend(page);
+        Ok(())
+    }
+
+    fn append_raw(&mut self, oid: &str) {
+        let file_depth = self.order.last().and_then(|oid| self.depths.get(oid)).map_or(0, |d| d.1);
+        self.depths.insert(oid.into(), (self.order.len() + 1, file_depth + 1));
+        self.changed.insert(oid.into());
+        self.order.push(oid.into());
+    }
+
+    fn visit(&mut self, oid: &str) -> Result<(), Failure> {
+        if !self.depths.contains_key(oid) {
+            if self.raw_fallback {
+                self.append_raw(oid);
+            } else if self.next_page.as_deref() == Some(oid) {
+                self.page(oid)?;
+            } else {
                 return Err(Failure::Gap("invalid_history_walk"));
             }
-            changed.insert(oid.to_owned());
-            if changed.len() == MAX_COMMITS + 1 {
-                cutoff = Some(positions[oid]);
-            }
         }
-        if let Some(index) = cutoff {
-            self.commit_cutoff = Some(self.order[index].clone());
-            self.order.truncate(index + 1);
-        }
-        // Low-budget fixtures exercise the single-object boundaries directly.
-        // Near a real request's ceiling, also avoid speculative reads.
-        if !fast_reads() {
-            return Ok(self.order.join("\n"));
-        }
-        let mut representative = tip.to_owned();
-        for pair in self.order.windows(2) {
-            self.aliases.insert(pair[0].clone(), representative.clone());
-            if changed.contains(&pair[0]) {
-                representative = pair[1].clone();
-            }
-            self.aliases.insert(pair[1].clone(), representative.clone());
-        }
-        Ok(self.order.join("\n"))
+        self.check_commit(oid)
+    }
+
+    fn seed(&mut self, tip: &str, path: &str) -> Result<(), Failure> {
+        self.order.clear();
+        self.aliases.clear();
+        self.depths.clear();
+        self.changed.clear();
+        self.path = path.into();
+        self.next_page = None;
+        self.conservative = false;
+        self.raw_fallback = false;
+        self.page(tip)
     }
 
     fn seed_restore(&mut self, tip: &str, path: &str) -> Result<(), Diagnostic> {
-        match self.seed(tip, path) {
-            // A readable selected interval may end before missing older history.
-            Ok(_) | Err(Failure::Gap("missing_object")) => Ok(()),
-            Err(e) => Err(failure(e)),
-        }
+        self.seed(tip, path).map_err(failure)
     }
 
     /// Batch only bounded commit objects, probing sizes before receiving bodies.
@@ -441,7 +471,7 @@ impl Reader {
         if !fast_reads() {
             return Ok(());
         }
-        let Some(start) = self.order.iter().position(|rev| rev == oid) else {
+        let Some(start) = self.depths.get(oid).map(|depth| depth.0 - 1) else {
             return Ok(());
         };
         let wanted = &self.order[start..(start + 64).min(self.order.len())];
@@ -656,7 +686,12 @@ fn reader(project: &Project, budget: Arc<ReadBudget>) -> Result<(Reader, Repo), 
             cache: BTreeMap::new(),
             commits: RefCell::new(BTreeMap::new()),
             order: vec![],
-            commit_cutoff: None,
+            path: String::new(),
+            next_page: None,
+            depths: BTreeMap::new(),
+            changed: BTreeSet::new(),
+            conservative: false,
+            raw_fallback: false,
             aliases: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             coverage: Coverage::default(),
@@ -786,6 +821,7 @@ pub(crate) struct Assertion {
     // instead validates the full chain to the original supplied tip.
     verified: String,
     distance: usize,
+    file_distance: usize,
     budget: Arc<ReadBudget>,
 }
 
@@ -807,27 +843,25 @@ impl Assertion {
         self.check_with(&mut reader, head).map(|_| ())
     }
 
-    fn check_with(&self, reader: &mut Reader, head: Option<&str>) -> Result<usize, Diagnostic> {
+    fn check_with(&self, reader: &mut Reader, head: Option<&str>) -> Result<(usize, usize), Diagnostic> {
         let head =
             head.ok_or_else(|| Diagnostic::new(ErrorCode::HistoryChanged, "HEAD disappeared"))?;
         if head == self.verified {
-            return Ok(self.distance);
+            return Ok((self.distance, self.file_distance));
         }
         reader.seed_restore(head, &self.path)?;
         let chain = reader.chain_to_any(head, &[&self.verified, &self.tip])?;
-        // Reusing a verified prefix must not move the original supplied tip
-        // past the file-change cutoff when HEAD advances again.
-        reader.check_commit(&self.tip).map_err(failure)?;
-        if reader.commit_cutoff.is_some() && !reader.order.contains(&self.tip) {
-            return Err(failure(Failure::Limit("commits")));
-        }
-        let distance = if chain.last().map(String::as_str) == Some(self.verified.as_str()) {
-            self.distance + chain.len() - 1
-        } else {
-            chain.len()
-        };
+        let last = chain.last().expect("inclusive chain");
+        let reuse = last == &self.verified;
+        let distance = chain.len() + if reuse { self.distance - 1 } else { 0 };
+        let file_distance = reader.depths[last].1 + if reuse {
+            self.file_distance.saturating_sub(usize::from(reader.changed.contains(last)))
+        } else { 0 };
         if distance > reader.walk_limit() {
             return Err(reader.walk_failure());
+        }
+        if file_distance > max_commits() {
+            return Err(failure(Failure::Limit("commits")));
         }
         for oid in chain {
             let state = reader
@@ -842,16 +876,16 @@ impl Assertion {
                 ));
             }
         }
-        Ok(distance)
+        Ok((distance, file_distance))
     }
 }
 
 impl Reader {
-    fn chain(&self, from: &str, until: &str) -> Result<Vec<String>, Diagnostic> {
+    fn chain(&mut self, from: &str, until: &str) -> Result<Vec<String>, Diagnostic> {
         self.chain_to_any(from, &[until])
     }
 
-    fn chain_to_any(&self, from: &str, until: &[&str]) -> Result<Vec<String>, Diagnostic> {
+    fn chain_to_any(&mut self, from: &str, until: &[&str]) -> Result<Vec<String>, Diagnostic> {
         let mut rev = Some(from.to_owned());
         let mut chain = vec![];
         for _ in 0..self.walk_limit() {
@@ -861,7 +895,7 @@ impl Reader {
                     "supplied OID is not on the selected first-parent chain",
                 )
             })?;
-            self.check_commit(&oid).map_err(failure)?;
+            self.visit(&oid).map_err(failure)?;
             let done = until.contains(&oid.as_str());
             if !done {
                 rev = self.parent(&oid).map_err(failure)?;
@@ -874,10 +908,18 @@ impl Reader {
         Err(self.walk_failure())
     }
 
-    fn parent(&self, oid: &str) -> Result<Option<String>, Failure> {
+    fn parent(&mut self, oid: &str) -> Result<Option<String>, Failure> {
         let bytes = self.object("commit", oid, max_metadata())?;
         let commit = parse_commit(&bytes, self.oid_len).map_err(Failure::Gap)?;
-        Ok(commit.parents.first().map(|p| (*p).to_owned()))
+        let parent = commit.parents.first().map(|p| (*p).to_owned());
+        if !self.raw_fallback {
+            let index = self.depths[oid].0 - 1;
+            let expected = self.order.get(index + 1).or(self.next_page.as_ref());
+            if expected.is_some() && parent.as_ref() != expected {
+                return Err(Failure::Gap("invalid_history_walk"));
+            }
+        }
+        Ok(parent)
     }
 }
 
@@ -1038,9 +1080,10 @@ pub(crate) fn prepare(
         tip: request.history_tip.into(),
         verified: request.history_tip.into(),
         distance: 1,
+        file_distance: usize::from(reader.changed.contains(request.history_tip)),
         budget,
     };
-    assertion.distance = assertion.check_with(&mut reader, repo.head.as_deref())?;
+    (assertion.distance, assertion.file_distance) = assertion.check_with(&mut reader, repo.head.as_deref())?;
     assertion.verified = repo.head.clone().expect("HEAD");
     if let Some(rev) = request.rev {
         reader
@@ -1063,7 +1106,7 @@ pub(crate) fn prepare(
     let mut selected = None;
     for _ in 0..reader.walk_limit() {
         let Some(oid) = next.take() else { break };
-        reader.check_commit(&oid).map_err(failure)?;
+        reader.visit(&oid).map_err(failure)?;
         let snap = reader.snapshot(&oid, path, request.id).map_err(failure)?;
         if snap.state.status == "absent" {
             return Err(Diagnostic::new(
@@ -1334,7 +1377,12 @@ pub fn item_log(
             cache: BTreeMap::new(),
             commits: RefCell::new(BTreeMap::new()),
             order: vec![],
-            commit_cutoff: None,
+            path: String::new(),
+            next_page: None,
+            depths: BTreeMap::new(),
+            changed: BTreeSet::new(),
+            conservative: false,
+            raw_fallback: false,
             aliases: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             coverage,
@@ -1469,32 +1517,34 @@ fn read_history(
 ) -> Result<(), Failure> {
     let shallow = reader.command(&["rev-parse", "--is-shallow-repository"], 64)?;
     reader.coverage.shallow = shallow == b"true\n";
-    let walk = reader.seed(tip, path);
-    let walk = match walk {
-        Ok(walk) => walk,
-        Err(Failure::Gap(reason)) => {
-            note(&mut reader.coverage, reason);
-            // Preserve the readable tip even if rev-list cannot traverse a
-            // missing parent. Raw commit headers still distinguish it from root.
-            format!("{tip}\n")
-        }
-        Err(e) => return Err(e),
-    };
+    reader.seed(tip, path)?;
     // The full escaped envelope, including branch metadata, was charged before rows.
     let mut compact = envelope.0 + ENVELOPE_RESERVE;
     let mut pretty = envelope.1 + ENVELOPE_RESERVE;
-    let walk_len = walk.lines().count();
     let mut expected = Some(tip.to_owned());
-    for (i, rev) in walk.lines().enumerate() {
-        if i == max_walk_commits() {
-            return Err(Failure::Limit("walk_commits"));
+    let mut i = 0;
+    loop {
+        if i == reader.order.len() {
+            if let Some(next) = reader.next_page.clone() {
+                reader.page(&next)?;
+            } else { break; }
         }
-        if expected.as_deref() != Some(rev) {
+        let rev = reader.order[i].clone();
+        reader.visit(&rev)?;
+        i += 1;
+        if expected.as_deref() != Some(rev.as_str()) {
             return Err(Failure::Gap("invalid_history_walk"));
         }
+        let rev = rev.as_str();
         let bytes = reader.object("commit", rev, max_metadata())?;
         let commit = parse_commit(&bytes, reader.oid_len).map_err(Failure::Gap)?;
         let parent = commit.parents.first().copied();
+        if !reader.raw_fallback {
+            let next = reader.order.get(i).or(reader.next_page.as_ref());
+            if next.is_some() && parent != next.map(String::as_str) {
+                return Err(Failure::Gap("invalid_history_walk"));
+            }
+        }
         expected = parent.map(str::to_owned);
         let after = reader.observe(rev, path, id)?;
         let before = match parent {
@@ -1510,7 +1560,7 @@ fn read_history(
                 note(&mut reader.coverage, state.reason.unwrap_or("parse_gap"));
             }
         }
-        let last = i + 1 == walk_len;
+        let last = i == reader.order.len() && reader.next_page.is_none();
         if last && parent.is_some() && reader.coverage.shallow {
             note(&mut reader.coverage, "shallow_boundary");
         }

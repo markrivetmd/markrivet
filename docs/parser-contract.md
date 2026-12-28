@@ -896,11 +896,16 @@ immutable object size before allocation; no tree is materialized in the live
 root. Replace objects are disabled. Partial/promisor repositories are refused
 before history access, and history Git children set `GIT_NO_LAZY_FETCH=1`.
 
-Commit metadata is size-probed and read in bounded batches. A literal-path Git
-diff walk identifies unchanged file snapshots, which share observations. Only
+Raw commit IDs are read in bounded pages on demand. Each page uses a
+literal-path Git diff walk bounded by the same raw interval to identify unchanged
+file snapshots, which share observations. Commit metadata is size-probed and
+read in bounded batches. A later page failure preserves earlier readable rows. Only
 file-changing commits count toward the 10,000 limit; every traversed commit
 counts toward the raw-walk limit and has its raw metadata validated. If the path
-walk fails, traversal keeps a 10,000 raw-commit cutoff without sharing snapshots.
+walk fails, traversal conservatively counts all raw commits from the tip toward
+the 10,000 cutoff and stops immediately if already past it; unproven intervals
+never share snapshots. Restore proofs stop at their required endpoint, and
+cached verified intervals retain both raw and file-changing depths.
 Discovery does not stop at an item's
 first observed appearance, since older incarnations may exist.
 
@@ -926,7 +931,9 @@ The independent limits are 10,000 file-changing commits, 1,000,000 raw
 first-parent commits, 1,000 distinct blobs, 8 MiB per
 blob, 64 MiB cumulative decoded documents, 256 KiB commit metadata, 64 MiB
 received stdout/stderr, 64 MiB retained details, and 64 MiB complete serialized
-response in either CLI format. Before a response row retains another reference
+response in either CLI format. These are independent upper bounds: received
+bytes can stop traversal before the raw-commit limit, depending on metadata
+sizes and object format. Before a response row retains another reference
 to cached content, a counting serializer charges its compact and pretty JSON,
 including escaping, keys, separators and outer indentation. Envelope space is
 reserved for coverage counters, diagnostics and the API's `ok` field. Complete

@@ -2874,12 +2874,16 @@ worktrees. Missing objects cannot trigger lazy fetch.
 Limits per request are 10,000 file-changing commits and 1,000,000 inspected
 first-parent commits, including commits that leave the file unchanged. Every
 inspected commit's raw metadata and first-parent link are still checked.
-The cutoffs are `commits` and `walk_commits`, respectively. If Git cannot prove
-the file-changing interval, traversal retains a 10,000 raw-commit cutoff.
+The cutoffs are `commits` and `walk_commits`, respectively. Traversal reads bounded
+pages on demand, retaining readable recent history if an older page fails. If
+Git cannot prove an interval, traversal uses a conservative 10,000 raw-commit
+cutoff from the tip (or stops at once if already past it).
 The other limits are 1,000 distinct document blobs,
 8 MiB per blob, 64 MiB decoded document bytes, 256 KiB per commit's metadata,
 64 MiB total received Git stdout/stderr, 64 MiB retained history details and
 64 MiB for the complete compact or pretty JSON response including its newline.
+These limits are independent upper bounds; received bytes can stop a walk well
+before the raw-commit limit, depending on metadata sizes and object format.
 Each Git child keeps its 30-second deadline; stdout is capped for its
 command and stderr at 64 KiB while receiving. Repeated cached content and JSON
 escaping count towards response limits. A cutoff reports
