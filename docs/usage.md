@@ -2888,7 +2888,7 @@ Each Git child keeps its 30-second deadline; stdout is capped for its
 command and stderr at 64 KiB while receiving. Repeated cached content and JSON
 escaping count towards response limits. A cutoff reports
 `history_resource_limit` and the limiting budget. An envelope too large to
-return a partial result refuses with the same code. There is no pagination.
+return a partial result refuses with the same code. There is no response pagination.
 
 This command opens raw Git objects without checking out historical content.
 It takes no project writer lock, performs no recovery, and does not write the

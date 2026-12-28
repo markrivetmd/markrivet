@@ -450,10 +450,11 @@ impl Reader {
             }
         }
         // The sentinel's snapshot is needed to describe the page's last commit.
-        if !self.conservative && fast_reads() {
-            if let Some(next) = &self.next_page {
-                self.aliases.insert(next.clone(), representative);
-            }
+        if !self.conservative
+            && fast_reads()
+            && let Some(next) = &self.next_page
+        {
+            self.aliases.insert(next.clone(), representative);
         }
         self.order.extend(page);
         Ok(())
