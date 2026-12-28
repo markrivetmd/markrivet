@@ -4803,7 +4803,10 @@ fn pid_namespace_probe_refusal_skips_locally_and_fails_when_required() {
                 "{stderr}"
             );
             if !missing {
-                assert!(stderr.contains("synthetic PID namespace refusal"), "{stderr}");
+                assert!(
+                    stderr.contains("synthetic PID namespace refusal"),
+                    "{stderr}"
+                );
             }
         }
     }
