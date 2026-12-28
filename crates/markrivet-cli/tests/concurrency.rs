@@ -7294,8 +7294,8 @@ fn history_cached_ancestry_keeps_the_combined_commit_bound() {
 
 #[test]
 fn history_cached_ancestry_keeps_the_combined_file_change_bound() {
-    for suffix in [2, 3] {
-        let (s, _, request) =
+    for suffix in [1, 2, 3] {
+        let (s, id, request) =
             Store::history_fixture(&format!("history-cache-file-bound-{suffix}"), "refuse");
         let original = read(&s.root, WIDGETS);
         let sibling = s.items()[1].clone();
@@ -7311,8 +7311,8 @@ fn history_cached_ancestry_keeps_the_combined_file_change_bound() {
         );
         pause.wait();
         // Every suffix changes the file, while the selected target stays unchanged.
-        // With two commits only HEAD-to-source exceeds 8; with three the
-        // HEAD-to-tip interval already exceeds it. Both must refuse.
+        // One commit reaches exactly 8, counting the shared tip once. With
+        // two only HEAD-to-source exceeds 8; with three HEAD-to-tip does too.
         for n in 5..5 + suffix {
             let (code, out) = s.set(&sibling, &format!("[ ] sibling version {n}"), &[]);
             assert_eq!(code, 0, "{out}");
@@ -7323,6 +7323,18 @@ fn history_cached_ancestry_keeps_the_combined_file_change_bound() {
         let head = s.head();
         pause.release();
         let (code, out) = finish(restore);
+        if suffix == 1 {
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(out["commit"]["status"], "committed", "{out}");
+            let after = read(&s.root, WIDGETS);
+            assert!(!after.contains("Current content."));
+            assert_ne!(s.head(), head);
+            assert_eq!(
+                history_outside_footprint(&before, &id),
+                history_outside_footprint(&after, &id)
+            );
+            continue;
+        }
         assert_eq!(code, 2, "{out}");
         assert_eq!(out["error"]["code"], "history_resource_limit", "{out}");
         assert_eq!(read(&s.root, WIDGETS), before);
