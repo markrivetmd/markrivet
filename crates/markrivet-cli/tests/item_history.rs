@@ -1255,6 +1255,39 @@ fn restore_can_prove_locally_available_parents_beyond_a_shallow_walk() {
 }
 
 #[test]
+fn restore_before_a_missing_commit_uses_the_readable_raw_interval() {
+    let (s, missing, mut request) = Store::restoration(
+        "history-restore-before-missing",
+        A,
+        &A.replace("first", "middle"),
+    );
+    let middle = s.git(&["rev-parse", "HEAD"]);
+    s.commit(&A.replace("first", "latest"));
+    let log = s.log();
+    request["history_tip"] = log["history_tip"].clone();
+    request["guard"] = log["restore_guard"].clone();
+    request["rev"] = json!(middle);
+    request["preview"] = json!(true);
+    std::fs::remove_file(
+        s.root
+            .join(".git/objects")
+            .join(&missing[..2])
+            .join(&missing[2..]),
+    )
+    .unwrap();
+    let before = snapshot(&s.root);
+    for explicit in [true, false] {
+        if !explicit {
+            request.as_object_mut().unwrap().remove("rev");
+        }
+        let (code, out) = s.restore(&request);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out["resolved_rev"], middle);
+        assert_unchanged(&s.root, &before);
+    }
+}
+
+#[test]
 fn history_file_change_bound_is_incomplete_and_cannot_restore_through_it() {
     let changed = A.replace("first", "second");
     let (s, old, mut request) = Store::restoration("history-relevant-limit", A, &changed);
@@ -1278,22 +1311,42 @@ fn history_file_change_bound_is_incomplete_and_cannot_restore_through_it() {
 
 #[test]
 fn long_history_still_checks_every_raw_first_parent_link() {
-    let s = Store::new("history-long-parent-proof");
-    s.commit(A);
+    let (s, _, mut request) = Store::restoration(
+        "history-long-parent-proof",
+        A,
+        &A.replace("first", "second"),
+    );
     s.import_versions(10_101, "unrelated", &["one", "two"]);
+    let complete = s.log();
+    request["history_tip"] = complete["history_tip"].clone();
+    request["guard"] = complete["restore_guard"].clone();
+    request["preview"] = json!(true);
     let shim = s.script(
         r#"
 if 'rev-list' in sys.argv and '--' not in sys.argv:
-    p = subprocess.run(['/usr/bin/git'] + sys.argv[1:], capture_output=True)
+    # Keep a full page and sentinel so raw-link validation catches the omission.
+    args = list(sys.argv[1:])
+    for i, arg in enumerate(args):
+        if arg.startswith('--max-count='):
+            args[i] = '--max-count=' + str(int(arg.split('=')[1]) + 1)
+    p = subprocess.run(['/usr/bin/git'] + args, capture_output=True)
     lines = p.stdout.splitlines(keepends=True)
     sys.stdout.buffer.write(b''.join(lines[:3] + lines[4:]))
     sys.exit(p.returncode)
 os.execv('/usr/bin/git', ['git'] + sys.argv[1:])
 "#,
     );
-    let log = s.log_at(PATH, &[("RIVET_TEST_GIT", shim)]);
+    let log = s.log_at(PATH, &[("RIVET_TEST_GIT", shim.clone())]);
     assert_eq!(log["coverage"]["complete"], false, "{log}");
     assert_eq!(log["coverage"]["boundary"], "invalid_history_walk");
+    let mut env = s.env();
+    env.push(("RIVET_TEST_GIT", shim));
+    let before = snapshot(&s.root);
+    let (code, out) = finish(spawn(&s.root, "revert-item", &request, &env));
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out["error"]["code"], "history_gap");
+    assert_eq!(out["error"]["message"], "invalid_history_walk");
+    assert_unchanged(&s.root, &before);
 }
 
 #[test]

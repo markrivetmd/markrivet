@@ -7294,36 +7294,40 @@ fn history_cached_ancestry_keeps_the_combined_commit_bound() {
 
 #[test]
 fn history_cached_ancestry_keeps_the_combined_file_change_bound() {
-    let (s, _, request) = Store::history_fixture("history-cache-file-bound", "refuse");
-    let original = read(&s.root, WIDGETS);
-    let sibling = s.items()[1].clone();
-    for n in 0..5 {
-        let (code, out) = s.set(&sibling, &format!("[ ] sibling version {n}"), &[]);
-        assert_eq!(code, 0, "{out}");
+    for suffix in [2, 3] {
+        let (s, _, request) =
+            Store::history_fixture(&format!("history-cache-file-bound-{suffix}"), "refuse");
+        let original = read(&s.root, WIDGETS);
+        let sibling = s.items()[1].clone();
+        for n in 0..5 {
+            let (code, out) = s.set(&sibling, &format!("[ ] sibling version {n}"), &[]);
+            assert_eq!(code, 0, "{out}");
+        }
+        let pause = Pause::new(&s.root, "restore_selected");
+        let restore = s.spawn(
+            "revert-item",
+            &request,
+            &[pause.env(), ("RIVET_TEST_HISTORY_COMMITS", "8".into())],
+        );
+        pause.wait();
+        // Every suffix changes the file, while the selected target stays unchanged.
+        // With two commits only HEAD-to-source exceeds 8; with three the
+        // HEAD-to-tip interval already exceeds it. Both must refuse.
+        for n in 5..5 + suffix {
+            let (code, out) = s.set(&sibling, &format!("[ ] sibling version {n}"), &[]);
+            assert_eq!(code, 0, "{out}");
+        }
+        let before = read(&s.root, WIDGETS);
+        assert!(before.contains("Current content."));
+        assert_ne!(before, original);
+        let head = s.head();
+        pause.release();
+        let (code, out) = finish(restore);
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out["error"]["code"], "history_resource_limit", "{out}");
+        assert_eq!(read(&s.root, WIDGETS), before);
+        assert_eq!(s.head(), head);
     }
-    let pause = Pause::new(&s.root, "restore_selected");
-    let restore = s.spawn(
-        "revert-item",
-        &request,
-        &[pause.env(), ("RIVET_TEST_HISTORY_COMMITS", "8".into())],
-    );
-    pause.wait();
-    // Every suffix changes the file, while the selected target stays unchanged.
-    // The short new suffix fits on its own; the cached prefix makes it exceed 8.
-    for n in 5..8 {
-        let (code, out) = s.set(&sibling, &format!("[ ] sibling version {n}"), &[]);
-        assert_eq!(code, 0, "{out}");
-    }
-    let before = read(&s.root, WIDGETS);
-    assert!(before.contains("Current content."));
-    assert_ne!(before, original);
-    let head = s.head();
-    pause.release();
-    let (code, out) = finish(restore);
-    assert_eq!(code, 2, "{out}");
-    assert_eq!(out["error"]["code"], "history_resource_limit", "{out}");
-    assert_eq!(read(&s.root, WIDGETS), before);
-    assert_eq!(s.head(), head);
 }
 
 #[test]

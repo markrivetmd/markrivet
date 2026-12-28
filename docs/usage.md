@@ -2883,8 +2883,10 @@ The other limits are 1,000 distinct document blobs,
 8 MiB per blob, 64 MiB decoded document bytes, 256 KiB per commit's metadata,
 64 MiB total received Git stdout/stderr, 64 MiB retained history details and
 64 MiB for the complete compact or pretty JSON response including its newline.
-These limits are independent upper bounds; received bytes can stop a walk well
-before the raw-commit limit, depending on metadata sizes and object format.
+These limits are independent upper bounds. The 1,000,000 raw-commit ceiling is
+an additional backstop: the received-byte budget prevents release walks from
+reaching it. Earlier reach depends on metadata sizes, object format and the
+other budgets.
 Each Git child keeps its 30-second deadline; stdout is capped for its
 command and stderr at 64 KiB while receiving. Repeated cached content and JSON
 escaping count towards response limits. A cutoff reports

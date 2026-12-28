@@ -873,10 +873,19 @@ pub(crate) struct Assertion {
     verified: String,
     distance: usize,
     file_distance: usize,
+    // Tip-to-source file charge, excluding the shared tip.
+    source_files: usize,
     budget: Arc<ReadBudget>,
 }
 
 impl Assertion {
+    fn check_file_distance(&self, distance: usize) -> Result<(), Diagnostic> {
+        if distance + self.source_files > max_commits() {
+            return Err(failure(Failure::Limit("commits")));
+        }
+        Ok(())
+    }
+
     /// Validate against the exact HEAD/branch which landing will put in its Record.
     pub(crate) fn check(
         &self,
@@ -902,6 +911,7 @@ impl Assertion {
         let head =
             head.ok_or_else(|| Diagnostic::new(ErrorCode::HistoryChanged, "HEAD disappeared"))?;
         if head == self.verified {
+            self.check_file_distance(self.file_distance)?;
             return Ok((self.distance, self.file_distance));
         }
         reader.seed_restore(head, &self.path)?;
@@ -919,9 +929,7 @@ impl Assertion {
         if distance > reader.walk_limit() {
             return Err(reader.walk_failure());
         }
-        if file_distance > max_commits() {
-            return Err(failure(Failure::Limit("commits")));
-        }
+        self.check_file_distance(file_distance)?;
         for oid in chain {
             let state = reader
                 .snapshot(&oid, &self.path, &self.id)
@@ -1149,6 +1157,7 @@ pub(crate) fn prepare(
         verified: request.history_tip.into(),
         distance: 1,
         file_distance: usize::from(reader.changed.contains(request.history_tip)),
+        source_files: 0,
         budget,
     };
     (assertion.distance, assertion.file_distance) =
@@ -1218,6 +1227,10 @@ pub(crate) fn prepare(
             "no selectable snapshot in the bounded first-parent interval",
         )
     })?;
+    assertion.source_files = reader.depths[&resolved]
+        .1
+        .saturating_sub(usize::from(reader.changed.contains(request.history_tip)));
+    assertion.check_file_distance(assertion.file_distance)?;
     // Validate historical carrier/descendant support with the same set planner.
     let blob = selected.blob.as_deref().expect("present blob");
     let bytes = reader

@@ -937,9 +937,10 @@ The independent limits are 10,000 file-changing commits, 1,000,000 raw
 first-parent commits, 1,000 distinct blobs, 8 MiB per
 blob, 64 MiB cumulative decoded documents, 256 KiB commit metadata, 64 MiB
 received stdout/stderr, 64 MiB retained details, and 64 MiB complete serialized
-response in either CLI format. These are independent upper bounds: received
-bytes can stop traversal before the raw-commit limit, depending on metadata
-sizes and object format. Before a response row retains another reference
+response in either CLI format. These are independent upper bounds. The raw-commit
+ceiling is an additional backstop: the received-byte budget prevents release
+walks from reaching it. Earlier reach depends on metadata sizes, object format
+and the other budgets. Before a response row retains another reference
 to cached content, a counting serializer charges its compact and pretty JSON,
 including escaping, keys, separators and outer indentation. Envelope space is
 reserved for coverage counters, diagnostics and the API's `ok` field. Complete
