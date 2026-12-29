@@ -11,7 +11,7 @@ const ENGINE: &str = concat!(
     "/",
     env!("RIVET_BUILD_FINGERPRINT")
 );
-const PARSER: &str = "rivet-parser-1/comrak-0.55.0/markstay-0.16.2/yaml-rust2-0.13.0";
+const PARSER: &str = "rivet-parser-1/comrak-0.55.0/markstay-0.17.0/yaml-rust2-0.13.0";
 
 #[test]
 fn parser_versions_match_the_lockfile() {

@@ -282,3 +282,29 @@ fn a_definition_first_document_keeps_its_bom_and_run_during_a_neighbor_write() {
         assert_eq!(get(&root, "defs0001")["revision"], before["revision"]);
     }
 }
+
+#[test]
+fn a_run_refusal_names_its_batch_operation_and_preserves_the_whole_preimage() {
+    let source =
+        "Paragraph.\n\n[r]: /u\n<!-- stay:defs0001 -->\n\nNeighbor.\n<!-- stay:other001 -->\n";
+    let root = fixture(source);
+    let run = get(&root, "defs0001");
+    let neighbor = get(&root, "other001");
+    let out = refused(
+        &root,
+        "write",
+        json!({"path":"page.md","ops":[
+            {"op":"set","select":{"kind":"id","id":"other001"},"guard":neighbor["revision"],"content":"Changed neighbor."},
+            {"op":"delete","select":{"kind":"id","id":"defs0001"},"guard":run["revision"]}
+        ]}),
+        "unsupported_syntax",
+    );
+    assert_eq!(out["error"]["path"], "page.md");
+    assert!(
+        out["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("op 1:"),
+        "{out}"
+    );
+}

@@ -1257,24 +1257,24 @@ fn write(
             let ops = prepared
                 .as_ref()
                 .map_or(ops, |p| std::slice::from_ref(&p.op));
-            let result = (|| {
-                let find = |name: &str| {
-                    bindings
-                        .iter()
-                        .find(|b| b.name == name)
-                        .cloned()
-                        .ok_or_else(|| {
-                            Diagnostic::new(
-                                ErrorCode::InvalidRequest,
-                                format!("{path} is not in collection {name:?}"),
-                            )
-                        })
-                };
-                let mut planner = Planner::new(doc);
-                let mut changes = vec![];
-                for (n, op) in ops.iter().enumerate() {
-                    op.check_definition_targets(doc)?;
-                    let change = match op {
+            let result =
+                (|| {
+                    let find = |name: &str| {
+                        bindings
+                            .iter()
+                            .find(|b| b.name == name)
+                            .cloned()
+                            .ok_or_else(|| {
+                                Diagnostic::new(
+                                    ErrorCode::InvalidRequest,
+                                    format!("{path} is not in collection {name:?}"),
+                                )
+                            })
+                    };
+                    let mut planner = Planner::new(doc);
+                    let mut changes = vec![];
+                    for (n, op) in ops.iter().enumerate() {
+                        let change = op.check_definition_targets(doc).and_then(|()| match op {
                         Op::UpdateItem {
                             collection,
                             id,
@@ -1375,16 +1375,16 @@ fn write(
                         Op::Stamp { .. } => schema::plan_stamp(&mut planner, bindings, op),
                         Op::DropStay { .. } => planner.drop_stay_bound(op, bindings),
                         _ => planner.structural(op),
-                    }
+                    })
                     .map_err(|mut e| {
                         e.message = format!("op {n}: {}", e.message);
                         e.with_path(path)
                     })?;
-                    changes.push(change);
-                }
-                let outcome = edit::plan(doc, changes).map_err(|e| e.with_path(path))?;
-                Ok::<_, Diagnostic>(outcome)
-            })();
+                        changes.push(change);
+                    }
+                    let outcome = edit::plan(doc, changes).map_err(|e| e.with_path(path))?;
+                    Ok::<_, Diagnostic>(outcome)
+                })();
             let outcome = result?;
             let candidate_revision =
                 crate::revision("document", "", outcome.candidate.as_bytes(), &[]);
