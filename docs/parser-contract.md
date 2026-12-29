@@ -239,18 +239,55 @@ the candidate then fails its own shape check.
 
 ## markstay profile
 
-Rivet pins the markstay specification v1.12, `SPEC.md` SHA-256
-`3675999a4836ff5be9ab73b7eb64d27756aa081eb82aa6799dde826a9522f60f` (`docs/spec.md`
-at revision `877d856addea8b600855b55fd96e16424c1e219f` of the public repository
+Rivet pins the markstay specification v1.13, `SPEC.md` SHA-256
+`ed1ecb68f3e20f005c5bc66ee8a26679aa2cc158103a4a76b73bccf24ab6f55d` (`docs/spec.md`
+at revision `31143b925615b0d9f699d2c471220314ca2bfa50` of the public repository
 [markstay.org](https://markstay.org) is built from), and the `markstay` crate
-0.16.2 for the marker grammar (§4) and §8 digests. Rivet uses only the crate's
+0.17.0 for the marker grammar (§4) and §8 digests. Rivet uses only the crate's
 marker scanner, fence mask, digest and id minting.
 
-The requirement is exact (`=0.16.2`), because which markers are live and what a
+The requirement is exact (`=0.17.0`), because which markers are live and what a
 digest covers must not change under a store without a review here. A crate that
-depends on `markrivet-core` shares the pin. Cargo builds one 0.16 release of
-`markstay` for both, so its own requirement must accept 0.16.2: `"0.16"` does,
-and `"=0.16.1"` fails to resolve. It moves when Rivet's pin does.
+depends on `markrivet-core` shares the pin. Cargo builds one 0.17 release of
+`markstay` for both, so its own requirement must accept 0.17.0: `"0.17"` does,
+and `"=0.17.1"` fails to resolve. It moves when Rivet's pin does.
+
+The tree corpus has three explicit `unsupported_syntax` cases in Rivet:
+
+- `definition-run-continues-across-a-two-line-marker-agrees`;
+- `definition-run-ends-at-a-blank-line-inside-a-marker-diverges`;
+- `definition-line-with-a-marker-on-it-is-a-paragraph-diverges`.
+
+The first two carry multi-line markers; the third hits the pinned parser's
+early inline positions. Every other tree vector compares the complete tree.
+These refusals remain part of the profile; the pin does not claim to read every
+v1.13 input.
+
+A top-level link reference definition run is a block (`definition_run`).
+Consecutive definitions, including repeated labels, join across nonblank
+marker-only lines. A blank line, ordinary comment or other content ends a run;
+a definition inside a list or quote remains part of that container. Definitions
+consumed before a paragraph or setext heading belong only to the run, and the
+following block starts after them. A marker within or under the run identifies
+all its definitions. Its digest may change once as ownership changes.
+
+Run stays are readable and evidence-refreshable, but writes through them refuse
+with `unsupported_syntax`, including stays that previously named the preceding
+block. The diagnostic explains how to move the marker back before retrying.
+Block replacement by definitions alone remains `invalid_content`. A block delete
+still refuses unguarded definitions before the next parser content block. Section
+writes and paragraph-source operations retain their existing permissions:
+reference definitions consumed from a paragraph's prefix remain within that
+paragraph's source permission, checked against the parser's unchanged topology.
+Standalone definitions do not gain paragraph-edit permission. Delete separators
+stop at the original parser boundary of the next paragraph or heading; a move
+also scans definitions consumed before its setext heading, preserving its
+`reference_definition` refusal.
+
+Rivet's independent frontmatter and body parsers set one leading byte-order mark
+aside while retaining original file offsets. The writer preserves it; the mark
+is excluded from block evidence. The markstay crate receives the complete source
+for its own scan, so Rivet does not pre-strip its input a second time.
 
 The crate keeps marker offsets private, so `markers.rs` locates each
 marker's bytes on its line and re-parses its attributes, refusing the document
@@ -349,7 +386,7 @@ children:
   markstay grammar reads. A blank line between the definition and the
   following block avoids the limitation. Location uses the same opener-renaming
   count as split markers below, so code quoting identical text does not mislocate it.
-- Top-level CommonMark nodes are blocks. An HTML block holding only markers
+- Top-level CommonMark nodes and synthesized definition runs are blocks. An HTML block holding only markers
   binds its markers to the preceding content block, across blank lines, or is
   an orphan. Markers inside a block without `subhash` bind to that block.
 - Direct items of a top-level list are child blocks. A `subhash` marker on an

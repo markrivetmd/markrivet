@@ -2548,8 +2548,11 @@ re-read as asked, or nothing is written.
 
 ## Stays and evidence
 
-Stays are [markstay](https://markstay.org) v1.12 markers, so other markstay
-tools read the same ids:
+Stays are [markstay](https://markstay.org) v1.13 markers. Other markstay tools read the same ids.
+The [pinned profile](parser-contract.md#markstay-profile) names the three tree
+vectors Rivet refuses: two with multi-line markers and one with early inline
+positions. These remain `unsupported_syntax`; Rivet does not read every v1.13
+input. A supported example:
 
 ```markdown
 ## Action
@@ -2558,6 +2561,23 @@ tools read the same ids:
 - [ ] **Ship the widget.** Context. <!-- stay:aOne7yT3 subhash=sha256:3379e4c27a51 -->
 <!-- stay:lAct4bQ8 hash=sha256:b0f9c55b88f6 -->
 ```
+
+A run of top-level link reference definitions is one block, including definitions
+separated only by nonblank marker-only lines. A stay between or under them names
+the whole run, and `map` reports its block kind as `definition_run`. Definitions
+inside lists and quotes remain part of their container. A blank line or other
+content ends the run. A stay that previously named the block above the definitions
+now names the definitions, so its stored evidence can drift once; `refresh` may
+update that evidence.
+
+**Migration:** a stay that moves onto a definition run becomes read/refresh-only.
+Edits through it refuse with `unsupported_syntax`, including edits that worked
+when it named the preceding block. To edit the block above, move the marker
+directly under that block by hand, read again and retry. A block `set` to
+only definitions remains `invalid_content`, and deleting a block before unguarded
+definitions remains refused. Section writes keep their existing scope; a definition
+consumed from a paragraph's prefix retains that paragraph's guarded source-edit
+permission, while a standalone definition gains none.
 
 - A `subhash` marker is a list item's own stay and is never reported as its
   list's stay. One inside a nested item or a table addresses nothing and is

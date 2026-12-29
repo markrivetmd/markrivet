@@ -54,20 +54,31 @@ fn blocks(doc: &Document) -> Vec<Value> {
 #[test]
 fn tree_tier_vectors() {
     let corpus = load("tree-parse52.json");
+    const REFUSED: [&str; 3] = [
+        "definition-run-continues-across-a-two-line-marker-agrees",
+        "definition-run-ends-at-a-blank-line-inside-a-marker-diverges",
+        "definition-line-with-a-marker-on-it-is-a-paragraph-diverges",
+    ];
+    let mut seen = std::collections::BTreeSet::new();
     for v in corpus["vectors"].as_array().unwrap() {
         let source = v["doc"].as_str().unwrap();
-        let doc = Document::parse(source).unwrap();
-        let mut want = v["treeBlocks"].clone();
-        // Rivet keeps a leading byte-order mark in the file and out of every
-        // block; markstay counts it as text of the first one. Only that
-        // block's content may differ, and only by the mark.
-        if source.starts_with('\u{feff}') {
-            let first = &mut want[0]["content"];
-            let text = first.as_str().unwrap().strip_prefix('\u{feff}');
-            *first = json!(text.expect("the mark is the first block's text"));
+        let name = v["name"].as_str().unwrap();
+        if REFUSED.contains(&name) {
+            assert!(seen.insert(name), "duplicate refused vector {name}");
+            let error = Document::parse(source).unwrap_err();
+            assert_eq!(error.code, markrivet_core::ErrorCode::UnsupportedSyntax);
+            assert_eq!(error.line, Some(2));
+            continue;
         }
+        let doc = Document::parse(source).unwrap();
+        let want = v["treeBlocks"].clone();
         assert_eq!(Value::Array(blocks(&doc)), want, "{}", v["name"]);
     }
+    assert_eq!(
+        seen,
+        REFUSED.into_iter().collect(),
+        "the exact refused vectors must remain present"
+    );
 }
 
 #[test]
@@ -225,10 +236,9 @@ fn block_digests_follow_the_tree_profile() {
 
 /// The spec revision these vectors were reviewed against. Bumping it is a
 /// deliberate act: regenerate with `fixtures/markstay/generate.py`, read what
-/// moved, and only then pin the new hash. markstay v1.12 is the revision pinned
-/// here: §3.5 makes a marker-shaped string inside a closed inline code span
-/// content, which is how Rivet's tree reads one. The `quoted-marker` vectors
-/// cover it; no other vector moves under it.
+/// moved, and only then pin the new hash. v1.13 sets one leading BOM aside
+/// and makes each top-level definition run a block. The tree test names the
+/// three vectors outside Rivet's supported marker syntax explicitly.
 #[test]
 fn vendored_vectors_pin_the_reviewed_spec() {
     for name in [
@@ -238,11 +248,11 @@ fn vendored_vectors_pin_the_reviewed_spec() {
     ] {
         assert_eq!(
             load(name)["spec_sha256"],
-            "3675999a4836ff5be9ab73b7eb64d27756aa081eb82aa6799dde826a9522f60f",
+            "ed1ecb68f3e20f005c5bc66ee8a26679aa2cc158103a4a76b73bccf24ab6f55d",
             "{name} was generated against a different spec revision than the \
              other vectors; regenerate both together"
         );
-        assert_eq!(load(name)["markstay_version"], "0.16.2", "{name}");
+        assert_eq!(load(name)["markstay_version"], "0.17.0", "{name}");
     }
 }
 

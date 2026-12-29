@@ -225,6 +225,37 @@ fn collections_selector() -> Selector {
 }
 
 impl Op {
+    /// Apply the same run-target policy before native and typed dispatch. Missing
+    /// or ambiguous selectors keep their operation's existing diagnostics.
+    pub(crate) fn check_definition_targets(&self, doc: &Document) -> Result<(), Diagnostic> {
+        let owned;
+        let select = match self {
+            Self::Set { select, .. }
+            | Self::Insert { select, .. }
+            | Self::Delete { select, .. }
+            | Self::Append { select, .. }
+            | Self::ReplaceInSection { select, .. }
+            | Self::RemoveParagraphInSection { select, .. }
+            | Self::Rejoin { select, .. }
+            | Self::Stamp { select, .. }
+            | Self::StampList { select, .. } => Some(select),
+            Self::AdoptStay { id, .. }
+            | Self::DropStay { id, .. }
+            | Self::UpdateItem { id: Some(id), .. } => {
+                owned = Selector::Id { id: id.clone() };
+                Some(&owned)
+            }
+            Self::UpdateItem { select, .. } => select.as_ref(),
+            _ => None,
+        };
+        if let Some(select) = select
+            && let Ok(target) = doc.resolve(select)
+        {
+            check_definition_write(doc, target)?;
+        }
+        Ok(())
+    }
+
     /// Refuse a position selector in every op field that does not take one
     /// (only `set` and `update_item` do), and an `update_item` that names
     /// its item other than by exactly one of an id and a position or id
@@ -1144,6 +1175,47 @@ pub(crate) fn check_write_blocker(doc: &Document) -> Result<(), Diagnostic> {
         .map_or(Ok(()), |d| Err(d.clone()))
 }
 
+/// Definition-run ownership is readable and refreshable, but does not grant
+/// an edit that used to address the block above the definitions.
+pub(crate) fn check_definition_write(doc: &Document, target: Target) -> Result<(), Diagnostic> {
+    if let Target::Block(b) = target
+        && doc.blocks[b].kind == "definition_run"
+    {
+        return Err(err(
+            ErrorCode::UnsupportedSyntax,
+            "the stay now names the link definitions; definition runs are read/refresh-only; to edit the block above, move the marker directly under that block, read again and retry",
+        ).with_span(doc.blocks[b].span));
+    }
+    Ok(())
+}
+
+/// Paragraph source permissions keep the parser's consumed definition prefix.
+/// Those bytes were editable under the section guard before runs had identity;
+/// splitting the identity blocks must neither widen nor remove that permission.
+fn paragraph_block(doc: &Document, b: usize) -> crate::document::Block {
+    let mut block = doc.blocks[b].clone();
+    if block.kind == "paragraph" && doc.blocks.iter().any(|b| b.kind == "definition_run") {
+        let span = markdown::parser_block_span(doc, b);
+        block.span = span;
+        for other in &doc.blocks {
+            if other.span.overlaps(span) {
+                block.markers.extend(&other.markers);
+            }
+        }
+        block.markers.sort_unstable();
+        block.markers.dedup();
+    }
+    block
+}
+
+fn parser_paragraphs(doc: &Document) -> Vec<Span> {
+    markdown::source_text_blocks(doc)
+        .into_iter()
+        .filter(|p| p.kind == "paragraph")
+        .map(|p| p.span)
+        .collect()
+}
+
 pub fn check_guard(doc: &Document, target: Target, guard: &str) -> Result<(), Diagnostic> {
     Guard::new(GuardSubject::Native(target), guard).check(doc)
 }
@@ -1693,6 +1765,7 @@ fn adoption_target(doc: &Document, id: &str) -> Result<(Target, usize, usize, us
             format!("stay {id} is not a hand-written block stay"),
         ));
     };
+    check_definition_write(doc, Target::Block(b))?;
     let list = doc.blocks[b].list.ok_or_else(|| {
         err(
             ErrorCode::InvalidRequest,
@@ -2042,6 +2115,7 @@ impl<'a> Planner<'a> {
     pub fn structural(&mut self, op: &Op) -> Result<Change, Diagnostic> {
         let doc = self.doc;
         check_write_blocker(doc)?;
+        op.check_definition_targets(doc)?;
         let (target, supplied) = match op {
             Op::Set {
                 collection: Some(_),
@@ -2618,17 +2692,29 @@ impl<'a> Planner<'a> {
                 "the match overlaps a live stay marker",
             ));
         }
-        let (b, block) = doc
+        let mut found = doc
             .blocks
             .iter()
             .enumerate()
-            .find(|(_, block)| intent::contains(block.span, span))
-            .ok_or_else(|| {
-                err(
-                    ErrorCode::UnsupportedSyntax,
-                    "the match must lie wholly inside one paragraph",
-                )
-            })?;
+            .find(|(_, block)| intent::contains(block.span, span));
+        if found.is_none_or(|(_, b)| b.kind == "definition_run")
+            && let Some(scope) = parser_paragraphs(doc)
+                .into_iter()
+                .find(|p| intent::contains(*p, span))
+        {
+            found = doc
+                .blocks
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.kind == "paragraph" && b.span.end == scope.end);
+        }
+        let (b, _) = found.ok_or_else(|| {
+            err(
+                ErrorCode::UnsupportedSyntax,
+                "the match must lie wholly inside one paragraph",
+            )
+        })?;
+        let block = paragraph_block(doc, b);
         let paragraph_span = if block.kind == "paragraph" {
             block.span
         } else if !remove && top_level && matches!(block.kind, "list" | "block_quote") {

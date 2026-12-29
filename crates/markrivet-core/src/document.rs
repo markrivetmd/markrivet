@@ -1,5 +1,6 @@
 //! Owned document model. Segmentation follows markstay §5.2: top-level
-//! CommonMark nodes are blocks, a marker-only HTML block binds to the content
+//! CommonMark nodes and definition runs are blocks. A marker-only HTML block
+//! binds to the content
 //! block before it, and direct items of a top-level list are child blocks
 //! (§5.5). GFM tables are paragraphs here; row identity is declined.
 use crate::contract::SyntaxCause;
@@ -9,6 +10,8 @@ use crate::{Diagnostic, ErrorCode, Selector, Span, revision};
 use comrak::nodes::{AstNode, ListType, NodeValue, Sourcepos};
 use comrak::{Arena, parse_document};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod definitions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attach {
@@ -430,12 +433,16 @@ fn locate_marker(body: &str, count: impl Fn(&str) -> usize) -> Option<usize> {
 struct Node {
     first: usize,
     last: usize,
+    kind: &'static str,
+    list: Option<usize>,
     heading: Option<(u8, bool)>,
     marker_only: bool,
 }
 
 /// The BOM length, the frontmatter, and the offset where the body starts.
 fn cut_frontmatter(source: &str) -> (usize, Frontmatter, usize) {
+    // This parser and the YAML scanner read original bytes independently of
+    // markstay's document scans. Keep the mark's offset in every source span.
     let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
     let frontmatter = yaml::recognize(source, bom);
     let body_start = frontmatter.span.map_or(bom, |s| s.end);
@@ -594,7 +601,8 @@ impl Document {
         let mut nodes = vec![];
         for node in root.children() {
             let data = node.data.borrow();
-            let (first, mut last) = extent(&doc.source, &doc.lines, node);
+            let (mut first, mut last) = extent(&doc.source, &doc.lines, node);
+            first = definitions::content_start(&doc, node, first, last);
             // comrak can end a list before its own last item, when an item
             // carries indented content the list parse did not take (an
             // indented table after a paragraph, say). A list covers its items,
@@ -614,37 +622,51 @@ impl Document {
             };
             let marker_only = matches!(data.value, NodeValue::HtmlBlock(_))
                 && only_markers(&doc.source, span, &live);
+            let list = if let NodeValue::List(list) = data.value {
+                let index = doc.lists.len();
+                let items = node.children().map(|item| doc.item(item)).collect();
+                doc.lists.push(List {
+                    block: 0, // Filled after definition runs join the block order.
+                    ordered: list.list_type == ListType::Ordered,
+                    tight: list.tight,
+                    items,
+                });
+                Some(index)
+            } else {
+                None
+            };
             nodes.push(Node {
                 first,
                 last,
+                kind: data.value.xml_node_name(),
+                list,
                 heading: match data.value {
                     NodeValue::Heading(h) => Some((h.level, h.setext)),
                     _ => None,
                 },
                 marker_only,
             });
-            if !marker_only {
+        }
+        definitions::include(&doc, &mut nodes, &live);
+        for node in &nodes {
+            if !node.marker_only {
                 let block = doc.blocks.len();
+                let span = Span {
+                    start: doc.lines[node.first],
+                    end: doc.line_end(node.last),
+                };
                 doc.blocks.push(Block {
-                    kind: data.value.xml_node_name(),
+                    kind: node.kind,
                     span,
                     region_end: span.end,
-                    first_line: first,
-                    last_line: last,
+                    first_line: node.first,
+                    last_line: node.last,
                     markers: vec![],
                     heading: None,
-                    list: None,
+                    list: node.list,
                 });
-                if let NodeValue::List(list) = data.value {
-                    let list_index = doc.lists.len();
-                    doc.blocks[block].list = Some(list_index);
-                    let items = node.children().map(|item| doc.item(item)).collect();
-                    doc.lists.push(List {
-                        block,
-                        ordered: list.list_type == ListType::Ordered,
-                        tight: list.tight,
-                        items,
-                    });
+                if let Some(list) = node.list {
+                    doc.lists[list].block = block;
                 }
             }
         }
@@ -1071,7 +1093,8 @@ impl Document {
     }
 
     /// Stable archive bytes: exclude only unowned, physically blank separator
-    /// lines. Nonblank lines such as reference definitions survive without AST nodes.
+    /// lines. Nonblank definitions survive even though comrak emits no AST node;
+    /// Rivet represents their runs as blocks.
     pub(crate) fn section_content_span(&self, section: usize) -> Result<Span, Diagnostic> {
         let whole = self.sections[section].whole;
         let refuse = |message| Diagnostic::new(ErrorCode::ArchiveCopyRefused, message);

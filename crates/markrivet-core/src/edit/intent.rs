@@ -66,6 +66,7 @@ pub(super) fn preserve_foreign(
 
 pub(super) fn delete_span(doc: &Document, target: Target) -> Result<Span, Diagnostic> {
     target_exists(doc, target)?;
+    check_definition_write(doc, target)?;
     let span = match target {
         Target::Item { list, item } => {
             let l = &doc.lists[list];
@@ -91,15 +92,22 @@ pub(super) fn delete_span(doc: &Document, target: Target) -> Result<Span, Diagno
             start: doc.blocks[b].span.start,
             end: doc
                 .blocks
-                .get(b + 1)
-                .map_or(doc.source.len(), |b| b.span.start),
+                .iter()
+                .enumerate()
+                .skip(b + 1)
+                // Retain the refusal that protects definitions in a block's
+                // unguarded trailing gap, even though runs now have blocks.
+                .find(|(_, b)| b.kind != "definition_run")
+                .map_or(doc.source.len(), |(b, _)| {
+                    markdown::parser_block_span(doc, b).start
+                }),
         },
         _ => return Err(invalid("delete targets an item, section or block")),
     };
     let (guarded, _) = doc.target_span(target);
     // Item separators can precede the guard; block separators can follow it.
-    // Reference definitions have no block of their own, so never infer that
-    // bytes outside the guard are separators merely from the next AST node.
+    // Never infer that bytes outside the guard are separators merely from
+    // the next content node: definition runs retain their gap protection.
     for gap in [
         (span.start, guarded.start.min(span.end)),
         (guarded.end.max(span.start), span.end),
@@ -353,6 +361,12 @@ impl Guard {
                     e.conflict = crate::conflict::Evidence(self.conflict_witness(doc, current));
                 }
                 Err(e)
+            }
+            Ok(()) => {
+                if let GuardSubject::Native(target) = self.subject {
+                    check_definition_write(doc, target)?;
+                }
+                Ok(())
             }
             other => other,
         }
@@ -771,7 +785,7 @@ impl Expectation {
                 match_span,
                 remove,
             } => {
-                let block = &doc.blocks[*b];
+                let block = paragraph_block(doc, *b);
                 if block.kind != "paragraph" {
                     let lines = markdown::paragraph_source_spans(doc, *paragraph_span).ok_or_else(
                         || {
@@ -1209,7 +1223,7 @@ impl Expectation {
                 remove,
                 ..
             } => {
-                let block = &doc.blocks[*b];
+                let block = paragraph_block(doc, *b);
                 let region = if block.kind == "paragraph" {
                     Span {
                         start: block.span.start,
@@ -1240,7 +1254,13 @@ impl Expectation {
                     ));
                 }
                 if !change.splices.is_empty() {
-                    change.blocks.insert(*b);
+                    change.blocks.extend(
+                        doc.blocks
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, b)| b.span.overlaps(block.span))
+                            .map(|(b, _)| b),
+                    );
                 }
             }
             Self::Block { b, allow_drop, .. } => {
@@ -1692,7 +1712,7 @@ impl Expectation {
                 remove,
                 ..
             } => {
-                let block = &doc.blocks[b];
+                let block = paragraph_block(doc, b);
                 let map_span = |span: Span| Span {
                     start: map.map(span.start, true),
                     end: map.map(span.end, false),
@@ -1716,14 +1736,13 @@ impl Expectation {
                 // Compare nested block kinds and parents: inline edits can change
                 // a paragraph's leading whitespace without changing its shape.
                 let current_span = map_span(block.span);
-                if !c
-                    .blocks
-                    .iter()
-                    .any(|p| p.span == current_span && p.kind == block.kind)
-                    || c.section_of(current_span.start).is_none_or(|i| {
-                        c.sections[i].heading.start != map.map(doc.sections[s].heading.start, true)
-                    })
-                {
+                if !c.blocks.iter().enumerate().any(|(i, p)| {
+                    p.kind == block.kind
+                        && p.span.end == current_span.end
+                        && paragraph_block(c, i).span == current_span
+                }) || c.section_of(current_span.start).is_none_or(|i| {
+                    c.sections[i].heading.start != map.map(doc.sections[s].heading.start, true)
+                }) {
                     return Err(err(
                         ErrorCode::InvalidContent,
                         "replacement must preserve exactly one paragraph and its containing block extent",
@@ -1774,7 +1793,7 @@ impl Expectation {
                         }
                         match (old.attach, new.attach) {
                             (Attach::Block(a), Attach::Block(b)) => {
-                                map_span(doc.blocks[a].span) != c.blocks[b].span
+                                map_span(paragraph_block(doc, a).span) != paragraph_block(c, b).span
                             }
                             (
                                 Attach::Item { list: a, item: x },
@@ -1802,16 +1821,34 @@ impl Expectation {
                     start: from,
                     end: from + len,
                 };
-                let inside: Vec<usize> = c.blocks_in(region).collect();
+                // The old parser emitted no definitions. Keep permitting a
+                // single content block with definitions beside it, while a
+                // definition-only replacement still has no writable block.
+                let inside: Vec<usize> = c
+                    .blocks_in(region)
+                    .filter(|&b| c.blocks[b].kind != "definition_run")
+                    .collect();
                 match inside.as_slice() {
                     [one] if c.stay_ids(&c.blocks[*one].markers) == ids => Ok(()),
+                    [] if c
+                        .blocks_in(region)
+                        .any(|b| c.blocks[b].kind == "definition_run") =>
+                    {
+                        Err(err(
+                            ErrorCode::InvalidContent,
+                            "block replacement by link definitions alone is unsupported",
+                        ))
+                    }
                     [_] => Err(err(
                         ErrorCode::InvalidContent,
                         "the block's stays did not stay attached",
                     )),
                     _ => Err(err(
                         ErrorCode::InvalidContent,
-                        format!("content parses as {} blocks, not one", inside.len()),
+                        format!(
+                            "content parses as {} blocks, not one",
+                            c.blocks_in(region).count()
+                        ),
                     )),
                 }
             }

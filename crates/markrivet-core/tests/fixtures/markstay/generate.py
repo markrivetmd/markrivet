@@ -6,7 +6,7 @@ reference for §5.2 block attachment, §5.5 list-item ownership, child bodies an
 §8 digests. Rivet's tests read `reference-children.json`, `carrier-state.json`
 and `profile-divergence.json`; they never run Python.
 
-    pip install markstay==0.16.2 'markdown-it-py>=2'   # in a throwaway venv
+    pip install markstay==0.17.0 'markdown-it-py>=2'   # in a throwaway venv
     MARKSTAY_SPEC=/path/to/spec.md python3 generate.py
 
 The linter is the published `markstay` package, at the version `Cargo.toml` pins

@@ -84,7 +84,8 @@ pub struct Frontmatter {
 /// §5.3 recognition over LF-split lines (a CR before LF is ignored). The first
 /// closing line fixes the span; if the payload is empty, holds a blank line, or
 /// has no YAML-looking line, there is no frontmatter and nothing is rescanned.
-/// A leading BOM is skipped, which markstay itself does not do.
+/// Skip one leading BOM for this independent source scanner (§5.7). The
+/// offset keeps every returned span in the original file, including its mark.
 pub fn recognize(source: &str, bom: usize) -> Frontmatter {
     let none = Frontmatter {
         span: None,

@@ -28,8 +28,9 @@ frontmatter. The examples here use a task tracker, the busiest case.
 
 - **Addressing**: `map` outlines a file with ids and revisions; `get` returns
   one section, item or block with its guard. Ids are
-  [markstay](https://markstay.org) v1.12 markers, so other markstay tools read
-  them too, and they are optional for list items: on an unstamped file an
+  [markstay](https://markstay.org) v1.13 markers, with the three parser refusals named in the
+  [pinned profile](docs/parser-contract.md#markstay-profile). Other markstay
+  tools read the same ids, and they are optional for list items: on an unstamped file an
   item is addressed by its place (a heading path and an index), and `set` and
   `update-item` write it under its guard, refusing rather than landing on
   another item when something above it moved. Stamping gives an address that

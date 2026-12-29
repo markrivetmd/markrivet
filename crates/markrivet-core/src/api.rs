@@ -1273,6 +1273,7 @@ fn write(
                 let mut planner = Planner::new(doc);
                 let mut changes = vec![];
                 for (n, op) in ops.iter().enumerate() {
+                    op.check_definition_targets(doc)?;
                     let change = match op {
                         Op::UpdateItem {
                             collection,

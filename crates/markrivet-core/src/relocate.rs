@@ -102,6 +102,7 @@ fn plan_move(
         id: request.id.clone(),
     };
     let target = a.resolve(&select)?;
+    edit::check_definition_write(&a, target)?;
     let kind = match target {
         Target::Item { .. } => "item",
         Target::Section(_) => "section",
@@ -214,10 +215,21 @@ fn plan_move(
         Target::Section(s) => a.sections[s].whole,
         _ => unreachable!(),
     };
-    if crate::markdown::has_reference_definition(extent.slice(&source).expect("unit"))? {
+    let definition_extent = match target {
+        Target::Section(s) => crate::Span {
+            start: crate::markdown::parser_block_span(&a, a.sections[s].block).start,
+            end: extent.end,
+        },
+        _ => extent,
+    };
+    if crate::markdown::has_reference_definition(definition_extent.slice(&source).expect("unit"))? {
         return Err(refused(
             R::ReferenceDefinition,
-            "move unit carries a link reference definition",
+            if definition_extent.start < extent.start {
+                "move section's parser heading prefix carries a link reference definition"
+            } else {
+                "move unit carries a link reference definition"
+            },
         ));
     }
     let ids = unit_ids(&a, target);

@@ -112,6 +112,7 @@ fn native_item_with_list(
 ) -> Result<Target, Diagnostic> {
     let select = Selector::Id { id: id.into() };
     let target = doc.resolve(&select)?;
+    edit::check_definition_write(doc, target)?;
     if !matches!(target, Target::Item { .. }) {
         return Err(refused("source id does not name an action item"));
     }
@@ -512,6 +513,7 @@ fn native_unit(
     let run = || -> Result<Target, Diagnostic> {
         let select = Selector::Id { id: id.into() };
         let target = doc.resolve(&select)?;
+        edit::check_definition_write(doc, target)?;
         let Target::Section(s) = target else {
             if let Target::Item { .. } = target
                 && let ItemSource::Heading { section } = item_source(project, source, doc, target)?

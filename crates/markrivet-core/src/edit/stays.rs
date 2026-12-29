@@ -118,6 +118,9 @@ impl Repair {
             .with_id(id));
         };
         let m = &doc.markers[marker];
+        if let Attach::Block(b) = m.attach {
+            check_definition_write(doc, Target::Block(b))?;
+        }
         let span = m.lexical.span;
         let refuse = |code, message: String| Err(err(code, message).with_id(id).with_span(span));
         let claimed = doc

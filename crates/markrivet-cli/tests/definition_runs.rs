@@ -1,0 +1,284 @@
+//! Definition-run identity changes no file bytes on a refused edit.
+mod common;
+use common::*;
+use markrivet_core::document::Target;
+use markrivet_core::{Document, Selector};
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn fixture(source: &str) -> std::path::PathBuf {
+    let root = scratch("definition-runs");
+    std::fs::create_dir_all(root.join(".rivet")).unwrap();
+    std::fs::write(root.join(".rivet/project.json"), "{\"collections\":{}}\n").unwrap();
+    std::fs::write(root.join("page.md"), source).unwrap();
+    root
+}
+
+fn get(root: &Path, id: &str) -> Value {
+    let (code, out) = rivet(
+        root,
+        "get",
+        json!({"path":"page.md","select":{"kind":"id","id":id}}),
+    );
+    assert_eq!(code, 0, "{out}");
+    out
+}
+
+fn health(root: &Path, strict: bool) -> (i32, Value) {
+    // Doctor requires a configured collection. Keep its synthetic tracker
+    // separate from the unbound page used to exercise native writes.
+    let health_root = project("definition-health");
+    let source = format!("{}\n## Action\n", read(root, "page.md"));
+    std::fs::write(health_root.join(WIDGETS), &source).unwrap();
+    let out = rivet(
+        &health_root,
+        "doctor",
+        json!({"paths":[WIDGETS],"strict":strict}),
+    );
+    assert_eq!(read(&health_root, WIDGETS), source);
+    assert_eq!(out.1["complete"], true, "{}", out.1);
+    out
+}
+
+fn refused(root: &Path, command: &str, request: Value, code: &str) -> Value {
+    let bytes = std::fs::read(root.join("page.md")).unwrap();
+    let (exit, out) = rivet(root, command, request);
+    assert_eq!(exit, 2, "{command}: {out}");
+    assert_eq!(out["error"]["code"], code, "{out}");
+    assert_eq!(std::fs::read(root.join("page.md")).unwrap(), bytes, "{out}");
+    out
+}
+
+#[test]
+fn reattached_run_is_read_refresh_only_and_manual_migration_restores_the_old_edit() {
+    for nl in ["\n", "\r\n"] {
+        for bom in ["", "\u{feff}"] {
+            let source = format!("{bom}Paragraph.\n\n[r]: /u\n<!-- stay:run00001 hash=sha256:000000000000 -->\n[s]: /v\n\nNeighbor.\n<!-- stay:other001 -->\n").replace('\n', nl);
+            let root = fixture(&source);
+            let run = get(&root, "run00001");
+            assert_eq!(run["target"]["line"], 3);
+            assert!(run["text"].as_str().unwrap().starts_with("[r]: /u"));
+            assert!(run["text"].as_str().unwrap().contains("[s]: /v"));
+            let select = json!({"kind":"id","id":"run00001"});
+            for (command, extra) in [
+                ("set", json!({"content":"Changed paragraph."})),
+                ("delete", json!({})),
+                ("insert", json!({"position":"end","content":"- inserted"})),
+                ("append", json!({"content":"More."})),
+                ("stamp", json!({})),
+                ("rejoin", json!({"line":3})),
+            ] {
+                let mut req = json!({"path":"page.md","select":select,"guard":run["revision"]});
+                req.as_object_mut()
+                    .unwrap()
+                    .extend(extra.as_object().unwrap().clone());
+                let out = refused(&root, command, req, "unsupported_syntax");
+                let message = out["error"]["message"].as_str().unwrap();
+                assert!(message.contains("now names the link definitions"), "{out}");
+                assert!(message.contains("read again and retry"), "{out}");
+            }
+            let (exit, map) = rivet(&root, "map", json!({"path":"page.md"}));
+            assert_eq!(exit, 0, "{map}");
+            assert!(
+                map["outline"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["block"] == "definition_run")
+            );
+            let (exit, found) = rivet(&root, "find", json!({"path":"page.md","text":"[s]:"}));
+            assert_eq!(exit, 0, "{found}");
+            assert_eq!(found["matches"][0]["id"], "run00001", "{found}");
+            assert_eq!(found["matches"][0]["revision"], run["revision"]);
+            refused(
+                &root,
+                "drop-stay",
+                json!({"path":"page.md","id":"run00001","guard":map["revision"]}),
+                "unsupported_syntax",
+            );
+            let (exit, before_health) = health(&root, true);
+            assert_eq!(exit, 4, "{before_health}");
+            assert!(
+                before_health["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["code"] == "evidence_drift" && d["id"] == "run00001"),
+                "{before_health}"
+            );
+            assert!(
+                before_health["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|d| d["code"] != "orphan_marker"),
+                "{before_health}"
+            );
+            let (exit, refreshed) = rivet(
+                &root,
+                "refresh",
+                json!({"path":"page.md","guard":map["revision"],"select":[{"id":"run00001","expect":"000000000000"}]}),
+            );
+            assert_eq!(exit, 0, "{refreshed}");
+            let doc =
+                Document::parse(&std::fs::read_to_string(root.join("page.md")).unwrap()).unwrap();
+            let Target::Block(b) = doc
+                .resolve(&Selector::Id {
+                    id: "run00001".into(),
+                })
+                .unwrap()
+            else {
+                panic!("run")
+            };
+            assert_eq!(doc.blocks[b].kind, "definition_run");
+            let fresh = &doc.block_hash(b)[..12];
+            assert_eq!(doc.source, source.replace("000000000000", fresh));
+            let (exit, health) = health(&root, false);
+            assert!(exit == 0 || exit == 4, "{health}");
+            assert!(
+                health["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|d| d["code"] != "orphan_marker" && d["code"] != "evidence_drift"),
+                "{health}"
+            );
+            let neighbor = get(&root, "other001");
+            let (exit, changed) = rivet(
+                &root,
+                "set",
+                json!({"path":"page.md","select":{"kind":"id","id":"other001"},"guard":neighbor["revision"],"content":"Changed neighbor."}),
+            );
+            assert_eq!(exit, 0, "{changed}");
+            let after = std::fs::read_to_string(root.join("page.md")).unwrap();
+            assert_eq!(after, doc.source.replace("Neighbor.", "Changed neighbor."));
+            assert_eq!(
+                get(&root, "run00001")["revision"],
+                get_revision(&doc, "run00001")
+            );
+            let moved = format!("{bom}Paragraph.\n<!-- stay:run00001 -->\n\n[r]: /u\n[s]: /v\n\nNeighbor.\n<!-- stay:other001 -->\n").replace('\n', nl);
+            std::fs::write(root.join("page.md"), &moved).unwrap();
+            let old = get(&root, "run00001");
+            let (exit, out) = rivet(
+                &root,
+                "set",
+                json!({"path":"page.md","select":select,"guard":old["revision"],"content":"Changed paragraph."}),
+            );
+            assert_eq!(exit, 0, "{out}");
+            assert_eq!(
+                std::fs::read_to_string(root.join("page.md")).unwrap(),
+                moved.replace("Paragraph.", "Changed paragraph.")
+            );
+        }
+    }
+}
+
+fn get_revision(doc: &Document, id: &str) -> String {
+    doc.target_revision(doc.resolve(&Selector::Id { id: id.into() }).unwrap())
+}
+
+#[test]
+fn block_replacement_keeps_the_old_definition_eligibility() {
+    for nl in ["\n", "\r\n"] {
+        let source = "Paragraph.\n<!-- stay:block001 -->\n\nKeep.\n<!-- stay:keep0001 -->\n"
+            .replace('\n', nl);
+        let root = fixture(&source);
+        let block = get(&root, "block001");
+        refused(
+            &root,
+            "set",
+            json!({"path":"page.md","select":{"kind":"id","id":"block001"},"guard":block["revision"],"content":"[r]: /u"}),
+            "invalid_content",
+        );
+        for content in ["[r]: /u\nText.", "[r]: /u\n\nText."] {
+            std::fs::write(root.join("page.md"), &source).unwrap();
+            let (exit, out) = rivet(
+                &root,
+                "set",
+                json!({"path":"page.md","select":{"kind":"id","id":"block001"},"guard":block["revision"],"content":content}),
+            );
+            assert_eq!(exit, 0, "{out}");
+            assert_eq!(
+                std::fs::read_to_string(root.join("page.md")).unwrap(),
+                source.replacen("Paragraph.", &content.replace('\n', nl), 1)
+            );
+            assert_eq!(
+                get(&root, "keep0001")["text"],
+                format!("Keep.{nl}<!-- stay:keep0001 -->")
+            );
+        }
+    }
+}
+
+#[test]
+fn deletion_before_definitions_keeps_the_nonwhitespace_refusal() {
+    for nl in ["\n", "\r\n"] {
+        let source =
+            "Paragraph.\n<!-- stay:block001 -->\n\n[r]: /u\n\nKeep.\n<!-- stay:keep0001 -->\n"
+                .replace('\n', nl);
+        let root = fixture(&source);
+        let block = get(&root, "block001");
+        let out = refused(
+            &root,
+            "delete",
+            json!({"path":"page.md","select":{"kind":"id","id":"block001"},"guard":block["revision"]}),
+            "unsupported_syntax",
+        );
+        assert!(
+            out["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("outside the target guard")
+        );
+    }
+}
+
+#[test]
+fn deleting_before_a_definition_prefix_keeps_the_old_next_parser_boundary() {
+    for tail in [
+        "[r]: /u\nText.\n<!-- stay:next0001 -->\n",
+        "[r]: /u\nTitle\n---\n<!-- stay:next0001 -->\n",
+    ] {
+        for nl in ["\n", "\r\n"] {
+            let source = format!("Remove.\n<!-- stay:block001 -->\n\n{tail}").replace('\n', nl);
+            let root = fixture(&source);
+            let guard = get(&root, "block001")["revision"].clone();
+            let survivor = get(&root, "next0001")["revision"].clone();
+            let (exit, out) = rivet(
+                &root,
+                "delete",
+                json!({"path":"page.md","select":{"kind":"id","id":"block001"},"guard":guard}),
+            );
+            assert_eq!(exit, 0, "{out}");
+            assert_eq!(
+                std::fs::read_to_string(root.join("page.md")).unwrap(),
+                tail.replace('\n', nl)
+            );
+            assert_eq!(get(&root, "next0001")["revision"], survivor);
+        }
+    }
+}
+
+#[test]
+fn a_definition_first_document_keeps_its_bom_and_run_during_a_neighbor_write() {
+    for nl in ["\n", "\r\n"] {
+        let source =
+            "\u{feff}[r]: /u\n<!-- stay:defs0001 -->\n\nParagraph.\n<!-- stay:para0001 -->\n"
+                .replace('\n', nl);
+        let root = fixture(&source);
+        let before = get(&root, "defs0001");
+        assert_eq!(before["target"]["line"], 1);
+        let paragraph = get(&root, "para0001");
+        let (exit, out) = rivet(
+            &root,
+            "set",
+            json!({"path":"page.md","select":{"kind":"id","id":"para0001"},"guard":paragraph["revision"],"content":"Changed paragraph."}),
+        );
+        assert_eq!(exit, 0, "{out}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("page.md")).unwrap(),
+            source.replace("Paragraph.", "Changed paragraph.")
+        );
+        assert_eq!(get(&root, "defs0001")["revision"], before["revision"]);
+    }
+}

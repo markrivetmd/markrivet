@@ -618,6 +618,7 @@ pub fn unrecognized(source: &str, recognized: bool) -> bool {
     if recognized {
         return false;
     }
+    // This independent source heuristic also sets the one document mark aside.
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = source.lines();
     if !lines

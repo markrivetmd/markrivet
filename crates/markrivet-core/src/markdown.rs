@@ -178,6 +178,38 @@ pub(crate) fn block_layout(doc: &Document) -> Vec<SourceBlock> {
     blocks
 }
 
+/// Whole source lines of top-level parser paragraphs and headings, before
+/// definition prefixes are split into identity blocks. Write permissions that
+/// predate definition-run identity continue to use these parser boundaries.
+pub(crate) fn source_text_blocks(doc: &Document) -> Vec<SourceBlock> {
+    block_layout(doc)
+        .into_iter()
+        .filter(|p| p.parent.is_none() && matches!(p.kind, "paragraph" | "heading"))
+        .map(|mut p| {
+            p.span = Span {
+                start: doc.lines[doc.line_of(p.span.start)],
+                end: doc.line_end(doc.line_of(p.span.end.saturating_sub(1))),
+            };
+            p
+        })
+        .collect()
+}
+
+pub(crate) fn parser_block_span(doc: &Document, block: usize) -> Span {
+    let block = &doc.blocks[block];
+    if !matches!(block.kind, "paragraph" | "heading")
+        || !doc.blocks.iter().any(|b| b.kind == "definition_run")
+    {
+        return block.span;
+    }
+    source_text_blocks(doc)
+        .into_iter()
+        .find(|p| {
+            p.kind == block.kind && p.span.end == block.span.end && p.span.start <= block.span.start
+        })
+        .map_or(block.span, |p| p.span)
+}
+
 /// Whether an unticked task starts inside `within`, at any depth: the item model
 /// omits nested and quoted ones. The whole body is parsed, since a reference
 /// definition outside `within` can decide whether `[ ]` reads as a checkbox.
@@ -459,6 +491,8 @@ pub fn inspect(source: &str) -> Inspection {
             .push(unsupported("lone CR line endings are unsupported", None));
         return result;
     }
+    // Inspection feeds its own parser, so it excludes the document mark here
+    // and adds the offset back to each reported source span.
     let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
     let frontmatter = crate::yaml::recognize(source, bom);
     match frontmatter.fields {

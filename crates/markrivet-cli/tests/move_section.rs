@@ -589,3 +589,39 @@ fn section_replay_proves_historical_parent_and_before_placement() {
         s.refuses(request, "not_found", None);
     }
 }
+
+#[test]
+fn definitions_consumed_before_a_setext_heading_keep_the_move_refusal() {
+    for crlf in [false, true] {
+        let s = MoveStore::section(crlf);
+        let nl = if crlf { "\r\n" } else { "\n" };
+        let source = s.read(A);
+        let doc = Document::parse(&source).unwrap();
+        let Target::Section(section) = doc
+            .resolve(&Selector::Id {
+                id: "section1".into(),
+            })
+            .unwrap()
+        else {
+            panic!("section")
+        };
+        let heading = &doc.blocks[doc.sections[section].block];
+        let title = heading.heading.as_ref().unwrap().title_text.clone();
+        let replacement = format!("[ref]: /synthetic{nl}{title}{nl}---");
+        let mut changed = source.clone();
+        changed.replace_range(heading.span.start..heading.span.end, &replacement);
+        s.put(A, &changed);
+        s.refresh_fixture(A);
+        s.commit();
+        let mut request = s.section_request();
+        request["source_parent"] = json!("stitle01");
+        request["destination_parent"] = json!("dtitle01");
+        let out = s.refuses(request, "move_refused", Some("reference_definition"));
+        assert!(
+            out["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("heading prefix")
+        );
+    }
+}

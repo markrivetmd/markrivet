@@ -115,6 +115,13 @@ tasks. A reference definition outside the unit can cause this. The refusal is
 `archive_copy_refused` for a copy; both documents keep their bytes. Read the
 diagnostic and resolve the reference context before retrying.
 
+A stay under top-level link reference definitions names their whole run
+(`definition_run`, markstay v1.13). It is readable and evidence-refreshable;
+writes through it refuse with `unsupported_syntax`, including ones that used to
+edit the preceding block. To edit that block, move the marker directly under it
+by hand, read again and retry. A block `set` to definitions alone remains
+`invalid_content`; a block delete before unguarded definitions remains refused.
+
 An internal receipt log that opens as a special file is refused with
 `path_rejected`. Recovery reports `receipt_failed` and keeps its pending record;
 restore the regular log before retrying recovery.
