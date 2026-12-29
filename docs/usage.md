@@ -2954,6 +2954,19 @@ without another history walk. Changed or unreadable inputs, missing objects,
 resource cutoffs, raw-header fallback and live planner/schema refusals retain
 the full retry on the same byte allowance. Lock timeout and locked configuration,
 pending, guard and branch conflicts keep precedence.
+HEAD movement deliberately retains this full locked retry, even when the tracker
+has the same final tree entry. Matching endpoints do not prove that intervening
+commits left the tracker unchanged, and a previously unreachable supplied tip
+can become reachable without changing the document. Reusing a refusal across
+that movement needs a separate bounded ancestry and path proof; the retry keeps
+the ordinary history validation responsible for that decision.
+In three serial Linux release-build runs with Git 2.43.0, synthetic projects
+built with `git fast-import`, one unrelated commit landing during each unlocked
+walk, and a 2 ms `flock` sampler, a refused `revert-item` on about 20,000 commits
+takes 2.7–2.8 s total and holds the lock for about 1.4–1.5 s; about 80,000 commits
+take 15.5–16.1 s total and hold it for about 8.5–9.1 s. These are observed timings,
+not bounds. A longer or slower retry can exhaust another writer's default 10 s
+lock wait.
 Available raw headers may still prove a newer
 interval before a missing object, or beyond a shallow walk, under the conservative
 10,000 raw-commit cutoff.
