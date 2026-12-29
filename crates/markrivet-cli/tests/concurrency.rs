@@ -7162,10 +7162,27 @@ fn history_raw_walks(log: &str) -> usize {
 #[test]
 fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
     for case in [
-        "same", "target", "branch", "head", "pending", "sibling", "config", "schema", "off",
+        "same",
+        "target",
+        "branch",
+        "head",
+        "head_many",
+        "head_tracker",
+        "head_change_back",
+        "head_reset",
+        "head_amend",
+        "pending",
+        "sibling",
+        "config",
+        "schema",
+        "off",
     ] {
         let (s, id, mut request) =
             Store::history_fixture(&format!("history-refusal-{case}"), "refuse");
+        if case == "head_reset" {
+            s.git(&["commit", "--allow-empty", "-qm", "before reset"]);
+            request = s.history_request(&id, request["rev"].as_str());
+        }
         // A real object outside the first-parent chain needs a complete walk
         // before it can be refused, rather than a missing-object probe.
         request["rev"] = json!(
@@ -7190,6 +7207,32 @@ fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
             }
             "head" => {
                 s.git(&["commit", "--allow-empty", "-qm", "unrelated head"]);
+            }
+            "head_many" => {
+                for _ in 0..4 {
+                    s.git(&["commit", "--allow-empty", "-qm", "unrelated head"]);
+                }
+            }
+            "head_tracker" | "head_change_back" => {
+                let before = read(&s.root, WIDGETS);
+                std::fs::write(
+                    s.root.join(WIDGETS),
+                    before.clone() + "\nSibling paragraph.\n",
+                )
+                .unwrap();
+                s.git(&["add", WIDGETS]);
+                s.git(&["commit", "-qm", "tracker change"]);
+                if case == "head_change_back" {
+                    std::fs::write(s.root.join(WIDGETS), before).unwrap();
+                    s.git(&["add", WIDGETS]);
+                    s.git(&["commit", "-qm", "tracker change back"]);
+                }
+            }
+            "head_reset" => {
+                s.git(&["reset", "--hard", "HEAD^"]);
+            }
+            "head_amend" => {
+                s.git(&["commit", "--amend", "-qm", "rewritten head"]);
             }
             "pending" => {
                 let sibling = &s.items()[1];
@@ -7255,7 +7298,7 @@ fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
                 2,
                 "the locked retry must still inspect the repository once: {final_calls}"
             );
-        } else if matches!(case, "head" | "sibling" | "config") {
+        } else if case.starts_with("head") || matches!(case, "sibling" | "config") {
             assert!(
                 history_raw_walks(&final_calls) > history_raw_walks(&initial),
                 "{case} must fully retry: {final_calls}"
@@ -7265,6 +7308,61 @@ fn history_refusal_rechecks_live_inputs_without_rewalking_unchanged_history() {
         assert_eq!(s.head(), head, "{case}");
         assert_eq!(s.records(), records, "{case}");
         assert_eq!(s.receipts(), receipts, "{case}");
+    }
+}
+
+#[test]
+fn history_refusal_retries_when_the_named_tip_and_revision_land() {
+    for select_tip in [false, true] {
+        let (s, id, old_request) =
+            Store::history_fixture(&format!("history-refusal-new-tip-{select_tip}"), "refuse");
+        let base = s.head();
+        s.git(&["commit", "--allow-empty", "-qm", "future tip"]);
+        let future = s.head();
+        let rev = if select_tip {
+            future.as_str()
+        } else {
+            old_request["rev"].as_str().unwrap()
+        };
+        let request = s.history_request(&id, Some(rev));
+        // Capture a valid guard at the future tip, then make that tip
+        // unreachable while advisory preparation runs. The file stays exact.
+        let before = read(&s.root, WIDGETS);
+        s.git(&["reset", "--hard", &base]);
+        assert_eq!(read(&s.root, WIDGETS), before);
+        let pause = Pause::new(&s.root, "restore_selected");
+        let child = s.spawn(
+            "revert-item",
+            &request,
+            &[pause.env(), s.logging("refusal-git")],
+        );
+        let child = pause.wait_for(child);
+        let initial = history_raw_walks(&s.logged("refusal-git"));
+        assert!(initial > 0);
+        s.git(&["update-ref", "HEAD", &future, &base]);
+        let receipts = s.receipts();
+        pause.release();
+        let (code, out) = finish(child);
+        assert_eq!(code, 0, "{out}");
+        assert!(history_raw_walks(&s.logged("refusal-git")) > initial);
+        assert!(s.records().is_empty());
+        if select_tip {
+            assert_eq!(out["status"], "unchanged", "{out}");
+            assert_eq!(read(&s.root, WIDGETS), before);
+            assert_eq!(s.head(), future);
+            assert_eq!(s.receipts(), receipts);
+        } else {
+            assert_eq!(out["status"], "applied", "{out}");
+            assert_eq!(out["commit"]["status"], "committed", "{out}");
+            let after = read(&s.root, WIDGETS);
+            assert!(!after.contains("Current content."));
+            assert_eq!(
+                history_outside_footprint(&before, &id),
+                history_outside_footprint(&after, &id)
+            );
+            assert_eq!(s.items()[0], id);
+            assert_eq!(s.git(&["rev-parse", "HEAD^"]).trim(), future);
+        }
     }
 }
 
