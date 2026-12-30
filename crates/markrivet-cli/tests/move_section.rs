@@ -745,3 +745,52 @@ fn destination_before_keeps_a_definition_prefix_with_its_child_section() {
         ));
     }
 }
+
+#[test]
+fn moving_before_a_child_splits_a_run_at_the_original_boundary() {
+    for crlf in [false, true] {
+        let s = MoveStore::section(crlf);
+        let nl = if crlf { "\r\n" } else { "\n" };
+        let destination = s.read(B).replace(
+            "### Existing",
+            &format!("[r]: /u{nl}<!-- stay:run -->{nl}[s]: /v{nl}Existing{nl}---"),
+        );
+        s.put(B, &destination);
+        s.put(
+            A,
+            &s.read(A)
+                .replace("### Payload", "## Payload")
+                .replace("#### Detail", "### Detail")
+                .replace("### Keep", "## Keep"),
+        );
+        s.refresh_fixture(A);
+        s.commit();
+        let source = s.read(A);
+        let (_, unit) = section(&source, "section1");
+        let payload = unit.slice(&source).unwrap().trim_end_matches(['\r', '\n']);
+        let (_, child) = section(&destination, "dchild01");
+        assert_eq!(child.start, destination.find("[s]:").unwrap());
+        let mut request = s.section_request();
+        request["before"] = json!("dchild01");
+        request["source_parent"] = json!("stitle01");
+        request["destination_parent"] = json!("dtitle01");
+        s.ok("move", request);
+        assert_eq!(
+            s.read(A),
+            format!("{}{}", &source[..unit.start], &source[unit.end..])
+        );
+        assert_eq!(
+            s.read(B),
+            format!(
+                "{}{payload}{nl}{nl}{}",
+                &destination[..child.start],
+                &destination[child.start..]
+            )
+        );
+        let doc = Document::parse(&s.read(B)).unwrap();
+        let Target::Block(run) = doc.resolve(&Selector::Id { id: "run".into() }).unwrap() else {
+            panic!("run")
+        };
+        assert_eq!(doc.blocks[run].kind, "definition_run");
+    }
+}

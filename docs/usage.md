@@ -2574,8 +2574,10 @@ update that evidence.
 **Migration:** a stay that moves onto a definition run becomes read/refresh-only.
 Edits through it refuse with `unsupported_syntax`, including edits that worked
 when it named the preceding block. To edit the block above, move the marker
-directly under that block by hand, read again and retry. A block `set` to
-only definitions remains `invalid_content`, and deleting a block before unguarded
+directly under that block by hand, read again and retry.
+An existing `section:` citation to a migrated heading stay reports `citation_kind`
+until its marker is moved directly under the heading.
+A block `set` to only definitions remains `invalid_content`, and deleting a block before unguarded
 definitions remains refused. Section writes keep their existing scope; a definition
 consumed from a paragraph's prefix retains that paragraph's guarded source-edit
 permission, while a standalone definition gains none.

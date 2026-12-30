@@ -949,6 +949,7 @@ pub struct Splice {
 }
 
 mod carrier;
+mod definitions;
 mod intent;
 mod move_intent;
 mod record;
@@ -3877,6 +3878,15 @@ fn verify(
             continue;
         }
         if rewritten.contains(&b) {
+            continue;
+        }
+        // A merged run can cross an original section boundary. An authorized
+        // splice there may split it; verify the surviving source independently
+        // instead of requiring the old merged block to reappear as one block.
+        if block.kind == "definition_run"
+            && map.splices.iter().any(|(s, _)| block.span.overlaps(*s))
+            && definitions::survivors_intact(doc, c, block, map)
+        {
             continue;
         }
         let start = map.map(block.span.start, true);

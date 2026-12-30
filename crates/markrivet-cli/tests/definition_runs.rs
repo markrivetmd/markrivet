@@ -102,6 +102,64 @@ fn sections_keep_their_parser_boundaries_before_definition_prefixed_headings() {
 }
 
 #[test]
+fn section_writes_can_split_a_merged_run_at_the_original_boundary() {
+    for nl in ["\n", "\r\n"] {
+        let source = "# Top\n\n## A\n<!-- stay:sec00001 -->\n\nText.\n\n[r]: /u\n<!-- stay:run -->\n[s]: /v\nB\n---\n<!-- stay:sec00002 -->\n\nBody.\n".replace('\n', nl);
+        let boundary = source.find("[s]:").unwrap();
+        for command in ["delete", "append", "insert"] {
+            let root = fixture(&source);
+            let target = if command == "delete" {
+                "sec00002"
+            } else {
+                "sec00001"
+            };
+            let before_b = get(&root, "sec00002");
+            let mut request = json!({"path":"page.md","select":{"kind":"id","id":target},"guard":get(&root, target)["revision"]});
+            if command == "append" {
+                request["content"] = json!("Added.");
+            } else if command == "insert" {
+                request["position"] = json!("end");
+                request["content"] = json!("### Added\n\nBody.");
+            }
+            let (exit, out) = rivet(&root, command, request);
+            assert_eq!(exit, 0, "{command}: {out}");
+            let after = read(&root, "page.md");
+            if command == "delete" {
+                assert_eq!(after, source[..boundary]);
+            } else {
+                let added = if command == "append" {
+                    "Added."
+                } else {
+                    "### Added\n\nBody."
+                };
+                assert_eq!(
+                    after,
+                    format!(
+                        "{}{nl}{}{nl}{nl}{}",
+                        &source[..boundary],
+                        added.replace('\n', nl),
+                        &source[boundary..]
+                    )
+                );
+                assert_eq!(get(&root, "sec00002")["revision"], before_b["revision"]);
+            }
+            let doc = Document::parse(&after).unwrap();
+            let Target::Block(run) = doc.resolve(&Selector::Id { id: "run".into() }).unwrap()
+            else {
+                panic!("run")
+            };
+            assert_eq!(doc.blocks[run].kind, "definition_run");
+            assert_eq!(
+                doc.block_hash(run),
+                markrivet_core::Document::parse("[r]: /u\n")
+                    .unwrap()
+                    .block_hash(0)
+            );
+        }
+    }
+}
+
+#[test]
 fn section_insertion_accepts_only_its_own_consumed_definition_prefix() {
     for nl in ["\n", "\r\n"] {
         for stamp in [false, true] {

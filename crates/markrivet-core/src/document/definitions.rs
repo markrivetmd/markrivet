@@ -1,24 +1,61 @@
 //! Source extents consumed as definitions by the pinned CommonMark parser.
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    static PROBES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 fn blank(text: &str) -> bool {
     text.bytes().all(|b| b.is_ascii_whitespace())
 }
 
-fn consumed(text: &str) -> bool {
-    // Empty parser output alone is insufficient: comrak also consumes a BOM.
-    // A source definition opens with a label, even when its label wraps.
-    if !text.trim_start_matches([' ', '\t']).starts_with('[') {
-        return false;
+// A necessary condition, not a definition parser: the first unescaped closing
+// bracket must be followed by a colon. Avoid prefix parses for wrapped inline
+// links whose consumed newlines also create an inline-position deficit.
+fn possible_definition(text: &str) -> bool {
+    let bytes = text.trim_start_matches([' ', '\t']).as_bytes();
+    let mut at = 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b']' => return bytes.get(at + 1) == Some(&b':'),
+            b'[' => return false,
+            b'\\' if bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) => at += 1,
+            _ => {}
+        }
+        at += 1;
     }
+    false
+}
+
+// Return the next upper bound on the consumed prefix, or None when the whole
+// prefix was consumed. A failed prefix parse supplies its own inline deficit;
+// do not retry every successively shorter prefix.
+fn prefix_bound(text: &str) -> Option<usize> {
+    #[cfg(test)]
+    PROBES.with(|p| p.set((p.get().0 + 1, p.get().1 + text.len())));
     let arena = Arena::new();
-    parse_document(
+    let root = parse_document(
         &arena,
         text,
         &crate::markdown::options(crate::markdown::ParseMode::Document),
-    )
-    .first_child()
-    .is_none()
+    );
+    root.first_child().map(|node| {
+        let first = node.data.borrow().sourcepos.start.line - 1;
+        first + inline_deficit(node, last_line(node.data.borrow().sourcepos))
+    })
+}
+
+fn inline_deficit<'a>(node: &'a AstNode<'a>, last: usize) -> usize {
+    let content_end = match node.data.borrow().value {
+        NodeValue::Paragraph => last,
+        NodeValue::Heading(h) if h.setext => last.saturating_sub(1),
+        _ => return 0,
+    };
+    node.children()
+        .map(|n| last_line(n.data.borrow().sourcepos))
+        .max()
+        .map_or(0, |end| content_end.saturating_sub(end))
 }
 
 /// Cache the list guard that the original parser tree grants. Synthesized
@@ -72,19 +109,10 @@ pub(super) fn content_start<'a>(
     ) {
         return first;
     }
-    let content_end = match node.data.borrow().value {
-        NodeValue::Paragraph => last,
-        NodeValue::Heading(h) if h.setext => last.saturating_sub(1),
-        _ => return first,
-    };
-    let Some(inline_end) = node
-        .children()
-        .map(|n| last_line(n.data.borrow().sourcepos))
-        .max()
-    else {
+    if !possible_definition(&doc.source[doc.lines[first]..doc.line_end(last)]) {
         return first;
-    };
-    let skip = content_end.saturating_sub(inline_end);
+    }
+    let skip = inline_deficit(node, last);
     // A single one-line text node cannot have swallowed source newlines as a
     // link, code span or HTML token can. Its missing prefix was consumed by
     // the root parse itself; do not parse that same prefix again.
@@ -97,11 +125,15 @@ pub(super) fn content_start<'a>(
     // Inline link parsing can consume additional newlines without advancing
     // inline source positions. The deficit is an upper bound, not an exact
     // prefix length; only the parser decides which prefix is definitions.
-    for start in (first + 1..=first + skip.min(last - first)).rev() {
+    let mut limit = skip.min(last - first);
+    while limit > 0 {
+        let start = first + limit;
         let prefix = &doc.source[doc.lines[first]..doc.lines[start]];
-        if !blank(prefix) && consumed(prefix) {
+        let Some(next) = prefix_bound(prefix) else {
             return start;
-        }
+        };
+        // There is content in this prefix, so a valid bound is strictly lower.
+        limit = next.min(limit - 1);
     }
     first
 }
@@ -199,4 +231,32 @@ pub(super) fn include<'a>(
     });
     nodes.extend(merged);
     nodes.sort_by_key(|n| n.first);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapped_links_use_bounded_prefix_probes() {
+        for nl in ["\n", "\r\n"] {
+            for prefix in ["", "[r]: /u\n", "[r]: /u\n[s]: /v\n"] {
+                let text = format!("{prefix}{}", "[x](\n/u)\n".repeat(4096)).replace('\n', nl);
+                PROBES.with(|p| p.set((0, 0)));
+                let doc = Document::parse(&text).unwrap();
+                let (count, bytes) = PROBES.with(|p| p.get());
+                assert!(
+                    count <= 16 && bytes <= 4 * text.len(),
+                    "{count} probes, {bytes} bytes"
+                );
+                if prefix.is_empty() {
+                    assert_eq!(count, 0);
+                    assert_eq!(doc.blocks.len(), 1);
+                } else {
+                    assert_eq!(doc.blocks[0].kind, "definition_run");
+                    assert_eq!(doc.blocks[1].span.start, prefix.replace('\n', nl).len());
+                }
+            }
+        }
+    }
 }
