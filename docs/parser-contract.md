@@ -289,6 +289,9 @@ definition-trimmed identity. Section guards and writes use the original parser
 boundaries, including their own heading's definition prefix and excluding the
 next heading's prefix. Native section revisions therefore retain their original
 source bytes. Setext title text and heading paths exclude the consumed prefix.
+Native list guards keep the original parser trailer and identity when a stay
+moves onto a run; this changes neither list/item source extents nor their digests.
+
 Definitions inside lists, or indented immediately after a list, retain Rivet's
 existing list and item boundaries and attachment; these layouts can differ from
 markstay's definition ownership. Only clearly top-level definitions form runs.

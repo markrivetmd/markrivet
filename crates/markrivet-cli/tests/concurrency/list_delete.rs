@@ -37,6 +37,71 @@ fn request(s: &Store) -> (Value, String, String) {
 }
 
 #[test]
+fn list_delete_retains_its_guarded_definition_trailer_under_the_writer_lock() {
+    for nl in ["\n", "\r\n"] {
+        for foreign in [false, true] {
+            let s = sole_store();
+            let mut text = read(&s.root, WIDGETS).replace('\n', nl);
+            let doc = Document::parse(&text).unwrap();
+            let block = doc.lists[0].block;
+            let marker = &doc.markers[doc.blocks[block].markers[0]];
+            let at = doc.after_line(marker.lexical.span.end);
+            let extra = if foreign {
+                "<!-- stay:foreign subhash=sha256:0 -->\n"
+            } else {
+                ""
+            };
+            text.insert_str(
+                at,
+                &format!("\n[r]: /u\n<!-- stay:defs0001 -->\n{extra}").replace('\n', nl),
+            );
+            std::fs::write(s.root.join(WIDGETS), &text).unwrap();
+            s.git(&["add", WIDGETS]);
+            s.git(&["commit", "-qm", "synthetic definition trailer"]);
+            let (request, _, _) = request(&s);
+            let doc = Document::parse(&text).unwrap();
+            let log = doc
+                .sections
+                .iter()
+                .position(|s| s.path.last().is_some_and(|p| p == "Log"))
+                .unwrap();
+            let suffix = doc.sections[log].whole.start;
+            let prefix = doc.blocks[doc.lists[0].block].span.start;
+            let expected = format!("{}{}", &text[..prefix], &text[suffix..]);
+            let log_revision = doc.target_revision(Target::Section(log));
+            let head = s.head();
+            let fault = [("RIVET_TEST_FAULT", "rename".into())];
+            let vars = if foreign { &[][..] } else { &fault[..] };
+            let (code, refused) = s.run("delete", request.clone(), vars);
+            assert_eq!(code, 2, "{refused}");
+            if foreign {
+                assert_eq!(refused["error"]["code"], "list_trailer_refused");
+            }
+            assert_eq!(read(&s.root, WIDGETS), text);
+            assert_eq!(s.head(), head);
+            if foreign {
+                continue;
+            }
+            let pause = Pause::new(&s.root, "locked");
+            let child = pause.wait_for(s.spawn("delete", &request, &[pause.env()]));
+            assert_eq!(read(&s.root, WIDGETS), text);
+            pause.release();
+            let (code, out) = finish(child);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(out["commit"]["status"], "committed", "{out}");
+            assert_eq!(read(&s.root, WIDGETS), expected);
+            let after = Document::parse(&expected).unwrap();
+            let log = after
+                .sections
+                .iter()
+                .position(|s| s.path.last().is_some_and(|p| p == "Log"))
+                .unwrap();
+            assert_eq!(after.target_revision(Target::Section(log)), log_revision);
+        }
+    }
+}
+
+#[test]
 fn list_delete_citations_added_at_locked_planned_and_pending_written_refuse() {
     for point in ["locked", "planned", "pending_written"] {
         let s = sole_store();

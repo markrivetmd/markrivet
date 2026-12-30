@@ -7,6 +7,35 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 #[test]
+fn definition_run_pages_keep_mixed_outline_order_and_guards() {
+    for nl in ["\n", "\r\n"] {
+        let source = "# One\n<!-- stay:one -->\n\n[a]: /u\n<!-- stay:refs1 -->\n\n## Two\n<!-- stay:two -->\n\n[b]: /v\n<!-- stay:refs2 -->\n\n- Item. <!-- stay:item subhash=sha256:a07f623e6329 -->\n<!-- stay:list -->\n".replace('\n', nl);
+        let root = fixture(&source);
+        let (code, full) = rivet(&root, "map", json!({"path":"page.md","items":true}));
+        assert_eq!(code, 0, "{full}");
+        let mut entries = vec![];
+        let mut cursor = Value::Null;
+        loop {
+            let (code, page) = rivet(
+                &root,
+                "map",
+                json!({"path":"page.md","items":true,"limit":1,"cursor":cursor}),
+            );
+            assert_eq!(code, 0, "{page}");
+            assert_eq!(page["total"], full["total"]);
+            assert_eq!(page["diagnostics"], full["diagnostics"]);
+            entries.extend(page["outline"].as_array().unwrap().iter().cloned());
+            cursor = page["next_cursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+        assert_eq!(entries, *full["outline"].as_array().unwrap());
+        assert_eq!(read(&root, "page.md"), source);
+    }
+}
+
+#[test]
 fn sections_keep_their_parser_boundaries_before_definition_prefixed_headings() {
     for nl in ["\n", "\r\n"] {
         let source = "# Top\n\n## A\n<!-- stay:sec00001 -->\n\nText.\n\n[r]: /u\nB\n---\n<!-- stay:sec00002 -->\n\nSee [r].\n".replace('\n', nl);

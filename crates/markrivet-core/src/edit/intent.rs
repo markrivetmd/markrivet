@@ -163,10 +163,10 @@ pub(super) fn guarded_delete_span(
     let block = Target::Block(l.block);
     check_guard(doc, block, &list_guard.guard)?;
     let guarded = doc.target_span(block).0;
-    for m in &doc.markers {
+    for (index, m) in doc.markers.iter().enumerate() {
         if contains(guarded, m.lexical.span)
             && !contains(it.span, m.lexical.span)
-            && m.attach != Attach::Block(l.block)
+            && !doc.list_guard_owns(list, index)
         {
             let id = m.lexical.id.as_deref().unwrap_or("<malformed>");
             let line = doc.file_line(m.lexical.span.start);
@@ -1332,35 +1332,33 @@ impl Expectation {
                 span,
                 list: list_guard,
                 ..
-            } => match target {
-                Target::Item { list, item } => {
-                    let it = &doc.lists[*list].items[*item];
-                    preserve_foreign(
-                        doc,
-                        it.span,
-                        &it.markers,
-                        "the item holds a marker owned by another unit; delete refused",
-                        true,
-                    )?;
-                    change.dropped = if list_guard.is_some() {
-                        change.blocks.insert(doc.lists[*list].block);
-                        ids_in(doc, *span)
-                    } else {
-                        doc.stay_ids(&it.markers)
-                    };
-                    change.reshaped.insert(*list);
-                    change.items.insert((*list, *item));
-                }
-                Target::Block(b) => {
-                    change.blocks.insert(*b);
-                    change.dropped = ids_in(doc, *span);
-                }
-                Target::Section(_) => {
+            } => {
+                // A whole guarded deletion owns every identity block within
+                // its byte span, including newly visible definition runs.
+                if !matches!(target, Target::Item { .. }) || list_guard.is_some() {
                     change.blocks.extend(doc.blocks_in(*span));
                     change.dropped = ids_in(doc, *span);
                 }
-                _ => return Err(invalid("unsupported deletion intent")),
-            },
+                match target {
+                    Target::Item { list, item } => {
+                        let it = &doc.lists[*list].items[*item];
+                        preserve_foreign(
+                            doc,
+                            it.span,
+                            &it.markers,
+                            "the item holds a marker owned by another unit; delete refused",
+                            true,
+                        )?;
+                        if list_guard.is_none() {
+                            change.dropped = doc.stay_ids(&it.markers);
+                        }
+                        change.reshaped.insert(*list);
+                        change.items.insert((*list, *item));
+                    }
+                    Target::Block(_) | Target::Section(_) => {}
+                    _ => return Err(invalid("unsupported deletion intent")),
+                }
+            }
             Self::Stamp { .. } | Self::StampList { .. } => {
                 if let Self::StampList { list, id } = self {
                     super::stays::lacks_container(doc, *list)?;

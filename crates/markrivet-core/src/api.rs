@@ -686,58 +686,72 @@ fn map(
         }
     };
     let depth = max_depth.unwrap_or(6);
-    let mut outline: Vec<(usize, Value)> = vec![];
+    // Count and order targets before materializing a page. Definition-heavy
+    // files can have many addressed runs, but only this page needs their guards.
+    // Item diagnostics still cover the complete outline, as on every page.
+    let mut outline: Vec<(usize, Target, Option<Value>)> = vec![];
     for (i, s) in doc.sections.iter().enumerate() {
-        if s.level > depth {
-            continue;
+        if s.level <= depth {
+            outline.push((s.whole.start, Target::Section(i), None));
         }
-        let mut entry = describe(&doc, Target::Section(i));
-        entry["level"] = json!(s.level);
-        entry["title"] = json!(s.path.last());
-        entry["path"] = json!(s.path);
-        entry["bytes"] = json!(s.whole.len());
-        entry["revision"] = json!(doc.target_revision(Target::Section(i)));
-        outline.push((s.whole.start, entry));
     }
     for (b, block) in doc.blocks.iter().enumerate() {
         if block.heading.is_some() {
             continue;
         }
-        let ids = doc.stay_ids(&block.markers);
         if let Some(l) = block.list {
-            let list = &doc.lists[l];
-            let mut entry = describe(&doc, Target::Block(b));
-            entry["items"] = json!(list.items.len());
-            entry["checkbox_items"] =
-                json!(list.items.iter().filter(|i| i.checkbox.is_some()).count());
-            entry["stamped_items"] =
-                json!(list.items.iter().filter(|i| !i.markers.is_empty()).count());
-            entry["revision"] = json!(doc.target_revision(Target::Block(b)));
-            outline.push((block.span.start, entry));
+            outline.push((block.span.start, Target::Block(b), None));
             if items {
-                for (i, it) in list.items.iter().enumerate() {
+                for (i, it) in doc.lists[l].items.iter().enumerate() {
                     let target = Target::Item { list: l, item: i };
                     let (entry, refusal) = item_entry(&doc, target);
                     diagnostics.extend(
                         refusal.map(|e| e.with_path(path).with_line(doc.file_line(it.span.start))),
                     );
-                    outline.push((it.span.start, entry));
+                    outline.push((it.span.start, target, Some(entry)));
                 }
             }
-        } else if !ids.is_empty() {
-            let mut entry = describe(&doc, Target::Block(b));
-            entry["block"] = json!(block.kind);
-            entry["revision"] = json!(doc.target_revision(Target::Block(b)));
-            outline.push((block.span.start, entry));
+        } else if !doc.stay_ids(&block.markers).is_empty() {
+            outline.push((block.span.start, Target::Block(b), None));
         }
     }
-    outline.sort_by_key(|(pos, _)| *pos);
+    outline.sort_by_key(|(pos, _, _)| *pos);
     let total = outline.len();
     let page: Vec<Value> = outline
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|(_, v)| v)
+        .map(|(_, target, item)| {
+            if let Some(entry) = item {
+                return entry;
+            }
+            let mut entry = describe(&doc, target);
+            entry["revision"] = json!(doc.target_revision(target));
+            match target {
+                Target::Section(s) => {
+                    let s = &doc.sections[s];
+                    entry["level"] = json!(s.level);
+                    entry["title"] = json!(s.path.last());
+                    entry["path"] = json!(s.path);
+                    entry["bytes"] = json!(s.whole.len());
+                }
+                Target::Block(b) => {
+                    let block = &doc.blocks[b];
+                    if let Some(l) = block.list {
+                        let list = &doc.lists[l];
+                        entry["items"] = json!(list.items.len());
+                        entry["checkbox_items"] =
+                            json!(list.items.iter().filter(|i| i.checkbox.is_some()).count());
+                        entry["stamped_items"] =
+                            json!(list.items.iter().filter(|i| !i.markers.is_empty()).count());
+                    } else {
+                        entry["block"] = json!(block.kind);
+                    }
+                }
+                _ => unreachable!("non-item map entries are sections or blocks"),
+            }
+            entry
+        })
         .collect();
     let next = (offset + page.len() < total).then(|| format!("{revision}:{}", offset + page.len()));
     let mut collections = vec![];

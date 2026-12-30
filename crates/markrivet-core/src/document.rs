@@ -91,6 +91,10 @@ pub struct List {
     pub ordered: bool,
     pub tight: bool,
     pub items: Vec<Item>,
+    // Native guards retain the parser's trailer and identity even when a
+    // formerly attached stay gains definition-run ownership.
+    guard_end: usize,
+    guard_markers: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -634,6 +638,8 @@ impl Document {
                     ordered: list.list_type == ListType::Ordered,
                     tight: list.tight,
                     items,
+                    guard_end: span.end,
+                    guard_markers: vec![],
                 });
                 Some(index)
             } else {
@@ -652,6 +658,7 @@ impl Document {
                 marker_only,
             });
         }
+        definitions::preserve_list_guards(&mut doc, &nodes, &live);
         definitions::include(&doc, &mut nodes, &live);
         for node in &nodes {
             if !node.marker_only {
@@ -697,10 +704,13 @@ impl Document {
         }
         for lexical in live {
             let line = doc.line_of(lexical.span.start);
-            let n = nodes
-                .iter()
-                .position(|node| node.first <= line && line <= node.last)
-                .expect("a live marker lies inside a top-level node");
+            let n = nodes.partition_point(|node| node.last < line);
+            assert!(
+                nodes
+                    .get(n)
+                    .is_some_and(|node| node.first <= line && line <= node.last),
+                "a live marker lies inside a top-level node"
+            );
             let attach = if lexical.malformed {
                 Attach::Malformed
             } else if nodes[n].marker_only {
@@ -1175,7 +1185,9 @@ impl Document {
                 (
                     Span {
                         start: block.span.start,
-                        end: block.region_end,
+                        end: block
+                            .list
+                            .map_or(block.region_end, |l| self.lists[l].guard_end),
                     },
                     if block.list.is_some() {
                         "list"
@@ -1200,6 +1212,11 @@ impl Document {
         let (span, kind) = self.target_span(target);
         let identity = match target {
             Target::FrontmatterKey(k) => self.scalars()[k].key.clone(),
+            Target::Block(b) if self.blocks[b].list.is_some() => self
+                .stay_ids(&self.lists[self.blocks[b].list.unwrap()].guard_markers)
+                .first()
+                .cloned()
+                .unwrap_or_default(),
             _ => self.target_ids(target).first().cloned().unwrap_or_default(),
         };
         revision(
@@ -1208,6 +1225,13 @@ impl Document {
             &self.source.as_bytes()[span.start..span.end],
             &[],
         )
+    }
+
+    pub(crate) fn list_guard_owns(&self, list: usize, marker: usize) -> bool {
+        self.lists[list]
+            .guard_markers
+            .binary_search(&marker)
+            .is_ok()
     }
 
     pub fn scalars(&self) -> &[yaml::Scalar] {

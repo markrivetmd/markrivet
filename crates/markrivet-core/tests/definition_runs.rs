@@ -12,7 +12,13 @@ fn a_top_level_run_separates_later_definitions_from_the_preceding_list() {
     assert_eq!(doc.blocks[1].kind, "definition_run");
     assert_eq!(doc.blocks[0].region_end, source.find("\n\n").unwrap());
     assert_eq!(doc.markers[1].attach, Attach::Block(1));
-    assert!(doc.blocks[1].span.slice(source).unwrap().ends_with(" [b]: /v"));
+    assert!(
+        doc.blocks[1]
+            .span
+            .slice(source)
+            .unwrap()
+            .ends_with(" [b]: /v")
+    );
 }
 
 #[test]
@@ -20,18 +26,112 @@ fn indented_definitions_after_lists_keep_the_existing_extents_and_attachment() {
     for nl in ["\n", "\r\n"] {
         for item in ["-", "- Item. <!-- stay:item subhash=sha256:0 -->"] {
             for indent in [" ", "  ", "   "] {
-                let source = format!("{item}\n\n{indent}[r]: /u\n<!-- stay:list -->\n")
-                    .replace('\n', nl);
+                let source =
+                    format!("{item}\n\n{indent}[r]: /u\n<!-- stay:list -->\n").replace('\n', nl);
                 let doc = Document::parse(&source).unwrap();
                 assert_eq!(doc.blocks.len(), 1, "{source}");
                 assert_eq!(doc.blocks[0].kind, "list");
-                assert_eq!(doc.blocks[0].span, Span { start: 0, end: item.len() });
+                let end = if item != "-" && indent.len() >= 2 {
+                    source.find("<!-- stay:list").unwrap() - nl.len()
+                } else {
+                    item.len()
+                };
+                assert_eq!(doc.blocks[0].span, Span { start: 0, end });
                 assert_eq!(doc.lists[0].items[0].span, doc.blocks[0].span);
-                let body = if item == "-" { "-" } else { "- Item." };
-                assert_eq!(doc.block_hash(0), markstay::body_hash(body, None));
-                let marker = doc.markers.iter().find(|m| m.lexical.id.as_deref() == Some("list")).unwrap();
+                let digest = match (item == "-", indent.len()) {
+                    (true, _) => "3973e022e93220f9212c18d0d0c543ae7c309e46640da93a4a0314de999f5112",
+                    (false, 1) => {
+                        "1f7af99d7347acc9818bb06ac3fd705f1dda9b9ff8ebcf344ad12653173a0944"
+                    }
+                    (false, 2) => {
+                        "1d969449566846e35afafecf795e46a1b772edef6503c53c47d8417b5bb792a5"
+                    }
+                    _ => "f4ce08562489e26de1b25a653e28cd0c1590bc5f0971bdbb2f6d76432614ef1e",
+                };
+                assert_eq!(doc.block_hash(0), digest);
+                let marker = doc
+                    .markers
+                    .iter()
+                    .find(|m| m.lexical.id.as_deref() == Some("list"))
+                    .unwrap();
                 assert_eq!(marker.attach, Attach::Block(0));
                 assert_eq!(doc.blocks[0].region_end, source.len() - nl.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_run_migration_keeps_the_preceding_lists_native_guard() {
+    for nl in ["\n", "\r\n"] {
+        for item in ["- Item.", "- Item. <!-- stay:list -->"] {
+            let source = format!("{item}\n\n[r]: /u\n<!-- stay:run -->\n").replace('\n', nl);
+            let doc = Document::parse(&source).unwrap();
+            let list = Target::Block(doc.lists[0].block);
+            let end = source.len() - nl.len();
+            assert_eq!(doc.target_span(list).0, Span { start: 0, end });
+            let identity = if item.contains("stay:list") {
+                "list"
+            } else {
+                "run"
+            };
+            assert_eq!(
+                doc.target_revision(list),
+                markrivet_core::revision("list", identity, &source.as_bytes()[..end], &[])
+            );
+            assert_eq!(
+                doc.block_hash(doc.lists[0].block),
+                markstay::body_hash("- Item.", None)
+            );
+            let Target::Block(run) = doc.resolve(&Selector::Id { id: "run".into() }).unwrap()
+            else {
+                panic!("run")
+            };
+            assert_eq!(doc.blocks[run].kind, "definition_run");
+        }
+    }
+}
+
+#[test]
+fn sole_item_deletion_keeps_the_original_guarded_list_trailer() {
+    for nl in ["\n", "\r\n"] {
+        for foreign in [false, true] {
+            let extra = if foreign {
+                "<!-- stay:foreign subhash=sha256:0 -->\n"
+            } else {
+                ""
+            };
+            let source = format!("# State\n\n- Item. <!-- stay:item subhash=sha256:a07f623e6329 -->\n\n[r]: /u\n<!-- stay:run -->\n{extra}\nNeighbor.\n<!-- stay:neighbor -->\n").replace('\n', nl);
+            let doc = Document::parse(&source).unwrap();
+            let select = Selector::Id { id: "item".into() };
+            let item = doc.resolve(&select).unwrap();
+            let Target::Item { list, .. } = item else {
+                panic!("item")
+            };
+            let list = Target::Block(doc.lists[list].block);
+            let neighbor = doc
+                .resolve(&Selector::Id {
+                    id: "neighbor".into(),
+                })
+                .unwrap();
+            let op: Op = serde_json::from_value(json!({"op":"delete","select":select,"guard":doc.target_revision(item),"list":{"guard":doc.target_revision(list)}})).unwrap();
+            let change = Planner::new(&doc).structural(&op);
+            if foreign {
+                let Err(error) = change else {
+                    panic!("foreign trailer accepted")
+                };
+                assert_eq!(error.code, markrivet_core::ErrorCode::ListTrailerRefused);
+            } else {
+                let outcome = edit::plan(&doc, vec![change.unwrap()]).unwrap();
+                let expected = "# State\n\nNeighbor.\n<!-- stay:neighbor -->\n".replace('\n', nl);
+                assert_eq!(outcome.candidate, expected);
+                let after = Document::parse(&outcome.candidate).unwrap();
+                let kept = after
+                    .resolve(&Selector::Id {
+                        id: "neighbor".into(),
+                    })
+                    .unwrap();
+                assert_eq!(after.target_revision(kept), doc.target_revision(neighbor));
             }
         }
     }
@@ -41,13 +141,30 @@ fn indented_definitions_after_lists_keep_the_existing_extents_and_attachment() {
 fn nonfinal_item_definitions_keep_the_existing_item_digest() {
     for nl in ["\n", "\r\n"] {
         let first = "- A. <!-- stay:first subhash=sha256:0 -->";
-        let source = format!("{first}\n\n  [r]: /u\n\n- B. <!-- stay:second subhash=sha256:0 -->\n").replace('\n', nl);
+        let source =
+            format!("{first}\n\n  [r]: /u\n\n- B. <!-- stay:second subhash=sha256:0 -->\n")
+                .replace('\n', nl);
         let doc = Document::parse(&source).unwrap();
         assert_eq!(doc.blocks.len(), 1);
-        assert_eq!(doc.lists[0].items[0].span, Span { start: 0, end: first.len() });
+        assert_eq!(
+            doc.lists[0].items[0].span,
+            Span {
+                start: 0,
+                end: first.len()
+            }
+        );
         assert_eq!(doc.item_body(0, 0), "A.");
-        assert_eq!(doc.item_hash(0, 0), "e53657178cb6855ac4b2029197a64b0ce6af712b69433254ae18be74d224f991");
-        assert!(doc.blocks[0].span.slice(&source).unwrap().contains("[r]: /u"));
+        assert_eq!(
+            doc.item_hash(0, 0),
+            "e53657178cb6855ac4b2029197a64b0ce6af712b69433254ae18be74d224f991"
+        );
+        assert!(
+            doc.blocks[0]
+                .span
+                .slice(&source)
+                .unwrap()
+                .contains("[r]: /u")
+        );
         assert_eq!(doc.markers[0].attach, Attach::Item { list: 0, item: 0 });
         assert_eq!(doc.markers[1].attach, Attach::Item { list: 0, item: 1 });
     }

@@ -21,6 +21,37 @@ fn consumed(text: &str) -> bool {
     .is_none()
 }
 
+/// Cache the list guard that the original parser tree grants. Synthesized
+/// runs change attachment, but cannot shrink an existing list authority.
+pub(super) fn preserve_list_guards(doc: &mut Document, nodes: &[Node], live: &[Lexical]) {
+    let mut previous: Option<usize> = None;
+    for node in nodes {
+        let list = if node.marker_only {
+            if let Some(l) = previous {
+                doc.lists[l].guard_end = doc.line_end(node.last);
+            }
+            previous
+        } else {
+            previous = node.list;
+            node.list
+        };
+        let Some(list) = list else { continue };
+        let start = doc.lines[node.parser_first];
+        let end = doc.line_end(node.last);
+        let first = live.partition_point(|m| m.span.start < start);
+        for (index, marker) in live
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take_while(|(_, m)| m.span.start < end)
+        {
+            if !marker.malformed && !marker.has_subhash {
+                doc.lists[list].guard_markers.push(index);
+            }
+        }
+    }
+}
+
 /// Comrak keeps a paragraph's original start after consuming its definitions,
 /// including when it becomes a setext heading. Its inline positions still count
 /// from that start. The difference at the content end locates the consumed
@@ -45,6 +76,19 @@ pub(super) fn content_start<'a>(
         return first;
     };
     let skip = content_end.saturating_sub(inline_end);
+    // A single one-line text node cannot have swallowed source newlines as a
+    // link, code span or HTML token can. Its missing prefix was consumed by
+    // the root parse itself; do not parse that same prefix again.
+    if skip > 0 && first + skip <= last && node.first_child().is_some_and(|child| {
+        child.next_sibling().is_none()
+            && matches!(&child.data.borrow().value, NodeValue::Text(text) if !text.contains('\n'))
+    })
+        && doc.source[doc.lines[first]..doc.lines[first + skip]]
+            .trim_start_matches([' ', '\t'])
+            .starts_with('[')
+    {
+        return first + skip;
+    }
     // Inline link parsing can consume additional newlines without advancing
     // inline source positions. The deficit is an upper bound, not an exact
     // prefix length; only the parser decides which prefix is definitions.
@@ -57,9 +101,10 @@ pub(super) fn content_start<'a>(
     first
 }
 
-/// Only definitions disappear from the top-level CommonMark tree. Recover the
-/// nonblank gaps with the same parser, then merge across nonblank marker-only
-/// lines (§5.2). A duplicate label is still consumed and therefore still counts.
+/// Only definitions disappear from the top-level CommonMark tree. Its nonblank,
+/// label-leading gaps are already parser-confirmed; parsing each again would
+/// duplicate work. Merge across nonblank marker-only lines (§5.2). A duplicate
+/// label is still consumed and therefore still counts.
 pub(super) fn include(doc: &Document, nodes: &mut Vec<Node>, live: &[Lexical]) {
     let mut runs: Vec<Node> = vec![];
     let mut line = 0;
@@ -86,8 +131,16 @@ pub(super) fn include(doc: &Document, nodes: &mut Vec<Node>, live: &[Lexical]) {
             // Preserve the parser's list extents and existing attachment in
             // that ambiguous case, without reparsing the file.
             let indented_after_list = after_list
-                && doc.source.as_bytes().get(span.start).is_some_and(|b| matches!(b, b' ' | b'\t'));
-            if !indented_after_list && consumed(&doc.source[span.start..span.end]) {
+                && doc
+                    .source
+                    .as_bytes()
+                    .get(span.start)
+                    .is_some_and(|b| matches!(b, b' ' | b'\t'));
+            if !indented_after_list
+                && doc.source[span.start..span.end]
+                    .trim_start_matches([' ', '\t'])
+                    .starts_with('[')
+            {
                 runs.push(Node {
                     first,
                     parser_first: first,

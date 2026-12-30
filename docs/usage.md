@@ -2587,6 +2587,9 @@ does not by itself change a native section revision. Setext titles and
 heading-path selectors omit consumed definitions; reread paths after upgrading
 if a setext title has such a prefix.
 
+Native list guards keep the original parser trailer and identity when a stay
+moves onto a run; this changes neither list/item source extents nor their digests.
+
 Definitions inside lists, or indented immediately after a list, retain Rivet's
 existing list and item boundaries and attachment; these layouts can differ from
 markstay's definition ownership. Only clearly top-level definitions form runs.
