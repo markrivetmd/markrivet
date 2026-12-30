@@ -197,6 +197,13 @@ pub(super) fn include<'a>(
     root: &'a AstNode<'a>,
 ) {
     let mut runs = vec![];
+    // Keep the original section scope even when a setext heading consumes a
+    // definition prefix. A preceding run cannot own bytes in that section.
+    let section_starts: BTreeSet<usize> = nodes
+        .iter()
+        .filter(|node| node.heading.is_some())
+        .map(|node| node.parser_first)
+        .collect();
     // Only nonblank marker-only nodes can bridge an active run.
     let mut active = false;
     let mut line = 0;
@@ -218,6 +225,7 @@ pub(super) fn include<'a>(
     let mut merged: Vec<Node> = vec![];
     for run in runs {
         if let Some(previous) = merged.last_mut()
+            && !section_starts.contains(&run.first)
             && joins(doc, previous.last, run.first, live)
         {
             previous.last = run.last;

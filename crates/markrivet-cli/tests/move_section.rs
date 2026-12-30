@@ -747,13 +747,13 @@ fn destination_before_keeps_a_definition_prefix_with_its_child_section() {
 }
 
 #[test]
-fn moving_before_a_child_splits_a_run_at_the_original_boundary() {
+fn moving_before_a_child_keeps_the_run_at_the_original_boundary() {
     for crlf in [false, true] {
         let s = MoveStore::section(crlf);
         let nl = if crlf { "\r\n" } else { "\n" };
         let destination = s.read(B).replace(
             "### Existing",
-            &format!("[r]: /u{nl}<!-- stay:run -->{nl}[s]: /v{nl}Existing{nl}---"),
+            &format!("[r]: /u{nl}<!-- stay:run hash=sha256:6976f06631a5 -->{nl}[s]: /v{nl}Existing{nl}---"),
         );
         s.put(B, &destination);
         s.put(

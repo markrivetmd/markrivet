@@ -102,12 +102,19 @@ fn sections_keep_their_parser_boundaries_before_definition_prefixed_headings() {
 }
 
 #[test]
-fn section_writes_can_split_a_merged_run_at_the_original_boundary() {
+fn section_writes_keep_runs_on_their_side_of_the_original_boundary() {
     for nl in ["\n", "\r\n"] {
-        let source = "# Top\n\n## A\n<!-- stay:sec00001 -->\n\nText.\n\n[r]: /u\n<!-- stay:run -->\n[s]: /v\nB\n---\n<!-- stay:sec00002 -->\n\nBody.\n".replace('\n', nl);
+        let source = "# Top\n\n## A\n<!-- stay:sec00001 -->\n\nText.\n\n[r]: /u\n<!-- stay:run hash=sha256:6976f06631a5 -->\n[s]: /v\nB\n---\n<!-- stay:sec00002 -->\n\nBody.\n".replace('\n', nl);
         let boundary = source.find("[s]:").unwrap();
         for command in ["delete", "append", "insert"] {
             let root = fixture(&source);
+            let before = Document::parse(&source).unwrap();
+            let Target::Block(run) = before.resolve(&Selector::Id { id: "run".into() }).unwrap()
+            else {
+                panic!("run")
+            };
+            assert!(before.block_hash(run).starts_with("6976f06631a5"));
+            assert!(before.blocks[run].region_end < boundary);
             let target = if command == "delete" {
                 "sec00002"
             } else {

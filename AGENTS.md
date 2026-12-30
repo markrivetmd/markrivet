@@ -134,8 +134,6 @@ Records and planning:
 - `conflict.rs`: who changed a guarded target, attached to a refusal without
   changing it.
 - `edit.rs`: operation planning and whole-candidate verification.
-- `edit/definitions.rs`: surviving definition bytes and stays when an authorized
-  section edit splits a run across an original parser boundary.
 - `edit/intent.rs`: what each operation may change, checked independently of its plan.
 - `edit/move_intent.rs`: item and section placement, and what a move may change.
 - `edit/record.rs`: file-record writes, from a request to its key edits.

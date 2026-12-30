@@ -2588,6 +2588,8 @@ heading's definition prefix. Splitting that prefix from the heading's identity
 does not by itself change a native section revision. Setext titles and
 heading-path selectors omit consumed definitions; reread paths after upgrading
 if a setext title has such a prefix.
+A definition run stops at the original section boundary before a heading's
+consumed prefix, so a stay above it can have a different digest in other markstay tools.
 
 Native list guards keep the original parser trailer and identity when a stay
 moves onto a run; this changes neither list/item source extents nor their digests.

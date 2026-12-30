@@ -4,6 +4,45 @@ use markrivet_core::{Document, Selector, Span};
 use serde_json::json;
 
 #[test]
+fn definition_runs_stop_at_section_prefixes_but_join_at_paragraph_prefixes() {
+    for nl in ["\n", "\r\n"] {
+        for heading in [false, true] {
+            let end = if heading { "B\n---\n" } else { "Text.\n" };
+            let source =
+                format!("## A\n\n[r]: /u\n<!-- stay:run -->\n[s]: /v\n{end}").replace('\n', nl);
+            let doc = Document::parse(&source).unwrap();
+            let Target::Block(run) = doc.resolve(&Selector::Id { id: "run".into() }).unwrap()
+            else {
+                panic!("run")
+            };
+            assert_eq!(doc.blocks[run].kind, "definition_run");
+            assert_eq!(
+                doc.blocks
+                    .iter()
+                    .filter(|b| b.kind == "definition_run")
+                    .count(),
+                if heading { 2 } else { 1 }
+            );
+            assert_eq!(
+                doc.block_hash(run),
+                markstay::body_hash(
+                    if heading {
+                        "[r]: /u"
+                    } else {
+                        "[r]: /u\n\n[s]: /v"
+                    },
+                    None
+                )
+            );
+            if heading {
+                assert_eq!(doc.sections[1].whole.start, source.find("[s]:").unwrap());
+                assert!(doc.blocks[run].region_end < doc.sections[1].whole.start);
+            }
+        }
+    }
+}
+
+#[test]
 fn indented_prefixes_only_continue_an_unindented_definition_run() {
     for nl in ["\n", "\r\n"] {
         for prefix in ["", "[a]: /u\n<!-- stay:refs -->\n"] {

@@ -289,6 +289,8 @@ definition-trimmed identity. Section guards and writes use the original parser
 boundaries, including their own heading's definition prefix and excluding the
 next heading's prefix. Native section revisions therefore retain their original
 source bytes. Setext title text and heading paths exclude the consumed prefix.
+A run stops at each original section boundary, so a heading's consumed prefix
+forms a separate run; a stay above it can have a different digest in other markstay tools.
 Native list guards keep the original parser trailer and identity when a stay
 moves onto a run; this changes neither list/item source extents nor their digests.
 Those original stay aliases also retain their list-deletion citation protection.

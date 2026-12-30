@@ -123,7 +123,8 @@ by hand, read again and retry. A block `set` to definitions alone remains
 `invalid_content`; a block delete before unguarded definitions remains refused.
 Lists keep their original source extents, digests and native guards. Definitions
 that are indented keep existing ownership unless they continue an unindented
-run. Original list guard aliases retain their deletion-citation protection.
+run. Runs stop at original section boundaries, so their stays can have different
+digests in other markstay tools. Original list guard aliases retain their deletion-citation protection.
 
 An internal receipt log that opens as a special file is refused with
 `path_rejected`. Recovery reports `receipt_failed` and keeps its pending record;
