@@ -126,6 +126,19 @@ pub(super) fn content_start<'a>(
     // inline source positions. The deficit is an upper bound, not an exact
     // prefix length; only the parser decides which prefix is definitions.
     let mut limit = skip.min(last - first);
+    // A label that cannot open a definition cannot extend an already complete
+    // definition prefix. Confirm the shorter prefix once, before probing large
+    // slices of wrapped links. An unfinished multiline title fails that check
+    // and keeps the parser-feedback path below.
+    for start in first + 1..=first + limit {
+        let rest = &doc.source[doc.lines[start]..doc.line_end(last)];
+        if rest.trim_start_matches([' ', '\t']).starts_with('[') && !possible_definition(rest) {
+            if prefix_bound(&doc.source[doc.lines[first]..doc.lines[start]]).is_none() {
+                return start;
+            }
+            break;
+        }
+    }
     while limit > 0 {
         let start = first + limit;
         let prefix = &doc.source[doc.lines[first]..doc.lines[start]];
@@ -263,8 +276,26 @@ mod tests {
                 } else {
                     assert_eq!(doc.blocks[0].kind, "definition_run");
                     assert_eq!(doc.blocks[1].span.start, prefix.replace('\n', nl).len());
+                    assert_eq!(count, 1);
+                    assert_eq!(bytes, prefix.replace('\n', nl).len());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn wrapped_link_lines_inside_definition_titles_do_not_end_the_prefix() {
+        for nl in ["\n", "\r\n"] {
+            let prefix = "[r]: /u\n\"Title\n[x](\n/u)\nEnd\"\n".replace('\n', nl);
+            let text = format!("{prefix}{}", "See [x](\n/u).\n".replace('\n', nl));
+            let doc = Document::parse(&text).unwrap();
+            assert_eq!(doc.blocks.len(), 2);
+            assert_eq!(doc.blocks[0].kind, "definition_run");
+            assert_eq!(
+                doc.blocks[0].span.slice(&text),
+                Some(prefix.trim_end_matches(['\r', '\n']))
+            );
+            assert_eq!(doc.blocks[1].span.start, prefix.len());
         }
     }
 }
