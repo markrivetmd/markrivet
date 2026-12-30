@@ -808,6 +808,56 @@ only for the stay ids its citation check resolves.
  "resolved_from": 1}
 ```
 
+### `locate`: the file and line carrying a stay id
+
+```json
+{"collections": ["actions"], "ids": ["Ship0001", "Audit001", "Twice001", "Missing1"]}
+```
+
+Answers for each stay id which unit carries it, without reading items or waits.
+Here two trackers and an archive file carry the first three ids:
+
+```json
+{"ok": true, "status": "read",
+ "ids": {
+   "Ship0001": {"path": "tracking/TRACKING_ALPHA.md", "line": 5, "archived": false, "kind": "item"},
+   "Audit001": {"path": "archive/2026-09/ALPHA_CLOSED_ITEMS_2026-09.md", "line": 5,
+                "archived": true, "kind": "item"},
+   "Twice001": {"problem": "ambiguous",
+                "carriers": [{"path": "tracking/TRACKING_ALPHA.md", "line": 6},
+                             {"path": "tracking/TRACKING_BETA.md", "line": 5}]},
+   "Missing1": {"problem": "dangling"}},
+ "unread": [], "diagnostics": []}
+```
+
+`locate` reads the files that [`ready`](#ready-work) reads for the named
+collections: their `files` and `archive`, and the sources and archives of every
+[section archive binding](#section_archives). It reads no other collection's
+files. It also chooses the carrier as `ready` does: a live unit takes precedence
+over archived copies, whatever its kind. With several collections named, a file
+that any of them selects is live, even where another one's `archive` matches it,
+and an id carried in two of them is ambiguous.
+
+Every id asked for is a key of `ids`, with either a carrier or a `problem`:
+
+| Field | Meaning |
+| --- | --- |
+| `path`, `line` | the file, and the line the unit starts on: an item's checkbox line, a section's heading |
+| `archived` | the unit is in an archive file, and no live file read carries the id |
+| `kind` | `item` (a direct item of a top-level list, with or without a checkbox), `section`, `list` (a stay on the whole list), `block`, or `loose` (a stay that addresses no unit, such as one on a nested item) |
+| `problem` | `dangling`: no file read carries the id. `ambiguous`: more than one live unit does, or with none live more than one archived one, or a heading's `{#id}` and stay disagree over it |
+| `carriers` | with `ambiguous`, the path and line of each unit it could mean |
+
+The answer does not say whether an item is done. `unread` lists each path in
+scope that could not be listed, read or parsed, and `diagnostics` says why. An
+unread file may carry any of the ids, so while `unread` is not empty a
+`dangling` id may exist, and an answer may hide a live or second carrier.
+
+At most 5,000 ids are taken; more are refused with `limit_exceeded`. No
+collection is `invalid_request`, and one that is not configured `invalid_schema`.
+There is no cursor, and as with `query` each file is read once but the scan is
+not a snapshot across files.
+
 ### `inspect`: parser view
 
 ```json

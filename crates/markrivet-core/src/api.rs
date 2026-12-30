@@ -255,6 +255,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compact: Option<bool>,
     },
+    /// The file and line carrying each stay id, chosen as `ready` chooses the
+    /// unit a wait names.
+    Locate {
+        collections: Vec<String>,
+        ids: Vec<String>,
+    },
 }
 
 /// Exit status: 0 success, 2 refused with nothing changed, 3 a write that
@@ -524,6 +530,9 @@ pub fn execute(project: Option<&Project>, request: Request) -> Response {
                 compact.unwrap_or(false),
             )
         }),
+        Request::Locate { collections, ids } => {
+            need(project).and_then(|p| locate(&p, &collections, &ids))
+        }
     };
     match result {
         Ok(body) => ok(body),
@@ -596,6 +605,7 @@ fn canonical(mut request: Request) -> Result<Request, Diagnostic> {
         | Request::Doctor { .. }
         | Request::Status { paths: None }
         | Request::Query { paths: None, .. }
+        | Request::Locate { .. }
         | Request::Find { path: None, .. } => {}
     }
     Ok(request)
@@ -606,9 +616,13 @@ fn load(project: &Project, path: &str) -> Result<Document, Diagnostic> {
     parse_target(path, &source)
 }
 
-/// `load`, except that a file which reads but does not decode or parse still
-/// feeds its bytes to `digest`, so editing it invalidates a cursor.
-fn load_hashed(project: &Project, path: &str, digest: &mut Sha256) -> Result<Document, Diagnostic> {
+/// `load` for a scan. Given a `digest`, a file which reads but does not decode
+/// or parse still feeds its bytes to it, so editing the file invalidates a cursor.
+fn load_scanned(
+    project: &Project,
+    path: &str,
+    digest: Option<&mut Sha256>,
+) -> Result<Document, Diagnostic> {
     let bytes = project.read_bytes(path).map_err(|e| e.with_path(path))?;
     std::str::from_utf8(&bytes)
         .map_err(|_| {
@@ -619,7 +633,9 @@ fn load_hashed(project: &Project, path: &str, digest: &mut Sha256) -> Result<Doc
         })
         .and_then(Document::parse)
         .map_err(|e| {
-            digest.update(Sha256::digest(&bytes));
+            if let Some(digest) = digest {
+                digest.update(Sha256::digest(&bytes));
+            }
             e.with_path(path)
         })
 }
@@ -1754,43 +1770,27 @@ fn query(
     if let Some(r) = &ready {
         use crate::ready::Role;
         digest.update(serde_json::to_vec(r).expect("json"));
-        let sections = schema::load_config(project)?.section_archives;
-        let sources: Vec<String> = sections.values().flat_map(|b| b.files.clone()).collect();
-        let histories: Vec<String> = sections.values().flat_map(|b| b.archive.clone()).collect();
-        digest.update(serde_json::to_vec(&(&sources, &histories)).expect("json"));
-        let globs = [bound.config.archive.as_slice(), &sources, &histories].concat();
-        let (found, errors, gaps) = schema::files_and_unread(project, &globs);
-        unlisted.extend(gaps);
+        let outside = crate::ready::Outside::list(project, &bound.config.archive, &every)?;
+        digest.update(serde_json::to_vec(&(&outside.sources, &outside.histories)).expect("json"));
+        unlisted.extend(outside.unlisted);
         digest.update(serde_json::to_vec(&unlisted).expect("json"));
         let mut resolver = crate::ready::Resolver::default();
         for path in &unlisted {
             resolver.unread(path);
         }
-        for e in errors {
+        for e in outside.diagnostics {
             // Section sources and the collection often share a directory.
             if !diagnostics.contains(&e) {
                 diagnostics.push(e);
             }
         }
-        let (mut live, mut archived) = (vec![], vec![]);
-        for path in found.into_iter().filter(|p| !every.contains(p)) {
-            if schema::matches_file_patterns(&sources, &path) {
-                live.push((path, Role::Live));
-            } else if schema::matches_file_patterns(&bound.config.archive, &path) {
-                archived.push((path, Role::Archive));
-            } else {
-                archived.push((path, Role::SectionArchive));
-            }
-        }
-        // Live files first: an archive copy lands before its source is deleted,
-        // so a blocker moving during this read is seen at least once.
         let members = every
             .iter()
             .map(|p| (p.clone(), Role::Member(&bound, r.field.as_str())));
-        for (path, role) in members.chain(live).chain(archived) {
+        for (path, role) in members.chain(outside.files) {
             let path = &path;
             let member = matches!(role, Role::Member(..));
-            let doc = load_hashed(project, path, &mut digest);
+            let doc = load_scanned(project, path, Some(&mut digest));
             if !files.contains(path) {
                 match &doc {
                     Ok(doc) => {
@@ -1826,7 +1826,7 @@ fn query(
     for path in &files {
         let doc = match loaded
             .remove(path)
-            .unwrap_or_else(|| load_hashed(project, path, &mut digest))
+            .unwrap_or_else(|| load_scanned(project, path, Some(&mut digest)))
         {
             Ok(doc) => doc,
             Err(e) => {
@@ -1984,6 +1984,96 @@ fn query(
         body["resolved_from"] = json!(extra);
     }
     Ok(body)
+}
+
+/// The most ids one `locate` request takes.
+const MAX_LOCATE_IDS: usize = 5000;
+
+/// Which file and line carries each id, over the files `ready` reads for the
+/// named collections and with its choice of carrier.
+fn locate(project: &Project, collections: &[String], ids: &[String]) -> Result<Value, Diagnostic> {
+    use crate::citations::{Carrier, Lookup};
+    use crate::ready::{Outside, Resolver, Role};
+    if collections.is_empty() {
+        return Err(Diagnostic::new(
+            ErrorCode::InvalidRequest,
+            "locate needs at least one collection",
+        ));
+    }
+    if ids.len() > MAX_LOCATE_IDS {
+        return Err(Diagnostic::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "locate takes at most {MAX_LOCATE_IDS} ids, not {}",
+                ids.len()
+            ),
+        ));
+    }
+    let (mut members, mut unread) = (BTreeSet::new(), BTreeSet::new());
+    let (mut archive, mut listing) = (vec![], vec![]);
+    for name in collections {
+        let config = schema::bind(project, name)?.config;
+        let (files, errors, gaps) = schema::files_and_unread(project, &config.files);
+        members.extend(files.into_iter().filter(|f| config.selects(f)));
+        unread.extend(gaps);
+        listing.extend(errors);
+        archive.extend(config.archive);
+    }
+    let members: Vec<String> = members.into_iter().collect();
+    let outside = Outside::list(project, &archive, &members)?;
+    unread.extend(outside.unlisted);
+    listing.extend(outside.diagnostics);
+    let mut diagnostics: Vec<Diagnostic> = vec![];
+    for e in listing {
+        // Collections and section sources often share a directory.
+        if !diagnostics.contains(&e) {
+            diagnostics.push(e);
+        }
+    }
+    let mut resolver = Resolver::default();
+    let members = members.into_iter().map(|p| (p, Role::Live));
+    for (path, role) in members.chain(outside.files) {
+        match load_scanned(project, &path, None) {
+            Ok(doc) => resolver.add(&path, &doc, role),
+            Err(e) => {
+                diagnostics.push(e);
+                unread.insert(path);
+            }
+        }
+    }
+    let ambiguous = |headings: &[(String, usize)], units: &[&Carrier]| {
+        let units = units.iter().map(|c| (c.path.as_str(), c.line));
+        let carriers: Vec<Value> = headings
+            .iter()
+            .map(|(path, line)| (path.as_str(), *line))
+            .chain(units)
+            .map(|(path, line)| json!({"path": path, "line": line}))
+            .collect();
+        json!({"problem": "ambiguous", "carriers": carriers})
+    };
+    let found: Map<String, Value> = ids
+        .iter()
+        .map(|id| {
+            let answer = match resolver.lookup(id) {
+                Lookup::Carrier(c) => json!({
+                    "path": c.path,
+                    "line": c.line,
+                    "archived": c.archived,
+                    "kind": c.kind,
+                }),
+                Lookup::Dangling => json!({"problem": "dangling"}),
+                Lookup::Several(many) => ambiguous(&[], &many),
+                Lookup::Conflicted(headings, others) => ambiguous(headings, &others),
+            };
+            (id.clone(), answer)
+        })
+        .collect();
+    Ok(json!({
+        "status": "read",
+        "ids": found,
+        "unread": unread,
+        "diagnostics": diagnostics,
+    }))
 }
 
 #[cfg(test)]

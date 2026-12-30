@@ -126,11 +126,12 @@ Records and planning:
 
 - `schema.rs`: project configuration, schemas, bindings, typed extraction and
   rendering, query.
-- `citations.rs`: `item:` and `section:` citations, resolved across collections and
-  their archives.
+- `citations.rs`: `item:` and `section:` citations, and the one choice of which unit
+  carries a stay id across collections and their archives.
 - `native.rs`: source identity rules shared by archive copies, moves, evidence
   refresh and `doctor`.
-- `ready.rs`: readiness for `query`, from each open item's wait field.
+- `ready.rs`: readiness for `query`, from each open item's wait field, and the files
+  outside a collection that `query` and `locate` both look ids up in.
 - `conflict.rs`: who changed a guarded target, attached to a refusal without
   changing it.
 - `edit.rs`: operation planning and whole-candidate verification.

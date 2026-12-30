@@ -22,6 +22,7 @@
   {"command":"doctor","input":{"paths":["tracking/T.md"]},"paths":[],"strict":["/paths"]},
   {"command":"status","input":{"paths":["tracking/T.md"]},"paths":["/paths"]},
   {"command":"query","input":{"collection":"actions","paths":["tracking/T.md"]},"paths":["/paths"]},
+  {"command":"locate","input":{"collections":["actions"],"ids":["abcdefgh"]},"paths":[]},
   {"command":"set","write_op":"set","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"guard":"guard","content":"synthetic"},"paths":["/path"]},
   {"command":"insert","write_op":"insert","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"position":"end","guard":"guard","content":"synthetic"},"paths":["/path"]},
   {"command":"delete","write_op":"delete","input":{"path":"tracking/T.md","select":{"kind":"id","id":"abcdefgh"},"guard":"guard"},"paths":["/path"]},

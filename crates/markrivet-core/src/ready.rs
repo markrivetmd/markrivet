@@ -7,8 +7,9 @@
 //! is a condition Rivet cannot see close. Nothing is ready by default: an item
 //! with no wait label is `unlabelled`, and a wait that cannot be resolved is
 //! reported, never guessed.
-use crate::citations::Carrier;
+use crate::citations::{Carrier, Lookup};
 use crate::document::Document;
+use crate::fs::Project;
 use crate::schema::{self, Bound, FieldType, Schema};
 use crate::{Diagnostic, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -186,13 +187,62 @@ impl Verdict {
 pub enum Role<'a> {
     /// A file of the queried collection, whose open items wait on this field.
     Member(&'a Bound, &'a str),
-    /// A section archive binding's source outside the collection: it carries
-    /// ids, and takes precedence over an archive as any live file does.
+    /// A file that only carries ids, and takes precedence over an archive as
+    /// any live file does: a section archive binding's source outside the
+    /// collection, or every member when no wait is being read.
     Live,
     /// A file of the collection's own archive binding.
     Archive,
     /// A file of a section archive binding's archive.
     SectionArchive,
+}
+
+/// The files outside a collection whose stay ids answer its waits.
+pub(crate) struct Outside {
+    /// The section archive bindings' globs: sources, then archives.
+    pub sources: Vec<String>,
+    pub histories: Vec<String>,
+    /// In the order to read them, after the members. Live files come first: an
+    /// archive copy lands before its source is deleted, so a unit moving during
+    /// the read is seen at least once.
+    pub files: Vec<(String, Role<'static>)>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Paths in scope the walk could not list.
+    pub unlisted: BTreeSet<String>,
+}
+
+impl Outside {
+    /// List what the `archive` globs and every section archive binding select
+    /// beside `members`, the files already in scope.
+    pub fn list(
+        project: &Project,
+        archive: &[String],
+        members: &[String],
+    ) -> Result<Self, Diagnostic> {
+        let sections = schema::load_config(project)?.section_archives;
+        let sources: Vec<String> = sections.values().flat_map(|b| b.files.clone()).collect();
+        let histories: Vec<String> = sections.values().flat_map(|b| b.archive.clone()).collect();
+        let globs = [archive, &sources, &histories].concat();
+        let (found, diagnostics, unlisted) = schema::files_and_unread(project, &globs);
+        let (mut files, mut archived) = (vec![], vec![]);
+        for path in found.into_iter().filter(|p| !members.contains(p)) {
+            if schema::matches_file_patterns(&sources, &path) {
+                files.push((path, Role::Live));
+            } else if schema::matches_file_patterns(archive, &path) {
+                archived.push((path, Role::Archive));
+            } else {
+                archived.push((path, Role::SectionArchive));
+            }
+        }
+        files.append(&mut archived);
+        Ok(Self {
+            sources,
+            histories,
+            files,
+            diagnostics,
+            unlisted,
+        })
+    }
 }
 
 /// Every stay id in the scanned files, and the wait of every member item.
@@ -249,6 +299,11 @@ impl Resolver {
     /// Record a path in scope whose ids are unknown.
     pub fn unread(&mut self, path: &str) {
         self.unread.insert(path.to_string());
+    }
+
+    /// The unit an id names in the files added so far.
+    pub(crate) fn lookup(&self, id: &str) -> Lookup<'_> {
+        self.ids.lookup(id)
     }
 
     /// The verdict for every open member item.

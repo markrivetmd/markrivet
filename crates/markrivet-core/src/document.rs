@@ -976,6 +976,26 @@ impl Document {
         }
     }
 
+    /// The ids a section's heading claims when its `{#id}` is none of its
+    /// stays: the `{#id}` first. Empty when they agree or only one is there.
+    pub(crate) fn disagreeing_ids(&self, section: usize) -> Vec<String> {
+        let block = &self.blocks[self.sections[section].block];
+        let Some(legacy) = block.heading.as_ref().and_then(|h| h.legacy_id.clone()) else {
+            return vec![];
+        };
+        let mut claimed = vec![legacy];
+        claimed.extend(
+            block
+                .markers
+                .iter()
+                .filter_map(|m| self.markers[*m].lexical.id.clone()),
+        );
+        if claimed.len() == 1 || claimed[1..].contains(&claimed[0]) {
+            return vec![];
+        }
+        claimed
+    }
+
     fn index_ids(&mut self) {
         let mut ids: BTreeMap<String, Vec<Target>> = BTreeMap::new();
         let section_of_block: BTreeMap<usize, usize> = self
@@ -1005,14 +1025,14 @@ impl Document {
             let Some(legacy) = block.heading.as_ref().and_then(|h| h.legacy_id.clone()) else {
                 continue;
             };
-            let stays: Vec<String> = block
+            let disagreeing = self.disagreeing_ids(s);
+            if !block
                 .markers
                 .iter()
-                .filter_map(|m| self.markers[*m].lexical.id.clone())
-                .collect();
-            if stays.is_empty() {
+                .any(|m| self.markers[*m].lexical.id.is_some())
+            {
                 ids.entry(legacy).or_default().push(Target::Section(s));
-            } else if !stays.contains(&legacy) {
+            } else if !disagreeing.is_empty() {
                 self.diagnostics.push(
                     Diagnostic::new(
                         ErrorCode::DuplicateId,
@@ -1021,8 +1041,7 @@ impl Document {
                     .with_id(legacy.clone())
                     .with_span(block.span),
                 );
-                self.conflicted.push(legacy);
-                self.conflicted.extend(stays);
+                self.conflicted.extend(disagreeing);
             }
         }
         for (id, targets) in &ids {

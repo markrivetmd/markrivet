@@ -109,6 +109,10 @@
     "refusal": {"code":"path_rejected","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
     "success": {"exit":0,"keys":["branch","collection","coverage","follows_renames","history_tip","id","ok","path","restore_diagnostic","restore_guard","status","transitions","traversal"]}
   },
+  "locate": {
+    "refusal": {"code":"invalid_schema","error":["code","message"],"exit":2,"keys":["error","ok","status"]},
+    "success": {"exit":0,"keys":["diagnostics","ids","ok","status","unread"]}
+  },
   "map": {
     "refusal": {"code":"not_found","error":["code","message","path"],"exit":2,"keys":["error","ok","status"]},
     "success": {"exit":0,"keys":["bytes","collections","diagnostics","frontmatter","lines","next_cursor","ok","outline","path","revision","status","total","truncated"]}

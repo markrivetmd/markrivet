@@ -33,6 +33,7 @@ Doctor exit 2 carries an incomplete report; doctor never writes.
   item-log                     {\"path\", \"collection\", \"id\"} first-parent item snapshots
   status                       {\"paths\"?} git state of bound documents against the tree
   query                        {\"collection\", \"where\"?, \"fields\"?, \"ready\"?} typed items across files
+  locate                       {\"collections\", \"ids\"} file and line carrying each stay id
   analyze                      typed metadata rows, grouped metrics and enum facets
   run-view                     {\"view\": \"name\"} run a versioned saved query
   export                       {\"bundle\", \"query\" | \"view\"} capture immutable inputs
@@ -351,7 +352,7 @@ fn build(command: &str, mut value: Value) -> Result<Request, String> {
     let op = match command {
         "inspect" | "map" | "get" | "find" | "write" | "query" | "replay" | "run-view"
         | "doctor" | "status" | "create" | "adopt" | "item-log" | "prune-snapshot"
-        | "archive-mkdir" | "revert-item" => {
+        | "archive-mkdir" | "revert-item" | "locate" => {
             if value.get("op").is_some() {
                 return Err("the command names the op; drop \"op\" from the request".into());
             }

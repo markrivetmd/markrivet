@@ -11,6 +11,7 @@ use crate::contract::Span;
 use crate::document::{Attach, Document, Target};
 use crate::fs::{Project, WalkEvent, WalkFaults};
 use crate::schema::{self, ProjectConfig};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,8 +144,10 @@ pub fn mentions(doc: &Document, ids: &BTreeSet<String>) -> Vec<(String, usize)> 
     found
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+/// The unit a stay id names, as `locate` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Kind {
     Item,
     Section,
     List,
@@ -157,10 +160,24 @@ enum Kind {
 pub(crate) struct Carrier {
     pub path: String,
     pub line: usize,
-    kind: Kind,
+    pub kind: Kind,
     pub archived: bool,
     pub checked: Option<bool>,
     pub item: Option<(usize, usize)>,
+}
+
+/// What the scanned files say about one id.
+pub(crate) enum Lookup<'a> {
+    /// The one unit it names: the only live one, or with none live the only
+    /// archived one.
+    Carrier(&'a Carrier),
+    /// No scanned file carries it.
+    Dangling,
+    /// More than one live unit, or with none live more than one archived one.
+    Several(Vec<&'a Carrier>),
+    /// A heading claims it beside a different stay, which holds whatever else
+    /// carries it: each such heading's path and line, then every other carrier.
+    Conflicted(&'a [(String, usize)], Vec<&'a Carrier>),
 }
 
 /// What a citation found that it should not have.
@@ -174,19 +191,23 @@ pub struct Problem {
 #[derive(Default)]
 pub struct IdMap {
     carriers: BTreeMap<String, Vec<Carrier>>,
-    /// Ids a heading's `{#id}` and stay disagree over, with each file.
-    conflicted: BTreeMap<String, Vec<String>>,
+    /// Ids a heading's `{#id}` and stay disagree over, with each heading's
+    /// path and line.
+    conflicted: BTreeMap<String, Vec<(String, usize)>>,
 }
 
 impl IdMap {
     /// Register a file's stay ids; an archive file's copy of an id gives way
     /// to a live one.
     pub fn add(&mut self, path: &str, doc: &Document, archived: bool) {
-        for id in &doc.conflicted {
-            self.conflicted
-                .entry(id.clone())
-                .or_default()
-                .push(path.to_string());
+        for (s, section) in doc.sections.iter().enumerate() {
+            for id in doc.disagreeing_ids(s) {
+                let line = doc.file_line(doc.blocks[section.block].span.start);
+                self.conflicted
+                    .entry(id)
+                    .or_default()
+                    .push((path.to_string(), line));
+            }
         }
         for (id, targets) in &doc.ids {
             let mut loose = doc
@@ -254,50 +275,62 @@ impl IdMap {
         self.carriers.contains_key(id) || self.conflicted.contains_key(id)
     }
 
-    /// Select a unique carrier, preferring live carriers before checking its kind.
-    pub(crate) fn resolve(&self, id: &str, prefix: &str) -> Result<&Carrier, Problem> {
-        let problem = |code, message| Err(Problem { code, message });
-        if let Some(paths) = self.conflicted.get(id) {
-            return problem(
-                "citation_ambiguous",
-                format!(
-                    "{prefix}{id} names an id a heading claims beside a different stay, in {}",
-                    paths.join(", ")
-                ),
-            );
-        }
+    /// The unit an id names, preferring live carriers whatever their kind.
+    /// Every reader that picks a carrier asks this.
+    pub(crate) fn lookup(&self, id: &str) -> Lookup<'_> {
         let all = self.carriers.get(id).map(Vec::as_slice).unwrap_or(&[]);
+        if let Some(headings) = self.conflicted.get(id) {
+            let listed = |c: &Carrier| headings.iter().any(|(p, l)| *p == c.path && *l == c.line);
+            return Lookup::Conflicted(headings, all.iter().filter(|c| !listed(c)).collect());
+        }
         let live: Vec<&Carrier> = all.iter().filter(|c| !c.archived).collect();
         let carriers = if live.is_empty() {
             all.iter().collect()
         } else {
             live
         };
-        let carrier = match carriers.as_slice() {
-            [] => {
-                return problem(
-                    "citation_unresolved",
+        match carriers.as_slice() {
+            [] => Lookup::Dangling,
+            [one] => Lookup::Carrier(one),
+            _ => Lookup::Several(carriers),
+        }
+    }
+
+    /// [`IdMap::lookup`], with a refusal worded for `prefix` and the id.
+    pub(crate) fn resolve(&self, id: &str, prefix: &str) -> Result<&Carrier, Problem> {
+        let problem = |code, message| Err(Problem { code, message });
+        match self.lookup(id) {
+            Lookup::Carrier(carrier) => Ok(carrier),
+            Lookup::Conflicted(headings, _) => {
+                let paths: Vec<&str> = headings.iter().map(|(path, _)| path.as_str()).collect();
+                problem(
+                    "citation_ambiguous",
                     format!(
-                        "{prefix}{id} names a stay id no collection or archive file in this project carries; a citation into another project cannot be checked from here"
+                        "{prefix}{id} names an id a heading claims beside a different stay, in {}",
+                        paths.join(", ")
                     ),
-                );
+                )
             }
-            [one] => *one,
-            many => {
+            Lookup::Dangling => problem(
+                "citation_unresolved",
+                format!(
+                    "{prefix}{id} names a stay id no collection or archive file in this project carries; a citation into another project cannot be checked from here"
+                ),
+            ),
+            Lookup::Several(many) => {
                 let at: Vec<String> = many
                     .iter()
                     .map(|c| format!("{}:{}", c.path, c.line))
                     .collect();
-                return problem(
+                problem(
                     "citation_ambiguous",
                     format!(
                         "{prefix}{id} names a stay id carried more than once: {}",
                         at.join(", ")
                     ),
-                );
+                )
             }
-        };
-        Ok(carrier)
+        }
     }
 
     /// Why a citation does not name exactly one unit of its kind.
