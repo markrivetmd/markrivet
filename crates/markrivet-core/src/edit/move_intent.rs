@@ -341,7 +341,7 @@ impl SectionDestination {
                     "before must name a direct child of destination_parent",
                 ));
             }
-            doc.sections[child].heading.start
+            doc.sections[child].whole.start
         } else {
             doc.sections[parent].whole.end
         };

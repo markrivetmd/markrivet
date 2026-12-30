@@ -48,6 +48,8 @@ pub struct Block {
     pub kind: &'static str,
     /// Whole source lines, excluding the last line's terminator.
     pub span: Span,
+    /// Original parser source extent, including any consumed definition prefix.
+    pub(crate) parser_span: Span,
     /// End of the last marker-only line bound to this block, or `span.end`.
     pub region_end: usize,
     pub first_line: usize,
@@ -432,6 +434,7 @@ fn locate_marker(body: &str, count: impl Fn(&str) -> usize) -> Option<usize> {
 
 struct Node {
     first: usize,
+    parser_first: usize,
     last: usize,
     kind: &'static str,
     list: Option<usize>,
@@ -602,6 +605,7 @@ impl Document {
         for node in root.children() {
             let data = node.data.borrow();
             let (mut first, mut last) = extent(&doc.source, &doc.lines, node);
+            let parser_first = first;
             first = definitions::content_start(&doc, node, first, last);
             // comrak can end a list before its own last item, when an item
             // carries indented content the list parse did not take (an
@@ -637,6 +641,7 @@ impl Document {
             };
             nodes.push(Node {
                 first,
+                parser_first,
                 last,
                 kind: data.value.xml_node_name(),
                 list,
@@ -658,6 +663,10 @@ impl Document {
                 doc.blocks.push(Block {
                     kind: node.kind,
                     span,
+                    parser_span: Span {
+                        start: doc.lines[node.parser_first],
+                        end: span.end,
+                    },
                     region_end: span.end,
                     first_line: node.first,
                     last_line: node.last,
@@ -911,11 +920,13 @@ impl Document {
             let end = headings[n + 1..]
                 .iter()
                 .find(|(_, l)| *l <= level)
-                .map_or(self.source.len(), |(b, _)| self.blocks[*b].span.start);
+                .map_or(self.source.len(), |(b, _)| {
+                    self.blocks[*b].parser_span.start
+                });
             let own_end = headings
                 .get(n + 1)
-                .filter(|(b, _)| self.blocks[*b].span.start < end)
-                .map_or(end, |(b, _)| self.blocks[*b].span.start);
+                .filter(|(b, _)| self.blocks[*b].parser_span.start < end)
+                .map_or(end, |(b, _)| self.blocks[*b].parser_span.start);
             let heading_end = self.blocks[block].region_end;
             let body_start = self.after_line(heading_end).min(end.max(heading_end));
             while stack
@@ -945,7 +956,10 @@ impl Document {
                     start: body_start,
                     end,
                 },
-                whole: Span { start, end },
+                whole: Span {
+                    start: self.blocks[block].parser_span.start,
+                    end,
+                },
                 own_end: own_end.max(body_start),
                 parent,
                 path,

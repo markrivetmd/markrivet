@@ -616,6 +616,7 @@ pub(crate) enum Expectation {
         s: usize,
         at: usize,
         lead: usize,
+        heading_offset: usize,
         level: u8,
         title: String,
         parent_start: usize,
@@ -825,13 +826,14 @@ impl Expectation {
                 s,
                 at,
                 lead,
+                heading_offset,
                 parent_start,
                 parent_ids,
                 ..
             } => {
                 *parent_start == doc.sections[*s].heading.start
                     && *parent_ids == doc.section_ids(*s)
-                    && fits(text(point(*at))?, *lead, 0)
+                    && fits(text(point(*at))?, *lead, *heading_offset)
             }
             Self::Append {
                 s,
@@ -1845,10 +1847,7 @@ impl Expectation {
                     )),
                     _ => Err(err(
                         ErrorCode::InvalidContent,
-                        format!(
-                            "content parses as {} blocks, not one",
-                            c.blocks_in(region).count()
-                        ),
+                        format!("content parses as {} blocks, not one", inside.len()),
                     )),
                 }
             }
@@ -1879,6 +1878,7 @@ impl Expectation {
             Self::InsertedSection {
                 at,
                 lead,
+                heading_offset,
                 level,
                 title,
                 parent_start,
@@ -1886,7 +1886,7 @@ impl Expectation {
                 ids,
                 ..
             } => {
-                let pos = map.map(at, false) + lead;
+                let pos = map.map(at, false) + lead + heading_offset;
                 let (i, sec) = section_at(c, pos, "inserted section did not parse in place")?;
                 let parent = sec.parent.map(|p| c.blocks[c.sections[p].block].span.start);
                 let h = c.blocks[sec.block].heading.as_ref().expect("heading");

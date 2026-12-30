@@ -6,6 +6,84 @@ use markrivet_core::{Document, Selector};
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[test]
+fn sections_keep_their_parser_boundaries_before_definition_prefixed_headings() {
+    for nl in ["\n", "\r\n"] {
+        let source = "# Top\n\n## A\n<!-- stay:sec00001 -->\n\nText.\n\n[r]: /u\nB\n---\n<!-- stay:sec00002 -->\n\nSee [r].\n".replace('\n', nl);
+        for command in ["delete", "set"] {
+            let root = fixture(&source);
+            let before_b = get(&root, "sec00002");
+            let a_start = source.find("## A").unwrap();
+            let a_end = source.find("[r]:").unwrap();
+            let old_guard = markrivet_core::revision(
+                "section",
+                "sec00001",
+                &source.as_bytes()[a_start..a_end],
+                &[],
+            );
+            assert_eq!(get(&root, "sec00001")["revision"], old_guard);
+            let mut request =
+                json!({"path":"page.md","select":{"kind":"id","id":"sec00001"},"guard":old_guard});
+            let expected = if command == "delete" {
+                format!("{}{}", &source[..a_start], &source[a_end..])
+            } else {
+                request["part"] = json!("body");
+                request["content"] = json!("\nChanged.\n\n");
+                source.replace("Text.", "Changed.")
+            };
+            let (exit, out) = rivet(&root, command, request);
+            assert_eq!(exit, 0, "{out}");
+            assert_eq!(read(&root, "page.md"), expected);
+            assert_eq!(get(&root, "sec00002")["revision"], before_b["revision"]);
+            assert!(
+                get(&root, "sec00002")["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("[r]: /u")
+            );
+        }
+    }
+}
+
+#[test]
+fn section_insertion_accepts_only_its_own_consumed_definition_prefix() {
+    for nl in ["\n", "\r\n"] {
+        for stamp in [false, true] {
+            let source = "# Top\n<!-- stay:parent01 -->\n\nKeep.\n<!-- stay:keep0001 -->\n"
+                .replace('\n', nl);
+            let root = fixture(&source);
+            let parent = get(&root, "parent01");
+            let keep = get(&root, "keep0001");
+            let mut request = json!({"path":"page.md","select":{"kind":"id","id":"parent01"},"guard":parent["revision"],"position":"end","stamp":stamp,"content":"[r]: /u\n\nTitle\n---"});
+            refused(&root, "insert", request.clone(), "invalid_content");
+            request["content"] = json!("[r]: /u\nTitle\n---\n\nSee [r].");
+            let (exit, out) = rivet(&root, "insert", request);
+            assert_eq!(exit, 0, "{out}");
+            let after = read(&root, "page.md");
+            assert!(after.starts_with(&source));
+            assert_eq!(get(&root, "keep0001")["revision"], keep["revision"]);
+            let doc = Document::parse(&after).unwrap();
+            assert_eq!(doc.sections.len(), 2);
+            let child = &doc.sections[1];
+            assert_eq!(child.path, ["Top", "Title"]);
+            assert_eq!(child.whole.start, after.find("[r]:").unwrap());
+            assert_eq!(child.heading.start, after.find("Title").unwrap());
+            assert_eq!(doc.section_ids(1).len(), usize::from(stamp));
+            assert_eq!(
+                &after[child.whole.start..child.heading.start],
+                format!("[r]: /u{nl}")
+            );
+            if stamp {
+                let marker = &doc.markers[doc.blocks[child.block].markers[0]];
+                assert_eq!(
+                    doc.file_line(marker.lexical.span.start),
+                    doc.file_line(after.find("---").unwrap()) + 1
+                );
+            }
+        }
+    }
+}
+
 fn fixture(source: &str) -> std::path::PathBuf {
     let root = scratch("definition-runs");
     std::fs::create_dir_all(root.join(".rivet")).unwrap();

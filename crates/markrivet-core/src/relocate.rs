@@ -215,21 +215,10 @@ fn plan_move(
         Target::Section(s) => a.sections[s].whole,
         _ => unreachable!(),
     };
-    let definition_extent = match target {
-        Target::Section(s) => crate::Span {
-            start: crate::markdown::parser_block_span(&a, a.sections[s].block).start,
-            end: extent.end,
-        },
-        _ => extent,
-    };
-    if crate::markdown::has_reference_definition(definition_extent.slice(&source).expect("unit"))? {
+    if crate::markdown::has_reference_definition(extent.slice(&source).expect("unit"))? {
         return Err(refused(
             R::ReferenceDefinition,
-            if definition_extent.start < extent.start {
-                "move section's parser heading prefix carries a link reference definition"
-            } else {
-                "move unit carries a link reference definition"
-            },
+            "move unit or its heading prefix carries a link reference definition",
         ));
     }
     let ids = unit_ids(&a, target);

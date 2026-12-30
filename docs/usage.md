@@ -1355,8 +1355,9 @@ Item fields (`collection`, `typed_guard`, `under`) refuse `invalid_request`.
 
 Walkthrough step 9 executes this request and verifies its replay and heading
 level. The section lands at the destination
-parent's subtree end, or immediately before the heading line named by
-`before`, which must be an existing direct child section of that parent.
+parent's subtree end, or immediately before the original parser boundary of
+the child named by `before`, including any definition prefix consumed before
+its heading. That child must be an existing direct child section of the parent.
 No heading is relevelled. A blank line precedes the content extent and one
 separator newline follows its original final terminator; separators stay
 outside the extent. Only trailing unowned physical blank lines are excluded.
@@ -2578,6 +2579,15 @@ only definitions remains `invalid_content`, and deleting a block before unguarde
 definitions remains refused. Section writes keep their existing scope; a definition
 consumed from a paragraph's prefix retains that paragraph's guarded source-edit
 permission, while a standalone definition gains none.
+
+Native section guards retain their original parser source boundaries, including
+definitions consumed before their own heading, and stop before a following
+heading's definition prefix. Splitting that prefix from the heading's identity
+does not by itself change a native section revision. Setext titles and
+heading-path selectors omit consumed definitions; reread paths after upgrading
+if a setext title has such a prefix.
+
+Definitions inside lists, or indented immediately after a list, retain Rivet's existing list and item boundaries and attachment; these layouts can differ from markstay's definition ownership. Only clearly top-level definitions form runs.
 
 - A `subhash` marker is a list item's own stay and is never reported as its
   list's stay. One inside a nested item or a table addresses nothing and is

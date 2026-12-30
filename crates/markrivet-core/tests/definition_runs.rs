@@ -4,6 +4,60 @@ use markrivet_core::{Document, Selector, Span};
 use serde_json::json;
 
 #[test]
+fn a_consumed_prefix_edit_keeps_the_merged_runs_marker_above_it() {
+    for nl in ["\n", "\r\n"] {
+        let source = "# State\n<!-- stay:state -->\n\n[a]: /u\n<!-- stay:refs hash=sha256:000000000000 -->\n[b]: /v\nText.\n".replace('\n', nl);
+        let doc = Document::parse(&source).unwrap();
+        let select = Selector::Id { id: "state".into() };
+        let guard = doc.target_revision(doc.resolve(&select).unwrap());
+        let op: Op = serde_json::from_value(
+            json!({"op":"replace_in_section","select":select,"guard":guard,"old":"/v","new":"/w"}),
+        )
+        .unwrap();
+        let change = Planner::new(&doc).structural(&op).unwrap();
+        let out = edit::plan(&doc, vec![change]).unwrap();
+        let fresh = markstay::body_hash("[a]: /u\n\n[b]: /w", Some(12));
+        assert_eq!(
+            out.candidate,
+            source.replace("/v", "/w").replace("000000000000", &fresh)
+        );
+        let after = Document::parse(&out.candidate).unwrap();
+        let Target::Block(run) = after.resolve(&Selector::Id { id: "refs".into() }).unwrap() else {
+            panic!("run")
+        };
+        assert_eq!(after.blocks[run].kind, "definition_run");
+        assert_eq!(after.block_hash(run)[..12], fresh);
+    }
+}
+
+#[test]
+fn wrapped_links_do_not_hide_a_consumed_definition_prefix() {
+    for nl in ["\n", "\r\n"] {
+        for text in [
+            "See [the docs][guide\nref] now.",
+            "See [docs](\n/u\n\"title\") now.",
+        ] {
+            for underline in ["", "\n---"] {
+                let source = format!(
+                    "[a]: /u\n{text}{underline}\n<!-- stay:wrapped -->\n\n[guide ref]: /g\n"
+                )
+                .replace('\n', nl);
+                let doc = Document::parse(&source).unwrap();
+                assert_eq!(doc.blocks.len(), 3, "{source}");
+                assert_eq!(doc.blocks[0].kind, "definition_run");
+                assert_eq!(doc.blocks[0].span.slice(&source), Some("[a]: /u"));
+                assert_eq!(doc.blocks[1].span.start, source.find("See").unwrap());
+                assert_eq!(
+                    doc.block_hash(1),
+                    markstay::body_hash(&format!("{text}{underline}"), None)
+                );
+                assert_eq!(doc.markers[0].attach, Attach::Block(1));
+            }
+        }
+    }
+}
+
+#[test]
 fn bom_offsets_and_hashes_keep_one_mark_out_of_the_document() {
     for nl in ["\n", "\r\n"] {
         let source = "\u{feff}[a]: /one\n<!-- stay:defs -->\n[b]: /two\n".replace('\n', nl);

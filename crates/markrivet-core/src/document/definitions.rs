@@ -45,8 +45,10 @@ pub(super) fn content_start<'a>(
         return first;
     };
     let skip = content_end.saturating_sub(inline_end);
-    let start = first + skip;
-    if skip > 0 && start <= last {
+    // Inline link parsing can consume additional newlines without advancing
+    // inline source positions. The deficit is an upper bound, not an exact
+    // prefix length; only the parser decides which prefix is definitions.
+    for start in (first + 1..=first + skip.min(last - first)).rev() {
         let prefix = &doc.source[doc.lines[first]..doc.lines[start]];
         if !blank(prefix) && consumed(prefix) {
             return start;
@@ -61,10 +63,11 @@ pub(super) fn content_start<'a>(
 pub(super) fn include(doc: &Document, nodes: &mut Vec<Node>, live: &[Lexical]) {
     let mut runs: Vec<Node> = vec![];
     let mut line = 0;
+    let mut after_list = false;
     for end in nodes
         .iter()
-        .map(|n| (n.first, n.last + 1))
-        .chain([(doc.lines.len(), doc.lines.len())])
+        .map(|n| (n.first, n.last + 1, n.list.is_some(), n.marker_only))
+        .chain([(doc.lines.len(), doc.lines.len(), false, false)])
     {
         while line < end.0 {
             if blank(&doc.source[doc.lines[line]..doc.line_end(line)]) {
@@ -79,9 +82,15 @@ pub(super) fn include(doc: &Document, nodes: &mut Vec<Node>, live: &[Lexical]) {
                 start: doc.lines[first],
                 end: doc.line_end(line - 1),
             };
-            if consumed(&doc.source[span.start..span.end]) {
+            // An indented gap after a list may belong to its last item.
+            // Preserve the parser's list extents and existing attachment in
+            // that ambiguous case, without reparsing the file.
+            let indented_after_list = after_list
+                && doc.source.as_bytes().get(span.start).is_some_and(|b| matches!(b, b' ' | b'\t'));
+            if !indented_after_list && consumed(&doc.source[span.start..span.end]) {
                 runs.push(Node {
                     first,
+                    parser_first: first,
                     last: line - 1,
                     kind: "definition_run",
                     list: None,
@@ -91,6 +100,9 @@ pub(super) fn include(doc: &Document, nodes: &mut Vec<Node>, live: &[Lexical]) {
             }
         }
         line = end.1;
+        if !end.3 {
+            after_list = end.2;
+        }
     }
     let mut merged: Vec<Node> = vec![];
     for run in runs {

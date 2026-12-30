@@ -625,3 +625,123 @@ fn definitions_consumed_before_a_setext_heading_keep_the_move_refusal() {
         );
     }
 }
+
+#[test]
+fn moving_before_a_definition_prefixed_setext_heading_preserves_its_definitions() {
+    for crlf in [false, true] {
+        let s = MoveStore::section(crlf);
+        let nl = if crlf { "\r\n" } else { "\n" };
+        let source = s
+            .read(A)
+            .replace("### Keep", &format!("[r]: /synthetic{nl}Keep{nl}---"))
+            .replace(
+                "Untouched source suffix.",
+                "Untouched source suffix. See [r].",
+            );
+        s.put(A, &source);
+        s.refresh_fixture(A);
+        s.commit();
+        let source = s.read(A);
+        let destination = s.read(B);
+        let (_, span) = section(&source, "section1");
+        assert_eq!(span.end, source.find("[r]:").unwrap());
+        let payload = span.slice(&source).unwrap().trim_end_matches(['\r', '\n']);
+        s.ok("move", s.section_request());
+        assert_eq!(
+            s.read(A),
+            format!("{}{}", &source[..span.start], &source[span.end..])
+        );
+        assert_eq!(
+            s.read(B).replacen(&format!("{payload}{nl}{nl}"), "", 1),
+            destination
+        );
+        let remaining = Document::parse(&s.read(A)).unwrap();
+        let Target::Section(keep) = remaining
+            .resolve(&Selector::Id {
+                id: "skeep001".into(),
+            })
+            .unwrap()
+        else {
+            panic!("section")
+        };
+        assert_eq!(
+            remaining.blocks[remaining.sections[keep].block]
+                .heading
+                .as_ref()
+                .unwrap()
+                .title_text,
+            "Keep"
+        );
+        assert!(
+            remaining.sections[keep]
+                .whole
+                .slice(&remaining.source)
+                .unwrap()
+                .starts_with("[r]: /synthetic")
+        );
+    }
+}
+
+#[test]
+fn destination_before_keeps_a_definition_prefix_with_its_child_section() {
+    for crlf in [false, true] {
+        let s = MoveStore::section(crlf);
+        let nl = if crlf { "\r\n" } else { "\n" };
+        let destination = s.read(B).replace(
+            "### Existing",
+            &format!("[r]: /synthetic{nl}Existing{nl}---"),
+        );
+        s.put(B, &destination);
+        s.put(
+            A,
+            &s.read(A)
+                .replace("### Payload", "## Payload")
+                .replace("#### Detail", "### Detail")
+                .replace("### Keep", "## Keep"),
+        );
+        s.refresh_fixture(A);
+        s.commit();
+        let before = Document::parse(&destination).unwrap();
+        let select = Selector::Id {
+            id: "dchild01".into(),
+        };
+        let target = before.resolve(&select).unwrap();
+        let guard = before.target_revision(target);
+        let (_, extent) = section(&destination, "dchild01");
+        assert!(extent.slice(&destination).unwrap().starts_with("[r]:"));
+        let source = s.read(A);
+        let (_, unit) = section(&source, "section1");
+        let payload = unit.slice(&source).unwrap().trim_end_matches(['\r', '\n']);
+        let mut request = s.section_request();
+        request["before"] = json!("dchild01");
+        request["source_parent"] = json!("stitle01");
+        request["destination_parent"] = json!("dtitle01");
+        s.ok("move", request);
+        let after_text = s.read(B);
+        let after = Document::parse(&after_text).unwrap();
+        assert_eq!(
+            after.target_revision(after.resolve(&select).unwrap()),
+            guard
+        );
+        assert_eq!(
+            after_text,
+            format!(
+                "{}{payload}{nl}{nl}{}",
+                &destination[..extent.start],
+                &destination[extent.start..]
+            ),
+        );
+        assert_eq!(
+            s.read(A),
+            format!("{}{}", &source[..unit.start], &source[unit.end..])
+        );
+        assert!(matches!(
+            after
+                .resolve(&Selector::Id {
+                    id: "section1".into()
+                })
+                .unwrap(),
+            Target::Section(_)
+        ));
+    }
+}

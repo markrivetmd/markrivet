@@ -193,6 +193,52 @@ fn identity_content_and_attachments_match_the_native_delete() {
     assert_eq!(code, 0, "{verified}");
 }
 
+#[test]
+fn consumed_heading_prefix_archive_copy_keeps_exact_bytes() {
+    for nl in ["\n", "\r\n"] {
+        let s = matrix_store("section-definition-prefix", true);
+        source(
+            &s,
+            &"# Synthetic\n\n[r]: /synthetic\nB\n---\n\nSee [r].\n".replace('\n', nl),
+        );
+        s.configure(json!({"commit":"off"}));
+        std::fs::write(
+            s.root.join(ARCHIVE),
+            "# Archive\n\nKeep.\n".replace('\n', nl),
+        )
+        .unwrap();
+        stamp(&s.root, ARCHIVE);
+        s.configure(json!({"commit":"per-write","on_dirty":"refuse"}));
+        commit_fixture(&s);
+        let original = read(&s.root, WIDGETS);
+        let archive_before = read(&s.root, ARCHIVE);
+        let doc = Document::parse(&original).unwrap();
+        let id = section_id(&s, "B");
+        let target = doc.resolve(&Selector::Id { id: id.clone() }).unwrap();
+        let Target::Section(section) = target else {
+            panic!("section")
+        };
+        let text = doc.sections[section].whole.slice(&original).unwrap();
+        assert!(text.starts_with("[r]: /synthetic"));
+        let select = json!({"kind":"heading_path","path":["Archive"]});
+        let (code, destination) = s.run("get", json!({"path":ARCHIVE,"select":select}), &[]);
+        assert_eq!(code, 0, "{destination}");
+        let parent = doc.section_ids(doc.sections[section].parent.unwrap())[0].clone();
+        let (code, copy) = s.run("archive-copy", json!({"source":WIDGETS,"id":id,"guard":doc.target_revision(target),"parent":parent,"path":ARCHIVE,"select":select,"destination_guard":destination["revision"]}), &[]);
+        assert_eq!(code, 0, "{copy}");
+        assert_eq!(read(&s.root, WIDGETS), original);
+        let archived = read(&s.root, ARCHIVE);
+        assert!(archived.starts_with(&archive_before));
+        assert!(archived.contains(text.trim_end_matches(['\r', '\n'])));
+        let after = Document::parse(&archived).unwrap();
+        let copied = after.resolve(&Selector::Id { id }).unwrap();
+        assert_eq!(after.target_revision(copied), doc.target_revision(target));
+        let ids: Vec<String> =
+            serde_json::from_value(copy["commit"]["archive_copy"]["copy"]["ids"].clone()).unwrap();
+        assert_eq!(attachments(&doc, &ids), attachments(&after, &ids));
+    }
+}
+
 const BODY_TEXT: &str = "Body.\n";
 const REFERENCE_DEFINITION: &str = "[reference]: /synthetic\n";
 const REFERENCE_WITH_MULTILINE_TITLE: &str = "[reference]: /synthetic\n  \"multiline title\"\n";
@@ -1846,5 +1892,67 @@ fn retry_rechecks_both_marker_owners_against_verified_provenance() {
         assert_eq!(s.head(), head);
         assert_eq!(std::fs::read(s.root.join(".git/index")).unwrap(), index);
         assert_eq!(s.records(), records);
+    }
+}
+
+#[test]
+fn item_archive_joins_the_last_list_before_top_level_definitions() {
+    for nl in ["\n", "\r\n"] {
+        let s = archive_store("item-before-definitions");
+        let ids = s.items();
+        let destination =
+            "# Archive\n\n## Closed\n\n- Existing.\n<!-- stay:existing -->\n\n[r]: /synthetic\n"
+                .replace('\n', nl);
+        std::fs::write(s.root.join(ARCHIVE), &destination).unwrap();
+        if nl == "\r\n" {
+            std::fs::write(
+                s.root.join(WIDGETS),
+                read(&s.root, WIDGETS).replace('\n', nl),
+            )
+            .unwrap();
+        }
+        commit_fixture(&s);
+        let source = read(&s.root, WIDGETS);
+        let doc = Document::parse(&source).unwrap();
+        let Target::Item { list, item } =
+            doc.resolve(&Selector::Id { id: ids[1].clone() }).unwrap()
+        else {
+            panic!("item")
+        };
+        let payload = doc.lists[list].items[item]
+            .span
+            .slice(&source)
+            .unwrap()
+            .replace("\r\n", "\n")
+            .replace('\n', nl);
+        let request = archive_request(&s, &ids[1]);
+        let (code, copy) = s.run("archive-copy", request, &[]);
+        assert_eq!(code, 0, "{copy}");
+        assert_eq!(read(&s.root, WIDGETS), source);
+        let after_text = read(&s.root, ARCHIVE);
+        let at = destination.find("<!-- stay:existing -->").unwrap();
+        assert_eq!(
+            after_text,
+            format!(
+                "{}{nl}{payload}{nl}{}",
+                &destination[..at],
+                &destination[at..]
+            )
+        );
+        let after = Document::parse(&after_text).unwrap();
+        assert_eq!(after.lists.len(), 1);
+        assert_eq!(after.lists[0].items.len(), 2);
+        assert!(matches!(
+            after.resolve(&Selector::Id { id: ids[1].clone() }).unwrap(),
+            Target::Item { list: 0, item: 1 }
+        ));
+        assert!(matches!(
+            after
+                .resolve(&Selector::Id {
+                    id: "existing".into()
+                })
+                .unwrap(),
+            Target::Block(_)
+        ));
     }
 }

@@ -1194,13 +1194,18 @@ pub(crate) fn check_definition_write(doc: &Document, target: Target) -> Result<(
 /// splitting the identity blocks must neither widen nor remove that permission.
 fn paragraph_block(doc: &Document, b: usize) -> crate::document::Block {
     let mut block = doc.blocks[b].clone();
-    if block.kind == "paragraph" && doc.blocks.iter().any(|b| b.kind == "definition_run") {
+    if block.kind == "paragraph" && block.parser_span != block.span {
         let span = markdown::parser_block_span(doc, b);
         block.span = span;
-        for other in &doc.blocks {
-            if other.span.overlaps(span) {
-                block.markers.extend(&other.markers);
-            }
+        // A merged run can start before this paragraph's consumed prefix.
+        // Root blocks are disjoint and ordered: skip only blocks ending before
+        // the permission, retaining that overlapping run and its stays.
+        let first = doc.blocks.partition_point(|b| b.span.end <= span.start);
+        for other in doc.blocks[first..]
+            .iter()
+            .take_while(|b| b.span.start < span.end)
+        {
+            block.markers.extend(&other.markers);
         }
         block.markers.sort_unstable();
         block.markers.dedup();
@@ -3087,9 +3092,9 @@ impl<'a> Planner<'a> {
         let level = section.level + 1;
         let body = trim_end_block(&clean_content(content, "\n")?).to_string();
         let parsed = Document::parse(&body)?;
-        let first = parsed.blocks.first();
+        let first = parsed.sections.first().map(|s| &parsed.blocks[s.block]);
         let heading = first.and_then(|b| b.heading.clone());
-        if first.is_none_or(|b| b.span.start != 0)
+        if first.is_none_or(|b| b.parser_span.start != 0)
             || heading.as_ref().is_none_or(|h| h.level != level)
         {
             return Err(err(
@@ -3104,11 +3109,12 @@ impl<'a> Planner<'a> {
             ));
         }
         let heading = heading.expect("heading");
+        let heading_offset = first.expect("heading block").span.start;
         let mut lines: Vec<String> = body.split('\n').map(str::to_string).collect();
         let mut minted = vec![];
         if stamp {
             let id = self.mint();
-            let heading_lines = parsed.blocks[0].last_line + 1;
+            let heading_lines = first.expect("heading block").last_line + 1;
             lines.insert(
                 heading_lines,
                 markers::format_plain(&id, "hash", PLACEHOLDER),
@@ -3153,6 +3159,7 @@ impl<'a> Planner<'a> {
             s,
             at,
             lead,
+            heading_offset: body[..heading_offset].replace('\n', doc.newline).len(),
             level,
             title,
             parent_start,
@@ -4392,7 +4399,11 @@ pub(crate) fn archive_item_slot(
     let list = doc
         .blocks
         .iter()
-        .rfind(|b| b.span.start > sec.heading.start && b.span.start < sec.own_end)
+        .rfind(|b| {
+            b.kind != "definition_run"
+                && b.span.start > sec.heading.start
+                && b.span.start < sec.own_end
+        })
         .and_then(|b| b.list)
         .filter(|l| {
             let first = doc.lists[*l].items[0].span.start;
