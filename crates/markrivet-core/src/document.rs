@@ -608,9 +608,8 @@ impl Document {
         let mut nodes = vec![];
         for node in root.children() {
             let data = node.data.borrow();
-            let (mut first, mut last) = extent(&doc.source, &doc.lines, node);
+            let (first, mut last) = extent(&doc.source, &doc.lines, node);
             let parser_first = first;
-            first = definitions::content_start(&doc, node, first, last);
             // comrak can end a list before its own last item, when an item
             // carries indented content the list parse did not take (an
             // indented table after a paragraph, say). A list covers its items,
@@ -659,7 +658,7 @@ impl Document {
             });
         }
         definitions::preserve_list_guards(&mut doc, &nodes, &live);
-        definitions::include(&doc, &mut nodes, &live);
+        definitions::include(&doc, &mut nodes, &live, root);
         for node in &nodes {
             if !node.marker_only {
                 let block = doc.blocks.len();
@@ -1212,10 +1211,11 @@ impl Document {
         let (span, kind) = self.target_span(target);
         let identity = match target {
             Target::FrontmatterKey(k) => self.scalars()[k].key.clone(),
-            Target::Block(b) if self.blocks[b].list.is_some() => self
-                .stay_ids(&self.lists[self.blocks[b].list.unwrap()].guard_markers)
-                .first()
-                .cloned()
+            Target::Block(b) => self.blocks[b]
+                .list
+                .map_or_else(|| self.target_ids(target), |list| self.list_guard_ids(list))
+                .into_iter()
+                .next()
                 .unwrap_or_default(),
             _ => self.target_ids(target).first().cloned().unwrap_or_default(),
         };
@@ -1225,6 +1225,11 @@ impl Document {
             &self.source.as_bytes()[span.start..span.end],
             &[],
         )
+    }
+
+    /// Original parser stays retain the list's write and citation authority.
+    pub(crate) fn list_guard_ids(&self, list: usize) -> Vec<String> {
+        self.stay_ids(&self.lists[list].guard_markers)
     }
 
     pub(crate) fn list_guard_owns(&self, list: usize, marker: usize) -> bool {

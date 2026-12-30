@@ -4,6 +4,31 @@ use markrivet_core::{Document, Selector, Span};
 use serde_json::json;
 
 #[test]
+fn indented_prefixes_only_continue_an_unindented_definition_run() {
+    for nl in ["\n", "\r\n"] {
+        for prefix in ["", "[a]: /u\n<!-- stay:refs -->\n"] {
+            let source = format!("{prefix} [b]: /v\nText.\n<!-- stay:text -->\n").replace('\n', nl);
+            let doc = Document::parse(&source).unwrap();
+            if prefix.is_empty() {
+                assert_eq!(doc.blocks.len(), 1);
+                assert_eq!(doc.blocks[0].span.start, 0);
+            } else {
+                assert_eq!(doc.blocks.len(), 2);
+                assert_eq!(doc.blocks[0].kind, "definition_run");
+                assert!(
+                    doc.blocks[0]
+                        .span
+                        .slice(&source)
+                        .unwrap()
+                        .ends_with(" [b]: /v")
+                );
+                assert_eq!(doc.blocks[1].span.start, source.find("Text.").unwrap());
+            }
+        }
+    }
+}
+
+#[test]
 fn a_top_level_run_separates_later_definitions_from_the_preceding_list() {
     let source = "- Item.\n<!-- stay:list -->\n\n[a]: /u\n<!-- stay:defs -->\n [b]: /v\n";
     let doc = Document::parse(source).unwrap();

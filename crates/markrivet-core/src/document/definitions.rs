@@ -62,7 +62,16 @@ pub(super) fn content_start<'a>(
     node: &'a AstNode<'a>,
     first: usize,
     last: usize,
+    continuation: bool,
 ) -> usize {
+    // Indented definitions keep their existing parser ownership. This rule
+    // must also hold after a write changes a preceding list into a paragraph.
+    if !label_start(
+        &doc.source[doc.lines[first]..doc.line_end(first)],
+        continuation,
+    ) {
+        return first;
+    }
     let content_end = match node.data.borrow().value {
         NodeValue::Paragraph => last,
         NodeValue::Heading(h) if h.setext => last.saturating_sub(1),
@@ -82,11 +91,7 @@ pub(super) fn content_start<'a>(
     if skip > 0 && first + skip <= last && node.first_child().is_some_and(|child| {
         child.next_sibling().is_none()
             && matches!(&child.data.borrow().value, NodeValue::Text(text) if !text.contains('\n'))
-    })
-        && doc.source[doc.lines[first]..doc.lines[first + skip]]
-            .trim_start_matches([' ', '\t'])
-            .starts_with('[')
-    {
+    }) {
         return first + skip;
     }
     // Inline link parsing can consume additional newlines without advancing
@@ -101,78 +106,90 @@ pub(super) fn content_start<'a>(
     first
 }
 
-/// Only definitions disappear from the top-level CommonMark tree. Its nonblank,
-/// label-leading gaps are already parser-confirmed; parsing each again would
-/// duplicate work. Merge across nonblank marker-only lines (§5.2). A duplicate
-/// label is still consumed and therefore still counts.
-pub(super) fn include(doc: &Document, nodes: &mut Vec<Node>, live: &[Lexical]) {
-    let mut runs: Vec<Node> = vec![];
-    let mut line = 0;
-    let mut after_list = false;
-    for end in nodes
-        .iter()
-        .map(|n| (n.first, n.last + 1, n.list.is_some(), n.marker_only))
-        .chain([(doc.lines.len(), doc.lines.len(), false, false)])
-    {
-        while line < end.0 {
-            if blank(&doc.source[doc.lines[line]..doc.line_end(line)]) {
-                line += 1;
-                continue;
-            }
-            let first = line;
-            while line < end.0 && !blank(&doc.source[doc.lines[line]..doc.line_end(line)]) {
-                line += 1;
-            }
-            let span = Span {
-                start: doc.lines[first],
-                end: doc.line_end(line - 1),
-            };
-            // An indented gap after a list may belong to its last item.
-            // Preserve the parser's list extents and existing attachment in
-            // that ambiguous case, without reparsing the file.
-            let indented_after_list = after_list
-                && doc
-                    .source
-                    .as_bytes()
-                    .get(span.start)
-                    .is_some_and(|b| matches!(b, b' ' | b'\t'));
-            if !indented_after_list
-                && doc.source[span.start..span.end]
-                    .trim_start_matches([' ', '\t'])
-                    .starts_with('[')
-            {
-                runs.push(Node {
-                    first,
-                    parser_first: first,
-                    last: line - 1,
-                    kind: "definition_run",
-                    list: None,
-                    heading: None,
-                    marker_only: false,
-                });
-                // A confirmed top-level run separates later gaps from the list.
-                after_list = false;
-            }
+fn joins(doc: &Document, last: usize, first: usize, live: &[Lexical]) -> bool {
+    let gap = Span {
+        start: doc.lines[last + 1],
+        end: doc.lines[first],
+    };
+    (last + 1..first).all(|l| !blank(&doc.source[doc.lines[l]..doc.line_end(l)]))
+        && only_markers(&doc.source, gap, live)
+}
+
+fn label_start(text: &str, continuation: bool) -> bool {
+    (continuation || !(text.starts_with(' ') || text.starts_with('\t')))
+        && text.trim_start_matches([' ', '\t']).starts_with('[')
+}
+
+/// Consume only gaps omitted by the root parse, or prefixes it confirmed.
+/// Indented definitions continue an established run but cannot start one.
+fn gap(doc: &Document, mut line: usize, end: usize, runs: &mut Vec<Node>, active: &mut bool) {
+    while line < end {
+        if blank(&doc.source[doc.lines[line]..doc.line_end(line)]) {
+            *active = false;
+            line += 1;
+            continue;
         }
-        line = end.1;
-        if !end.3 {
-            after_list = end.2;
+        let first = line;
+        while line < end && !blank(&doc.source[doc.lines[line]..doc.line_end(line)]) {
+            line += 1;
+        }
+        let span = Span {
+            start: doc.lines[first],
+            end: doc.line_end(line - 1),
+        };
+        let continuation = *active;
+        if label_start(&doc.source[span.start..span.end], continuation) {
+            runs.push(Node {
+                first,
+                parser_first: first,
+                last: line - 1,
+                kind: "definition_run",
+                list: None,
+                heading: None,
+                marker_only: false,
+            });
+            *active = true;
+        } else {
+            *active = false;
         }
     }
+}
+
+/// The root parse confirms omitted definition gaps. Trim consumed prefixes and
+/// classify gaps in source order, so the same continuation rule applies to both.
+/// No list or item extent is changed, and no gap needs a second parse.
+pub(super) fn include<'a>(
+    doc: &Document,
+    nodes: &mut Vec<Node>,
+    live: &[Lexical],
+    root: &'a AstNode<'a>,
+) {
+    let mut runs = vec![];
+    // Only nonblank marker-only nodes can bridge an active run.
+    let mut active = false;
+    let mut line = 0;
+    for (node, parsed) in nodes.iter_mut().zip(root.children()) {
+        gap(doc, line, node.first, &mut runs, &mut active);
+        let first = node.first;
+        let continuation = active;
+        node.first = content_start(doc, parsed, first, node.last, continuation);
+        gap(doc, first, node.first, &mut runs, &mut active);
+        if !node.marker_only
+            || (node.first..=node.last)
+                .any(|line| blank(&doc.source[doc.lines[line]..doc.line_end(line)]))
+        {
+            active = false;
+        }
+        line = node.last + 1;
+    }
+    gap(doc, line, doc.lines.len(), &mut runs, &mut active);
     let mut merged: Vec<Node> = vec![];
     for run in runs {
-        if let Some(previous) = merged.last_mut() {
-            let gap = Span {
-                start: doc.lines[previous.last + 1],
-                end: doc.lines[run.first],
-            };
-            if (previous.last + 1..run.first)
-                .all(|l| !blank(&doc.source[doc.lines[l]..doc.line_end(l)]))
-                && only_markers(&doc.source, gap, live)
-            {
-                previous.last = run.last;
-                continue;
-            }
+        if let Some(previous) = merged.last_mut()
+            && joins(doc, previous.last, run.first, live)
+        {
+            previous.last = run.last;
+            continue;
         }
         merged.push(run);
     }

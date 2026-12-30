@@ -2589,10 +2589,12 @@ if a setext title has such a prefix.
 
 Native list guards keep the original parser trailer and identity when a stay
 moves onto a run; this changes neither list/item source extents nor their digests.
+Those original stay aliases also retain their list-deletion citation protection.
 
-Definitions inside lists, or indented immediately after a list, retain Rivet's
-existing list and item boundaries and attachment; these layouts can differ from
-markstay's definition ownership. Only clearly top-level definitions form runs.
+Indented definitions retain existing parser ownership, including inside or
+immediately after lists; these layouts can differ from markstay. Only an
+unindented definition starts a run; indented definitions can continue it across
+nonblank marker-only lines.
 
 - A `subhash` marker is a list item's own stay and is never reported as its
   list's stay. One inside a nested item or a table addresses nothing and is

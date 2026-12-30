@@ -7,6 +7,33 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 #[test]
+fn replacing_a_list_keeps_indented_definitions_and_their_existing_stay() {
+    for nl in ["\n", "\r\n"] {
+        for (item, indent) in [("-", "  "), ("- Item.", " ")] {
+            let source = format!("{item}\n\n{indent}[r]: /u\n<!-- stay:owner -->\n\nNeighbor.\n<!-- stay:neighbor -->\n").replace('\n', nl);
+            let root = fixture(&source);
+            let owner = get(&root, "owner");
+            let neighbor = get(&root, "neighbor");
+            let (code, out) = rivet(
+                &root,
+                "set",
+                json!({"path":"page.md","select":{"kind":"id","id":"owner"},"guard":owner["revision"],"content":"Changed.","allow_drop":true}),
+            );
+            assert_eq!(code, 0, "{out}");
+            let expected = source.replacen(item, "Changed.", 1);
+            assert_eq!(read(&root, "page.md"), expected);
+            assert_eq!(get(&root, "neighbor")["revision"], neighbor["revision"]);
+            let doc = Document::parse(&expected).unwrap();
+            let Target::Block(block) = doc.resolve(&Selector::Id { id: "owner".into() }).unwrap()
+            else {
+                panic!("block")
+            };
+            assert_eq!(doc.blocks[block].kind, "paragraph");
+        }
+    }
+}
+
+#[test]
 fn definition_run_pages_keep_mixed_outline_order_and_guards() {
     for nl in ["\n", "\r\n"] {
         let source = "# One\n<!-- stay:one -->\n\n[a]: /u\n<!-- stay:refs1 -->\n\n## Two\n<!-- stay:two -->\n\n[b]: /v\n<!-- stay:refs2 -->\n\n- Item. <!-- stay:item subhash=sha256:a07f623e6329 -->\n<!-- stay:list -->\n".replace('\n', nl);

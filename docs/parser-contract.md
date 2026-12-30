@@ -291,10 +291,12 @@ next heading's prefix. Native section revisions therefore retain their original
 source bytes. Setext title text and heading paths exclude the consumed prefix.
 Native list guards keep the original parser trailer and identity when a stay
 moves onto a run; this changes neither list/item source extents nor their digests.
+Those original stay aliases also retain their list-deletion citation protection.
 
-Definitions inside lists, or indented immediately after a list, retain Rivet's
-existing list and item boundaries and attachment; these layouts can differ from
-markstay's definition ownership. Only clearly top-level definitions form runs.
+Indented definitions retain existing parser ownership, including inside or
+immediately after lists; these layouts can differ from markstay. Only an
+unindented definition starts a run; indented definitions can continue it across
+nonblank marker-only lines.
 
 Rivet's independent frontmatter and body parsers set one leading byte-order mark
 aside while retaining original file offsets. The writer preserves it; the mark

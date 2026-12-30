@@ -100,10 +100,7 @@ pub fn check_list_citations(
     };
     // An alias can belong to both the item and its list. It still identifies
     // the removed list, so subtracting item ids would lose citation authority.
-    let ids: BTreeSet<_> = base
-        .target_ids(crate::document::Target::Block(base.lists[list].block))
-        .into_iter()
-        .collect();
+    let ids: BTreeSet<_> = base.list_guard_ids(list).into_iter().collect();
     if ids.is_empty() {
         return Ok(());
     }

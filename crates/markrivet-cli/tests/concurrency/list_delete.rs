@@ -36,28 +36,34 @@ fn request(s: &Store) -> (Value, String, String) {
     )
 }
 
+fn definition_trailer_store(nl: &str, foreign: bool) -> Store {
+    let s = sole_store();
+    let mut text = read(&s.root, WIDGETS).replace('\n', nl);
+    let doc = Document::parse(&text).unwrap();
+    let block = doc.lists[0].block;
+    let marker = &doc.markers[doc.blocks[block].markers[0]];
+    let at = doc.after_line(marker.lexical.span.end);
+    let extra = if foreign {
+        "<!-- stay:foreign subhash=sha256:0 -->\n"
+    } else {
+        ""
+    };
+    text.insert_str(
+        at,
+        &format!("\n[r]: /u\n<!-- stay:defs0001 -->\n{extra}").replace('\n', nl),
+    );
+    std::fs::write(s.root.join(WIDGETS), &text).unwrap();
+    s.git(&["add", WIDGETS]);
+    s.git(&["commit", "-qm", "synthetic definition trailer"]);
+    s
+}
+
 #[test]
 fn list_delete_retains_its_guarded_definition_trailer_under_the_writer_lock() {
     for nl in ["\n", "\r\n"] {
         for foreign in [false, true] {
-            let s = sole_store();
-            let mut text = read(&s.root, WIDGETS).replace('\n', nl);
-            let doc = Document::parse(&text).unwrap();
-            let block = doc.lists[0].block;
-            let marker = &doc.markers[doc.blocks[block].markers[0]];
-            let at = doc.after_line(marker.lexical.span.end);
-            let extra = if foreign {
-                "<!-- stay:foreign subhash=sha256:0 -->\n"
-            } else {
-                ""
-            };
-            text.insert_str(
-                at,
-                &format!("\n[r]: /u\n<!-- stay:defs0001 -->\n{extra}").replace('\n', nl),
-            );
-            std::fs::write(s.root.join(WIDGETS), &text).unwrap();
-            s.git(&["add", WIDGETS]);
-            s.git(&["commit", "-qm", "synthetic definition trailer"]);
+            let s = definition_trailer_store(nl, foreign);
+            let text = read(&s.root, WIDGETS);
             let (request, _, _) = request(&s);
             let doc = Document::parse(&text).unwrap();
             let log = doc
@@ -97,6 +103,33 @@ fn list_delete_retains_its_guarded_definition_trailer_under_the_writer_lock() {
                 .position(|s| s.path.last().is_some_and(|p| p == "Log"))
                 .unwrap();
             assert_eq!(after.target_revision(Target::Section(log)), log_revision);
+        }
+    }
+}
+
+#[test]
+fn list_delete_keeps_citations_of_migrated_definition_trailers() {
+    for nl in ["\n", "\r\n"] {
+        for point in ["locked", "planned", "pending_written"] {
+            let s = definition_trailer_store(nl, false);
+            let (request, _, _) = request(&s);
+            let before = read(&s.root, WIDGETS);
+            let head = s.head();
+            let index = std::fs::read(s.root.join(".git/index")).unwrap();
+            let pause = Pause::new(&s.root, point);
+            let child = pause.wait_for(s.spawn("delete", &request, &[pause.env()]));
+            std::fs::write(s.root.join(HISTORY), "# Earlier\n\nSee list:defs0001.\n").unwrap();
+            pause.release();
+            let (code, out) = finish(child);
+            assert_eq!(code, 2, "{point}: {out}");
+            assert_eq!(
+                out["error"]["code"], "list_citation_refused",
+                "{point}: {out}"
+            );
+            assert_eq!(out["error"]["id"], "defs0001", "{point}: {out}");
+            assert_eq!(read(&s.root, WIDGETS), before);
+            assert_eq!(s.head(), head);
+            assert_eq!(std::fs::read(s.root.join(".git/index")).unwrap(), index);
         }
     }
 }
