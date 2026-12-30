@@ -104,64 +104,86 @@ fn sections_keep_their_parser_boundaries_before_definition_prefixed_headings() {
 #[test]
 fn section_writes_keep_runs_on_their_side_of_the_original_boundary() {
     for nl in ["\n", "\r\n"] {
-        let source = "# Top\n\n## A\n<!-- stay:sec00001 -->\n\nText.\n\n[r]: /u\n<!-- stay:run hash=sha256:6976f06631a5 -->\n[s]: /v\nB\n---\n<!-- stay:sec00002 -->\n\nBody.\n".replace('\n', nl);
-        let boundary = source.find("[s]:").unwrap();
-        for command in ["delete", "append", "insert"] {
-            let root = fixture(&source);
-            let before = Document::parse(&source).unwrap();
-            let Target::Block(run) = before.resolve(&Selector::Id { id: "run".into() }).unwrap()
-            else {
-                panic!("run")
-            };
-            assert!(before.block_hash(run).starts_with("6976f06631a5"));
-            assert!(before.blocks[run].region_end < boundary);
-            let target = if command == "delete" {
-                "sec00002"
-            } else {
-                "sec00001"
-            };
-            let before_b = get(&root, "sec00002");
-            let mut request = json!({"path":"page.md","select":{"kind":"id","id":target},"guard":get(&root, target)["revision"]});
-            if command == "append" {
-                request["content"] = json!("Added.");
-            } else if command == "insert" {
-                request["position"] = json!("end");
-                request["content"] = json!("### Added\n\nBody.");
-            }
-            let (exit, out) = rivet(&root, command, request);
-            assert_eq!(exit, 0, "{command}: {out}");
-            let after = read(&root, "page.md");
-            if command == "delete" {
-                assert_eq!(after, source[..boundary]);
-            } else {
-                let added = if command == "append" {
-                    "Added."
+        for indent in ["", " ", "   "] {
+            let source = format!("# Top\n\n## A\n<!-- stay:sec00001 -->\n\nText.\n\n[r]: /u\n<!-- stay:run hash=sha256:6976f06631a5 -->\n{indent}[s]: /v\nB\n---\n<!-- stay:sec00002 -->\n\nBody.\n").replace('\n', nl);
+            let boundary = source.find(&format!("{indent}[s]:")).unwrap();
+            for action in ["delete_b", "delete_a", "append", "insert"] {
+                let command = if action.starts_with("delete") {
+                    "delete"
                 } else {
-                    "### Added\n\nBody."
+                    action
                 };
+                let root = fixture(&source);
+                let before = Document::parse(&source).unwrap();
+                let Target::Block(run) =
+                    before.resolve(&Selector::Id { id: "run".into() }).unwrap()
+                else {
+                    panic!("run")
+                };
+                assert!(before.block_hash(run).starts_with("6976f06631a5"));
+                assert!(before.blocks[run].region_end < boundary);
+                let target = if action == "delete_b" {
+                    "sec00002"
+                } else {
+                    "sec00001"
+                };
+                let before_b = get(&root, "sec00002");
+                let mut request = json!({"path":"page.md","select":{"kind":"id","id":target},"guard":get(&root, target)["revision"]});
+                if command == "append" {
+                    request["content"] = json!("Added.");
+                } else if command == "insert" {
+                    request["position"] = json!("end");
+                    request["content"] = json!("### Added\n\nBody.");
+                }
+                let (exit, out) = rivet(&root, command, request);
+                assert_eq!(exit, 0, "{command}: {out}");
+                let after = read(&root, "page.md");
+                if action == "delete_b" {
+                    assert_eq!(after, source[..boundary]);
+                } else if action == "delete_a" {
+                    assert_eq!(
+                        after,
+                        format!(
+                            "{}{}",
+                            &source[..source.find("## A").unwrap()],
+                            &source[boundary..]
+                        )
+                    );
+                    assert_eq!(get(&root, "sec00002")["revision"], before_b["revision"]);
+                } else {
+                    let added = if command == "append" {
+                        "Added."
+                    } else {
+                        "### Added\n\nBody."
+                    };
+                    assert_eq!(
+                        after,
+                        format!(
+                            "{}{nl}{}{nl}{nl}{}",
+                            &source[..boundary],
+                            added.replace('\n', nl),
+                            &source[boundary..]
+                        )
+                    );
+                    assert_eq!(get(&root, "sec00002")["revision"], before_b["revision"]);
+                }
+                let doc = Document::parse(&after).unwrap();
+                if action == "delete_a" {
+                    assert!(doc.resolve(&Selector::Id { id: "run".into() }).is_err());
+                    continue;
+                }
+                let Target::Block(run) = doc.resolve(&Selector::Id { id: "run".into() }).unwrap()
+                else {
+                    panic!("run")
+                };
+                assert_eq!(doc.blocks[run].kind, "definition_run");
                 assert_eq!(
-                    after,
-                    format!(
-                        "{}{nl}{}{nl}{nl}{}",
-                        &source[..boundary],
-                        added.replace('\n', nl),
-                        &source[boundary..]
-                    )
+                    doc.block_hash(run),
+                    markrivet_core::Document::parse("[r]: /u\n")
+                        .unwrap()
+                        .block_hash(0)
                 );
-                assert_eq!(get(&root, "sec00002")["revision"], before_b["revision"]);
             }
-            let doc = Document::parse(&after).unwrap();
-            let Target::Block(run) = doc.resolve(&Selector::Id { id: "run".into() }).unwrap()
-            else {
-                panic!("run")
-            };
-            assert_eq!(doc.blocks[run].kind, "definition_run");
-            assert_eq!(
-                doc.block_hash(run),
-                markrivet_core::Document::parse("[r]: /u\n")
-                    .unwrap()
-                    .block_hash(0)
-            );
         }
     }
 }

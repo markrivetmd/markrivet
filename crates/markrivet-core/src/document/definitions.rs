@@ -99,14 +99,10 @@ pub(super) fn content_start<'a>(
     node: &'a AstNode<'a>,
     first: usize,
     last: usize,
-    continuation: bool,
 ) -> usize {
     // Indented definitions keep their existing parser ownership. This rule
     // must also hold after a write changes a preceding list into a paragraph.
-    if !label_start(
-        &doc.source[doc.lines[first]..doc.line_end(first)],
-        continuation,
-    ) {
+    if !doc.source[doc.lines[first]..].starts_with('[') {
         return first;
     }
     if !possible_definition(&doc.source[doc.lines[first]..doc.line_end(last)]) {
@@ -160,17 +156,12 @@ fn joins(doc: &Document, last: usize, first: usize, live: &[Lexical]) -> bool {
         && only_markers(&doc.source, gap, live)
 }
 
-fn label_start(text: &str, continuation: bool) -> bool {
-    (continuation || !(text.starts_with(' ') || text.starts_with('\t')))
-        && text.trim_start_matches([' ', '\t']).starts_with('[')
-}
-
 /// Consume only gaps omitted by the root parse, or prefixes it confirmed.
-/// Indented definitions continue an established run but cannot start one.
-fn gap(doc: &Document, mut line: usize, end: usize, runs: &mut Vec<Node>, active: &mut bool) {
+/// Only a gap starting at column zero becomes a run. Indented lines directly
+/// under that definition stay in its gap; a marker-only block starts another gap.
+fn gap(doc: &Document, mut line: usize, end: usize, runs: &mut Vec<Node>) {
     while line < end {
         if blank(&doc.source[doc.lines[line]..doc.line_end(line)]) {
-            *active = false;
             line += 1;
             continue;
         }
@@ -182,8 +173,7 @@ fn gap(doc: &Document, mut line: usize, end: usize, runs: &mut Vec<Node>, active
             start: doc.lines[first],
             end: doc.line_end(line - 1),
         };
-        let continuation = *active;
-        if label_start(&doc.source[span.start..span.end], continuation) {
+        if doc.source[span.start..span.end].starts_with('[') {
             runs.push(Node {
                 first,
                 parser_first: first,
@@ -193,15 +183,12 @@ fn gap(doc: &Document, mut line: usize, end: usize, runs: &mut Vec<Node>, active
                 heading: None,
                 marker_only: false,
             });
-            *active = true;
-        } else {
-            *active = false;
         }
     }
 }
 
 /// The root parse confirms omitted definition gaps. Trim consumed prefixes and
-/// classify gaps in source order, so the same continuation rule applies to both.
+/// classify gaps in source order, using the same column-zero rule for both.
 /// No list or item extent is changed, and no gap needs a second parse.
 pub(super) fn include<'a>(
     doc: &Document,
@@ -217,24 +204,15 @@ pub(super) fn include<'a>(
         .filter(|node| node.heading.is_some())
         .map(|node| node.parser_first)
         .collect();
-    // Only nonblank marker-only nodes can bridge an active run.
-    let mut active = false;
     let mut line = 0;
     for (node, parsed) in nodes.iter_mut().zip(root.children()) {
-        gap(doc, line, node.first, &mut runs, &mut active);
+        gap(doc, line, node.first, &mut runs);
         let first = node.first;
-        let continuation = active;
-        node.first = content_start(doc, parsed, first, node.last, continuation);
-        gap(doc, first, node.first, &mut runs, &mut active);
-        if !node.marker_only
-            || (node.first..=node.last)
-                .any(|line| blank(&doc.source[doc.lines[line]..doc.line_end(line)]))
-        {
-            active = false;
-        }
+        node.first = content_start(doc, parsed, first, node.last);
+        gap(doc, first, node.first, &mut runs);
         line = node.last + 1;
     }
-    gap(doc, line, doc.lines.len(), &mut runs, &mut active);
+    gap(doc, line, doc.lines.len(), &mut runs);
     let mut merged: Vec<Node> = vec![];
     for run in runs {
         if let Some(previous) = merged.last_mut()
@@ -295,6 +273,27 @@ mod tests {
                 doc.blocks[0].span.slice(&text),
                 Some(prefix.trim_end_matches(['\r', '\n']))
             );
+            assert_eq!(doc.blocks[1].span.start, prefix.len());
+        }
+    }
+
+    #[test]
+    fn wrapped_prose_bounds_the_parser_feedback_path() {
+        for nl in ["\n", "\r\n"] {
+            let prefix = "[r]: /u\n".replace('\n', nl);
+            let text = format!(
+                "{prefix}{}",
+                "See [x](\n/u).\n".repeat(4096).replace('\n', nl)
+            );
+            PROBES.with(|p| p.set((0, 0)));
+            let doc = Document::parse(&text).unwrap();
+            let (count, bytes) = PROBES.with(|p| p.get());
+            assert!(
+                count > 1 && count <= 16 && bytes <= 4 * text.len(),
+                "{count} probes, {bytes} bytes"
+            );
+            assert_eq!(doc.blocks.len(), 2);
+            assert_eq!(doc.blocks[0].kind, "definition_run");
             assert_eq!(doc.blocks[1].span.start, prefix.len());
         }
     }

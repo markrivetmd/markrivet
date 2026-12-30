@@ -242,56 +242,60 @@ fn consumed_heading_prefix_archive_copy_keeps_exact_bytes() {
 #[test]
 fn definition_run_at_a_section_boundary_archives_with_fresh_evidence() {
     for nl in ["\n", "\r\n"] {
-        let s = matrix_store("section-definition-boundary", true);
-        let original = "# Synthetic\n<!-- stay:root0001 -->\n\n## A\n<!-- stay:entry001 -->\n\nText.\n\n[r]: /u\n<!-- stay:run hash=sha256:6976f06631a5 -->\n[s]: /v\nB\n---\n<!-- stay:peer0001 -->\n\nBody.\n".replace('\n', nl);
-        let archive_before =
-            "# Archive\n<!-- stay:archroot -->\n\n## Closed\n<!-- stay:closed01 -->\n\nKeep.\n"
-                .replace('\n', nl);
-        std::fs::write(s.root.join(WIDGETS), &original).unwrap();
-        std::fs::write(s.root.join(ARCHIVE), &archive_before).unwrap();
-        commit_fixture(&s);
-        let doc = Document::parse(&original).unwrap();
-        let Target::Block(run) = doc.resolve(&Selector::Id { id: "run".into() }).unwrap() else {
-            panic!("run")
-        };
-        assert!(doc.block_hash(run).starts_with("6976f06631a5"));
-        let select = json!({"kind":"heading_path","path":["Archive"]});
-        let (code, destination) = s.run("get", json!({"path":ARCHIVE,"select":select}), &[]);
-        assert_eq!(code, 0, "{destination}");
-        let mut request = archive_request(&s, "entry001");
-        request["select"] = select;
-        request["destination_guard"] = destination["revision"].clone();
-        let (code, copy) = s.run("archive-copy", request.clone(), &[]);
-        assert_eq!(code, 0, "{copy}");
-        assert_eq!(read(&s.root, WIDGETS), original);
-        let start = original.find("## A").unwrap();
-        let end = original.find("[s]:").unwrap();
-        let archived = read(&s.root, ARCHIVE);
-        assert_eq!(
-            archived,
-            format!("{archive_before}{nl}{}", &original[start..end])
-        );
-        let after = Document::parse(&archived).unwrap();
-        assert_eq!(
-            attachments(&doc, &["entry001".into(), "run".into()]),
-            attachments(&after, &["entry001".into(), "run".into()])
-        );
-        let Target::Block(copied_run) = after.resolve(&Selector::Id { id: "run".into() }).unwrap()
-        else {
-            panic!("run")
-        };
-        assert_eq!(after.block_hash(copied_run), doc.block_hash(run));
-        let (code, retry) = s.run("archive-copy", request, &[]);
-        assert_eq!(code, 0, "{retry}");
-        assert_eq!(retry["status"], "unchanged");
-        assert_eq!(read(&s.root, ARCHIVE), archived);
-        let (code, deleted) = s.run("delete", deletion(&s, "entry001", &copy), &[]);
-        assert_eq!(code, 0, "{deleted}");
-        assert_eq!(
-            read(&s.root, WIDGETS),
-            format!("{}{}", &original[..start], &original[end..])
-        );
-        assert_eq!(read(&s.root, ARCHIVE), archived);
+        for indent in ["", " ", "   "] {
+            let s = matrix_store("section-definition-boundary", true);
+            let original = format!("# Synthetic\n<!-- stay:root0001 -->\n\n## A\n<!-- stay:entry001 -->\n\nText.\n\n[r]: /u\n<!-- stay:run hash=sha256:6976f06631a5 -->\n{indent}[s]: /v\nB\n---\n<!-- stay:peer0001 -->\n\nBody.\n").replace('\n', nl);
+            let archive_before =
+                "# Archive\n<!-- stay:archroot -->\n\n## Closed\n<!-- stay:closed01 -->\n\nKeep.\n"
+                    .replace('\n', nl);
+            std::fs::write(s.root.join(WIDGETS), &original).unwrap();
+            std::fs::write(s.root.join(ARCHIVE), &archive_before).unwrap();
+            commit_fixture(&s);
+            let doc = Document::parse(&original).unwrap();
+            let Target::Block(run) = doc.resolve(&Selector::Id { id: "run".into() }).unwrap()
+            else {
+                panic!("run")
+            };
+            assert!(doc.block_hash(run).starts_with("6976f06631a5"));
+            let select = json!({"kind":"heading_path","path":["Archive"]});
+            let (code, destination) = s.run("get", json!({"path":ARCHIVE,"select":select}), &[]);
+            assert_eq!(code, 0, "{destination}");
+            let mut request = archive_request(&s, "entry001");
+            request["select"] = select;
+            request["destination_guard"] = destination["revision"].clone();
+            let (code, copy) = s.run("archive-copy", request.clone(), &[]);
+            assert_eq!(code, 0, "{copy}");
+            assert_eq!(read(&s.root, WIDGETS), original);
+            let start = original.find("## A").unwrap();
+            let end = original.find(&format!("{indent}[s]:")).unwrap();
+            let archived = read(&s.root, ARCHIVE);
+            assert_eq!(
+                archived,
+                format!("{archive_before}{nl}{}", &original[start..end])
+            );
+            let after = Document::parse(&archived).unwrap();
+            assert_eq!(
+                attachments(&doc, &["entry001".into(), "run".into()]),
+                attachments(&after, &["entry001".into(), "run".into()])
+            );
+            let Target::Block(copied_run) =
+                after.resolve(&Selector::Id { id: "run".into() }).unwrap()
+            else {
+                panic!("run")
+            };
+            assert_eq!(after.block_hash(copied_run), doc.block_hash(run));
+            let (code, retry) = s.run("archive-copy", request, &[]);
+            assert_eq!(code, 0, "{retry}");
+            assert_eq!(retry["status"], "unchanged");
+            assert_eq!(read(&s.root, ARCHIVE), archived);
+            let (code, deleted) = s.run("delete", deletion(&s, "entry001", &copy), &[]);
+            assert_eq!(code, 0, "{deleted}");
+            assert_eq!(
+                read(&s.root, WIDGETS),
+                format!("{}{}", &original[..start], &original[end..])
+            );
+            assert_eq!(read(&s.root, ARCHIVE), archived);
+        }
     }
 }
 

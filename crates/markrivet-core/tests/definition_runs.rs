@@ -43,7 +43,7 @@ fn definition_runs_stop_at_section_prefixes_but_join_at_paragraph_prefixes() {
 }
 
 #[test]
-fn indented_prefixes_only_continue_an_unindented_definition_run() {
+fn indented_prefixes_after_markers_keep_their_original_ownership() {
     for nl in ["\n", "\r\n"] {
         for prefix in ["", "[a]: /u\n<!-- stay:refs -->\n"] {
             let source = format!("{prefix} [b]: /v\nText.\n<!-- stay:text -->\n").replace('\n', nl);
@@ -54,21 +54,15 @@ fn indented_prefixes_only_continue_an_unindented_definition_run() {
             } else {
                 assert_eq!(doc.blocks.len(), 2);
                 assert_eq!(doc.blocks[0].kind, "definition_run");
-                assert!(
-                    doc.blocks[0]
-                        .span
-                        .slice(&source)
-                        .unwrap()
-                        .ends_with(" [b]: /v")
-                );
-                assert_eq!(doc.blocks[1].span.start, source.find("Text.").unwrap());
+                assert_eq!(doc.blocks[0].span.slice(&source), Some("[a]: /u"));
+                assert_eq!(doc.blocks[1].span.start, prefix.replace('\n', nl).len());
             }
         }
     }
 }
 
 #[test]
-fn a_top_level_run_separates_later_definitions_from_the_preceding_list() {
+fn a_marker_keeps_later_indented_definitions_out_of_the_run() {
     let source = "- Item.\n<!-- stay:list -->\n\n[a]: /u\n<!-- stay:defs -->\n [b]: /v\n";
     let doc = Document::parse(source).unwrap();
     assert_eq!(doc.blocks.len(), 2);
@@ -76,13 +70,25 @@ fn a_top_level_run_separates_later_definitions_from_the_preceding_list() {
     assert_eq!(doc.blocks[1].kind, "definition_run");
     assert_eq!(doc.blocks[0].region_end, source.find("\n\n").unwrap());
     assert_eq!(doc.markers[1].attach, Attach::Block(1));
-    assert!(
-        doc.blocks[1]
-            .span
-            .slice(source)
-            .unwrap()
-            .ends_with(" [b]: /v")
-    );
+    assert_eq!(doc.blocks[1].span.slice(source), Some("[a]: /u"));
+}
+
+#[test]
+fn directly_following_indented_definitions_remain_in_the_run() {
+    for nl in ["\n", "\r\n"] {
+        for indent in [" ", "   "] {
+            let definitions = format!("[a]: /u\n{indent}[b]: /v").replace('\n', nl);
+            let source = format!("{definitions}{nl}Text.{nl}");
+            let doc = Document::parse(&source).unwrap();
+            assert_eq!(doc.blocks.len(), 2);
+            assert_eq!(doc.blocks[0].kind, "definition_run");
+            assert_eq!(
+                doc.blocks[0].span.slice(&source),
+                Some(definitions.as_str())
+            );
+            assert_eq!(doc.blocks[1].span.start, source.find("Text.").unwrap());
+        }
+    }
 }
 
 #[test]
