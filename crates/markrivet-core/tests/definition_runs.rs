@@ -4,6 +4,56 @@ use markrivet_core::{Document, Selector, Span};
 use serde_json::json;
 
 #[test]
+fn a_top_level_run_separates_later_definitions_from_the_preceding_list() {
+    let source = "- Item.\n<!-- stay:list -->\n\n[a]: /u\n<!-- stay:defs -->\n [b]: /v\n";
+    let doc = Document::parse(source).unwrap();
+    assert_eq!(doc.blocks.len(), 2);
+    assert_eq!(doc.blocks[0].kind, "list");
+    assert_eq!(doc.blocks[1].kind, "definition_run");
+    assert_eq!(doc.blocks[0].region_end, source.find("\n\n").unwrap());
+    assert_eq!(doc.markers[1].attach, Attach::Block(1));
+    assert!(doc.blocks[1].span.slice(source).unwrap().ends_with(" [b]: /v"));
+}
+
+#[test]
+fn indented_definitions_after_lists_keep_the_existing_extents_and_attachment() {
+    for nl in ["\n", "\r\n"] {
+        for item in ["-", "- Item. <!-- stay:item subhash=sha256:0 -->"] {
+            for indent in [" ", "  ", "   "] {
+                let source = format!("{item}\n\n{indent}[r]: /u\n<!-- stay:list -->\n")
+                    .replace('\n', nl);
+                let doc = Document::parse(&source).unwrap();
+                assert_eq!(doc.blocks.len(), 1, "{source}");
+                assert_eq!(doc.blocks[0].kind, "list");
+                assert_eq!(doc.blocks[0].span, Span { start: 0, end: item.len() });
+                assert_eq!(doc.lists[0].items[0].span, doc.blocks[0].span);
+                let body = if item == "-" { "-" } else { "- Item." };
+                assert_eq!(doc.block_hash(0), markstay::body_hash(body, None));
+                let marker = doc.markers.iter().find(|m| m.lexical.id.as_deref() == Some("list")).unwrap();
+                assert_eq!(marker.attach, Attach::Block(0));
+                assert_eq!(doc.blocks[0].region_end, source.len() - nl.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn nonfinal_item_definitions_keep_the_existing_item_digest() {
+    for nl in ["\n", "\r\n"] {
+        let first = "- A. <!-- stay:first subhash=sha256:0 -->";
+        let source = format!("{first}\n\n  [r]: /u\n\n- B. <!-- stay:second subhash=sha256:0 -->\n").replace('\n', nl);
+        let doc = Document::parse(&source).unwrap();
+        assert_eq!(doc.blocks.len(), 1);
+        assert_eq!(doc.lists[0].items[0].span, Span { start: 0, end: first.len() });
+        assert_eq!(doc.item_body(0, 0), "A.");
+        assert_eq!(doc.item_hash(0, 0), "e53657178cb6855ac4b2029197a64b0ce6af712b69433254ae18be74d224f991");
+        assert!(doc.blocks[0].span.slice(&source).unwrap().contains("[r]: /u"));
+        assert_eq!(doc.markers[0].attach, Attach::Item { list: 0, item: 0 });
+        assert_eq!(doc.markers[1].attach, Attach::Item { list: 0, item: 1 });
+    }
+}
+
+#[test]
 fn a_consumed_prefix_edit_keeps_the_merged_runs_marker_above_it() {
     for nl in ["\n", "\r\n"] {
         let source = "# State\n<!-- stay:state -->\n\n[a]: /u\n<!-- stay:refs hash=sha256:000000000000 -->\n[b]: /v\nText.\n".replace('\n', nl);

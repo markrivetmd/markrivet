@@ -2587,7 +2587,9 @@ does not by itself change a native section revision. Setext titles and
 heading-path selectors omit consumed definitions; reread paths after upgrading
 if a setext title has such a prefix.
 
-Definitions inside lists, or indented immediately after a list, retain Rivet's existing list and item boundaries and attachment; these layouts can differ from markstay's definition ownership. Only clearly top-level definitions form runs.
+Definitions inside lists, or indented immediately after a list, retain Rivet's
+existing list and item boundaries and attachment; these layouts can differ from
+markstay's definition ownership. Only clearly top-level definitions form runs.
 
 - A `subhash` marker is a list item's own stay and is never reported as its
   list's stay. One inside a nested item or a table addresses nothing and is

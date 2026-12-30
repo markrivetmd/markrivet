@@ -97,6 +97,8 @@ pub(super) fn include(doc: &Document, nodes: &mut Vec<Node>, live: &[Lexical]) {
                     heading: None,
                     marker_only: false,
                 });
+                // A confirmed top-level run separates later gaps from the list.
+                after_list = false;
             }
         }
         line = end.1;
