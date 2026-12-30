@@ -782,7 +782,7 @@ fn moving_before_a_child_splits_a_run_at_the_original_boundary() {
         assert_eq!(
             s.read(B),
             format!(
-                "{}{payload}{nl}{nl}{}",
+                "{}{nl}{payload}{nl}{nl}{}",
                 &destination[..child.start],
                 &destination[child.start..]
             )
