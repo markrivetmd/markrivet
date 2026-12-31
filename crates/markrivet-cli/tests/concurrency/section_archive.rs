@@ -475,6 +475,7 @@ fn eof_copy_reads_with_the_frozen_source_guard_and_mid_file_bytes_are_unchanged(
                     let before = read(&s.root, ARCHIVE);
                     let (code, copy) = s.run("archive-copy", request.clone(), &[]);
                     assert_eq!(code, 0, "{case}: {copy}");
+                    assert_eq!(copy["commit"]["status"], "committed", "{case}: {copy}");
                     let after = read(&s.root, ARCHIVE);
                     if sibling {
                         // The pre-fix shape: blank line, content, one separator newline.
