@@ -157,6 +157,13 @@ fn a_live_unit_takes_precedence_over_its_archived_copy() {
             put(&root, copy, "");
         }
     }
+    // Whatever its kind: a live section is not passed over for an archived task.
+    put(&root, ALPHA, "## Moving\n<!-- stay:Moving01 -->");
+    put(&root, ARCHIVE, &task("x", "Moving", "Moving01"));
+    assert_eq!(
+        locate(&root, &["actions"], &["Moving01"])["ids"]["Moving01"],
+        carrier(ALPHA, 5, false, "section")
+    );
 }
 
 #[test]
@@ -361,8 +368,8 @@ fn locate_and_ready_choose_the_same_carrier() {
     let sub = "subhash=sha256:111111111111";
     let blockers = [
         "OpenItem", "DoneItem", "Dropped1", "Nested01", "WholeLst", "Section1", "Block001",
-        "LiveCopy", "NoteCopy", "Pruned01", "Logged01", "TwoLive1", "TwoGone1", "Heading1",
-        "HeadStay", "PlanOnly", "Missing1", "Loop0001",
+        "LiveCopy", "LiveSect", "NoteCopy", "Pruned01", "Logged01", "TwoLive1", "TwoGone1",
+        "Heading1", "HeadStay", "PlanOnly", "Missing1", "Loop0001",
     ];
     let waiting: String = blockers
         .iter()
@@ -378,7 +385,7 @@ fn locate_and_ready_choose_the_same_carrier() {
         &root,
         ALPHA,
         &format!(
-            "{}{}{}{}{}- [ ] **Loop.** Text.\n  **Waits**: item:Loop0001 <!-- stay:Loop0001 {sub} -->\n- [ ] **Parent.** Text.\n  - [x] nested <!-- stay:Nested01 {sub} -->\n<!-- stay:WholeLst -->\n\nText.\n<!-- stay:Block001 -->\n\n## Log\n<!-- stay:Section1 -->\n\n## Old {{#Heading1}}\n<!-- stay:HeadStay -->",
+            "{}{}{}{}{}- [ ] **Loop.** Text.\n  **Waits**: item:Loop0001 <!-- stay:Loop0001 {sub} -->\n- [ ] **Parent.** Text.\n  - [x] nested <!-- stay:Nested01 {sub} -->\n<!-- stay:WholeLst -->\n\nText.\n<!-- stay:Block001 -->\n\n## Log\n<!-- stay:Section1 -->\n\n## Live\n<!-- stay:LiveSect -->\n\n## Old {{#Heading1}}\n<!-- stay:HeadStay -->",
             task(" ", "Open", "OpenItem"),
             task("x", "Done", "DoneItem"),
             task("-", "Dropped", "Dropped1"),
@@ -393,6 +400,7 @@ fn locate_and_ready_choose_the_same_carrier() {
         &root,
         ARCHIVE,
         &(task("x", "Live", "LiveCopy")
+            + &task("x", "Live", "LiveSect")
             + &task("x", "Pruned", "Pruned01")
             + &task("x", "Two", "TwoGone1")),
     );
@@ -442,7 +450,26 @@ fn locate_and_ready_choose_the_same_carrier() {
             }
             let reason = wait["reason"].as_str().unwrap();
             match reason {
-                "dangling" | "ambiguous" => assert_eq!(answer["problem"], reason, "{id}"),
+                "dangling" => assert_eq!(answer, &json!({"problem": "dangling"}), "{id}"),
+                // The message lists the same places, a heading's by file alone.
+                "ambiguous" => {
+                    assert_eq!(answer["problem"], reason, "{id}");
+                    let message = why[item["id"].as_str().unwrap()];
+                    let (_, listed) = message
+                        .split_once("more than once: ")
+                        .or_else(|| message.split_once(", in "))
+                        .unwrap();
+                    let places: Vec<String> = answer["carriers"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| match id {
+                            "Heading1" | "HeadStay" => c["path"].as_str().unwrap().to_string(),
+                            _ => format!("{}:{}", c["path"].as_str().unwrap(), c["line"]),
+                        })
+                        .collect();
+                    assert_eq!(places.join(", "), listed, "{id}: {message}");
+                }
                 // No `on` here, but the message names the unit it refused.
                 "not_an_item" | "unread" => {
                     let at = format!(
@@ -460,7 +487,7 @@ fn locate_and_ready_choose_the_same_carrier() {
         // The loop item waits on itself and is one more `on`.
         let mut want = BTreeMap::from([
             ("on", 8),
-            ("not_an_item", 5),
+            ("not_an_item", 6),
             ("ambiguous", 4),
             ("dangling", 2),
         ]);
