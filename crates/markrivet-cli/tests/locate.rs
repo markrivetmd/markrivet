@@ -265,15 +265,18 @@ fn a_file_that_cannot_be_read_is_named() {
         assert_eq!(why[0]["code"], "unsupported_syntax");
     }
 
-    // One the walk will not follow, though two bindings select it, and one
-    // that is not UTF-8.
+    // Names the walk will not follow, one that two bindings select and one only
+    // a section archive does, and a file that is not UTF-8.
     let root = locate_project("locate-unlisted");
     let link = "tracking/TRACKING_LINK.md";
-    std::os::unix::fs::symlink(root.join(ALPHA), root.join(link)).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    for link in [link, "notes/LINK.md"] {
+        std::os::unix::fs::symlink(root.join(ALPHA), root.join(link)).unwrap();
+    }
     std::fs::write(root.join(BETA), b"# File\n\xff\n").unwrap();
     let out = locate(&root, &["actions"], &["First001"]);
-    assert_eq!(out["unread"], json!([BETA, link]));
-    assert_eq!(out["diagnostics"].as_array().unwrap().len(), 2, "{out}");
+    assert_eq!(out["unread"], json!(["notes/LINK.md", BETA, link]));
+    assert_eq!(out["diagnostics"].as_array().unwrap().len(), 3, "{out}");
 }
 
 /// An excluded file does not answer, and `unread` errs towards naming a path:
