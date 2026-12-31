@@ -770,7 +770,7 @@ archived task. Any task item carrying the id counts, member or not. The reasons 
 disagree over it), `not_an_item` (the id names a section,
 a block or a list item that is not a task, such as a `[-]` one, which
 CommonMark reads as text), `unread` (the only carrier is a ticked box in a
-section archive, but a file in the lookup could not be listed, read or parsed, or
+section archive, but a path in the lookup could not be listed, read or parsed, or
 is a symlink, and it may hold a live or second carrier; the message names it; a box in the
 collection's own `archive` files answers without this check), `cycle` (following open blockers leads back to the
 item; an item that only leads into another item's loop stays `waiting`; only
@@ -850,11 +850,11 @@ Every id asked for is a key of `ids`, with either a carrier or a `problem`:
 
 The answer does not say whether an item is done. `unread` lists each path that
 could not be listed, read or parsed, and `diagnostics` says why. It names a file,
-or a directory that could not be listed or that holds a name which is not UTF-8.
-It errs towards naming one: a symlink that a `files` glob matches is listed even
-where `exclude_files` leaves it out. An unread path may hold any of the ids, so
-while `unread` is not empty a `dangling` id may exist, and an answer may hide a
-live or second carrier.
+or a directory that could not be listed or that holds a name which is not UTF-8
+and could match. It errs towards naming one: a symlink that a `files` glob
+matches is listed even where `exclude_files` leaves it out. An unread path may
+hold any of the ids, so while `unread` is not empty a `dangling` id may exist,
+and an answer may hide a live or second carrier.
 
 At most 5,000 ids are taken; more are refused with `limit_exceeded`. An empty
 `collections` is `invalid_request`, and a name that is not configured is

@@ -503,7 +503,8 @@ fn locate_and_ready_choose_the_same_carrier() {
             let reason = wait["reason"].as_str().unwrap();
             match reason {
                 "dangling" => assert_eq!(answer, &json!({"problem": "dangling"}), "{id}"),
-                // The message lists the same places, a heading's by file alone.
+                // The message lists the same places, a heading's by file alone;
+                // nothing else here carries a heading's disagreeing ids.
                 "ambiguous" => {
                     assert_eq!(answer["problem"], reason, "{id}");
                     let message = why[item["id"].as_str().unwrap()];
