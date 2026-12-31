@@ -770,8 +770,9 @@ archived task. Any task item carrying the id counts, member or not. The reasons 
 disagree over it), `not_an_item` (the id names a section,
 a block or a list item that is not a task, such as a `[-]` one, which
 CommonMark reads as text), `unread` (the only carrier is a ticked box in a
-section archive, but a path in the lookup could not be listed, read or parsed, or
-is a symlink, and it may hold a live or second carrier; the message names it; a box in the
+section archive, but a path in the lookup could not be listed, read or parsed, is
+a symlink, or is a directory holding a name which is not UTF-8 and could match, and
+it may hold a live or second carrier; the message names it; a box in the
 collection's own `archive` files answers without this check), `cycle` (following open blockers leads back to the
 item; an item that only leads into another item's loop stays `waiting`; only
 collection members' waits are followed, so a loop through a blocker outside
