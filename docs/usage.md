@@ -2654,9 +2654,9 @@ Only unindented definitions start a run or join one across marker-only lines;
 directly following indented definitions, with no marker between, stay in that
 run. Other indented definitions retain baseline parser ownership, including
 inside or immediately after lists, which can differ from other markstay tools.
-An unindented definition directly below such an excluded indented definition also
-stays outside the run; a stay below them names the preceding run, whose span and
-digest omit those lines.
+An unindented definition directly below an indented one immediately after a run's
+marker also stays outside the run. A stay directly below those definitions names
+that earlier run, whose span and digest omit them.
 
 - A `subhash` marker is a list item's own stay and is never reported as its
   list's stay. One inside a nested item or a table addresses nothing and is

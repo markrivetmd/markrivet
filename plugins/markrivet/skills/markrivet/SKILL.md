@@ -125,8 +125,9 @@ Lists keep their original source extents, digests and native guards. Definitions
 that are indented after marker-only lines keep baseline ownership; only an
 unindented definition starts a run or joins across a marker. Directly following
 indented lines remain in the run. An unindented definition directly below an
-excluded indented definition also stays outside the run; a stay below them names
-the preceding run, whose span and digest omit those lines. Setext titles and
+indented one immediately after a run's marker also stays outside the run. A stay
+directly below those definitions names that earlier run, whose span and digest
+omit them. Setext titles and
 heading paths omit consumed definition prefixes that start unindented; an indented
 definition prefix after a marker stays in the title and path.
 Runs stop at original section boundaries, so their stays can have different
