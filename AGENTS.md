@@ -119,8 +119,10 @@ Files and git:
   test hooks.
 - `editor_lock.rs`: Emacs's `.#<name>` lock, parsed and checked for a live owner
   before a write publishes.
-- `git.rs`: how every git child runs, the state a commit-mode write pins, index and
-  move fences, and the stale-lock rule.
+- `git.rs`: how every git child runs, the state a commit-mode write pins, and index
+  and move fences.
+- `git/locks.rs`: stale-lock clearing and the Linux and macOS process scans, with
+  their veto tests.
 
 Records and planning:
 
