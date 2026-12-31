@@ -276,6 +276,55 @@ fn a_file_that_cannot_be_read_is_named() {
     assert_eq!(out["diagnostics"].as_array().unwrap().len(), 2, "{out}");
 }
 
+/// An excluded file does not answer, and `unread` errs towards naming a path:
+/// an excluded symlink is listed, and a name that is not UTF-8 by its directory.
+#[test]
+fn an_excluded_file_is_not_read_and_an_unlistable_name_is_reported() {
+    let root = locate_project("locate-excluded");
+    std::fs::write(
+        root.join(".rivet/schemas/page.json"),
+        json!({"id": "page", "version": 1, "item": "file", "fields": {
+            "status": {"type": "string", "from": "key", "key": "status"}}})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".rivet/project.json"),
+        json!({"collections": {"pages": {"schema": "page@1", "files": ["pages/*.md"],
+               "exclude_files": ["pages/old*.md"]}}})
+        .to_string(),
+    )
+    .unwrap();
+    // Frontmatter counts towards the line.
+    std::fs::create_dir_all(root.join("pages")).unwrap();
+    std::fs::write(
+        root.join("pages/new.md"),
+        "---\nstatus: active\n---\n\n## Kept\n<!-- stay:Kept0001 -->\n",
+    )
+    .unwrap();
+    put(&root, "pages/old.md", &task(" ", "Old", "OldOld01"));
+    let out = locate(&root, &["pages"], &["Kept0001", "OldOld01"]);
+    assert_eq!(
+        out["ids"],
+        json!({"Kept0001": carrier("pages/new.md", 5, false, "section"),
+               "OldOld01": {"problem": "dangling"}})
+    );
+    assert_eq!(out["unread"], json!([]));
+
+    std::os::unix::fs::symlink(root.join(ALPHA), root.join("pages/old-link.md")).unwrap();
+    let out = locate(&root, &["pages"], &["Kept0001"]);
+    assert_eq!(out["unread"], json!(["pages/old-link.md"]));
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"\xff.md");
+        std::fs::write(root.join("pages").join(name), "# Page\n").unwrap();
+        let out = locate(&root, &["pages"], &["Kept0001"]);
+        assert_eq!(out["unread"], json!(["pages", "pages/old-link.md"]));
+    }
+}
+
 #[test]
 fn only_the_named_collections_are_read() {
     let root = locate_project("locate-collections");

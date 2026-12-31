@@ -846,15 +846,19 @@ Every id asked for is a key of `ids`, with either a carrier or a `problem`:
 | `archived` | the unit is in an archive file, and no live file read carries the id |
 | `kind` | `item` (a direct item of a top-level list, with or without a checkbox), `section`, `list` (a stay on the whole list), `block`, or `loose` (a stay that addresses no unit, such as one on a nested item) |
 | `problem` | `dangling`: no file read carries the id. `ambiguous`: more than one live unit does, or with none live more than one archived one, or a heading's `{#id}` and stay disagree over it |
-| `carriers` | with `ambiguous`, the path and line of each unit it could mean |
+| `carriers` | with `ambiguous`, the path and line of each unit it could mean; where a heading's ids disagree, that heading first and then every unit carrying the id, archived copies included |
 
-The answer does not say whether an item is done. `unread` lists each path in
-scope that could not be listed, read or parsed, and `diagnostics` says why. An
-unread file may carry any of the ids, so while `unread` is not empty a
-`dangling` id may exist, and an answer may hide a live or second carrier.
+The answer does not say whether an item is done. `unread` lists each path that
+could not be listed, read or parsed, and `diagnostics` says why. It names a file,
+or a directory that could not be listed or that holds a name which is not UTF-8.
+It errs towards naming one: a symlink that a `files` glob matches is listed even
+where `exclude_files` leaves it out. An unread path may hold any of the ids, so
+while `unread` is not empty a `dangling` id may exist, and an answer may hide a
+live or second carrier.
 
-At most 5,000 ids are taken; more are refused with `limit_exceeded`. No
-collection is `invalid_request`, and one that is not configured `invalid_schema`.
+At most 5,000 ids are taken; more are refused with `limit_exceeded`. An empty
+`collections` is `invalid_request`, and a name that is not configured is
+`invalid_schema`.
 There is no cursor, and as with `query` each file is read once but the scan is
 not a snapshot across files.
 
