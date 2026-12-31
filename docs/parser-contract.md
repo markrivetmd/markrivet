@@ -267,9 +267,10 @@ A top-level link reference definition run is a block (`definition_run`).
 Consecutive definitions, including repeated labels, join across nonblank
 marker-only lines. A blank line, ordinary comment or other content ends a run;
 a definition inside a list or quote remains part of that container. Definitions
-consumed before a paragraph or setext heading belong only to the run, and the
-following block starts after them. A marker within or under the run identifies
-all its definitions. Its digest may change once as ownership changes.
+consumed before a paragraph or setext heading belong only to the run when their
+prefix starts unindented, and the following block starts after them. A marker
+within or under the run identifies all its definitions. Its digest may change
+once as ownership changes.
 
 Run stays are readable and evidence-refreshable, but writes through them refuse
 with `unsupported_syntax`, including stays that previously named the preceding
@@ -288,9 +289,11 @@ Each block retains its original parser source extent separately from its
 definition-trimmed identity. Section guards and writes use the original parser
 boundaries, including their own heading's definition prefix and excluding the
 next heading's prefix. Native section revisions therefore retain their original
-source bytes. Setext title text and heading paths exclude the consumed prefix.
+source bytes. Setext title text and heading paths exclude consumed definition
+prefixes that start unindented. An indented definition prefix after a marker stays
+in the setext title and heading path.
 A run stops at each original section boundary, so a heading's consumed prefix
-forms a separate run; a stay above it can have a different digest in other markstay tools.
+forms a separate run when it starts unindented; a stay above it can have a different digest in other markstay tools.
 Native list guards keep the original parser trailer and identity when a stay
 moves onto a run; this changes neither list/item source extents nor their digests.
 Those original stay aliases also retain their list-deletion citation protection.
@@ -299,6 +302,9 @@ Only unindented definitions start a run or join one across marker-only lines;
 directly following indented definitions, with no marker between, stay in that
 run. Other indented definitions retain baseline parser ownership, including
 inside or immediately after lists, which can differ from other markstay tools.
+An unindented definition directly below such an excluded indented definition also
+stays outside the run; a stay below them names the preceding run, whose span and
+digest omit those lines.
 
 Rivet's independent frontmatter and body parsers set one leading byte-order mark
 aside while retaining original file offsets. The writer preserves it; the mark

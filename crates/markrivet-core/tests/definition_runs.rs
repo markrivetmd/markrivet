@@ -74,6 +74,36 @@ fn a_marker_keeps_later_indented_definitions_out_of_the_run() {
 }
 
 #[test]
+fn unindented_definitions_below_an_indented_group_stay_out_of_the_run() {
+    let source = "[a]: /u\n<!-- stay:refs -->\n [b]: /v\n[c]: /w\n<!-- stay:more -->\n";
+    let doc = Document::parse(source).unwrap();
+    assert_eq!(doc.blocks.len(), 1);
+    assert_eq!(doc.blocks[0].kind, "definition_run");
+    assert_eq!(doc.blocks[0].span, Span { start: 0, end: 7 });
+    assert_eq!(doc.block_hash(0), markstay::body_hash("[a]: /u", None));
+    assert_eq!(doc.markers.len(), 2);
+    assert_eq!(doc.markers[0].attach, Attach::Block(0));
+    assert_eq!(doc.markers[1].attach, Attach::Block(0));
+}
+
+#[test]
+fn indented_definitions_after_markers_remain_in_setext_titles_and_paths() {
+    let source = "# A\n\n[r]: /u\n<!-- stay:run -->\n [s]: /v\nB\n---\n";
+    let doc = Document::parse(source).unwrap();
+    let section = &doc.sections[1];
+    let heading = doc.blocks[section.block].heading.as_ref().unwrap();
+    assert_eq!(heading.title_text, "[s]: /v\nB");
+    assert_eq!(section.path, vec!["A", "[s]: /v\nB"]);
+    assert_eq!(
+        doc.resolve(&Selector::HeadingPath {
+            path: section.path.clone(),
+        })
+        .unwrap(),
+        Target::Section(1)
+    );
+}
+
+#[test]
 fn directly_following_indented_definitions_remain_in_the_run() {
     for nl in ["\n", "\r\n"] {
         for indent in [" ", "   "] {

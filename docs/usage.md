@@ -2618,8 +2618,8 @@ input. A supported example:
 ```
 
 A run of top-level link reference definitions is one block, including definitions
-separated only by nonblank marker-only lines. A stay between or under them names
-the whole run, and `map` reports its block kind as `definition_run`. Definitions
+separated only by nonblank marker-only lines. A stay within or directly under a
+run names the whole run, and `map` reports its block kind as `definition_run`. Definitions
 inside lists and quotes remain part of their container. A blank line or other
 content ends the run. A stay that previously named the block above the definitions
 now names the definitions, so its stored evidence can drift once; `refresh` may
@@ -2640,8 +2640,9 @@ Native section guards retain their original parser source boundaries, including
 definitions consumed before their own heading, and stop before a following
 heading's definition prefix. Splitting that prefix from the heading's identity
 does not by itself change a native section revision. Setext titles and
-heading-path selectors omit consumed definitions; reread paths after upgrading
-if a setext title has such a prefix.
+heading-path selectors omit consumed definition prefixes that start unindented;
+reread paths after upgrading if a setext title has such a prefix. An indented
+definition prefix after a marker stays in the setext title and heading path.
 A definition run stops at the original section boundary before a heading's
 consumed prefix, so a stay above it can have a different digest in other markstay tools.
 
@@ -2653,6 +2654,9 @@ Only unindented definitions start a run or join one across marker-only lines;
 directly following indented definitions, with no marker between, stay in that
 run. Other indented definitions retain baseline parser ownership, including
 inside or immediately after lists, which can differ from other markstay tools.
+An unindented definition directly below such an excluded indented definition also
+stays outside the run; a stay below them names the preceding run, whose span and
+digest omit those lines.
 
 - A `subhash` marker is a list item's own stay and is never reported as its
   list's stay. One inside a nested item or a table addresses nothing and is

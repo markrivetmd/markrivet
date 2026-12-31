@@ -115,8 +115,8 @@ tasks. A reference definition outside the unit can cause this. The refusal is
 `archive_copy_refused` for a copy; both documents keep their bytes. Read the
 diagnostic and resolve the reference context before retrying.
 
-A stay under top-level link reference definitions names their whole run
-(`definition_run`, markstay v1.13). It is readable and evidence-refreshable;
+A stay directly under a run of top-level link reference definitions names the
+whole run (`definition_run`, markstay v1.13). It is readable and evidence-refreshable;
 writes through it refuse with `unsupported_syntax`, including ones that used to
 edit the preceding block. To edit that block, move the marker directly under it
 by hand, read again and retry. A block `set` to definitions alone remains
@@ -124,8 +124,13 @@ by hand, read again and retry. A block `set` to definitions alone remains
 Lists keep their original source extents, digests and native guards. Definitions
 that are indented after marker-only lines keep baseline ownership; only an
 unindented definition starts a run or joins across a marker. Directly following
-indented lines remain in the run. Runs stop at original section boundaries, so
-their stays can have different digests in other markstay tools. Original list guard aliases retain their deletion-citation protection.
+indented lines remain in the run. An unindented definition directly below an
+excluded indented definition also stays outside the run; a stay below them names
+the preceding run, whose span and digest omit those lines. Setext titles and
+heading paths omit consumed definition prefixes that start unindented; an indented
+definition prefix after a marker stays in the title and path.
+Runs stop at original section boundaries, so their stays can have different
+digests in other markstay tools. Original list guard aliases retain their deletion-citation protection.
 
 An internal receipt log that opens as a special file is refused with
 `path_rejected`. Recovery reports `receipt_failed` and keeps its pending record;
